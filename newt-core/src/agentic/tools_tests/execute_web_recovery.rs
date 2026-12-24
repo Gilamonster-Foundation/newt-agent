@@ -461,7 +461,6 @@ fn merged_model_catalog_scrubs_affinity_but_recovery_catalog_retains_it() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );

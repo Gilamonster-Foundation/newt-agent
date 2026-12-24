@@ -349,7 +349,6 @@ nemotron = "relentless"
         .expect("write list_dir ground-truth marker");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -410,7 +409,7 @@ nemotron = "relentless"
         1,
         "headless emits exactly one contract record"
     );
-    assert_eq!(contracts[0]["contract_version"], "2");
+    assert_eq!(contracts[0]["contract_version"], "3");
     assert_eq!(contracts[0]["effective_config"]["initiative"], "eager");
     assert_eq!(
         contracts[0]["effective_config"]["tenacity"], "normal",
@@ -507,7 +506,6 @@ card = "ceiling"
         .expect("write headless instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -576,7 +574,6 @@ nemotron = "eager"
     std::fs::write(&instruction_path, "Complete the task.\n").expect("write instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -606,12 +603,10 @@ nemotron = "eager"
     assert_eq!(contract["effective_config"]["tenacity"], "normal");
 }
 
-/// Grounds the headless crew gate with a real `newt headless` subprocess. The
-/// backend is mocked only to retain request #1; the CLI must construct the real
-/// `LocalCrewRunner`, the shared driver must advertise its tools, and the
-/// contract must report the same resolved posture that actually hit the wire.
+/// #3833: a worker cannot launch a flock. Even obsessive mode grants no
+/// delegation tools, and the v3 receipt must agree with the actual request.
 #[tokio::test(flavor = "multi_thread")]
-async fn headless_crew_and_obsessive_postures_reach_wire_and_contract() {
+async fn headless_postures_report_flock_unavailable_without_a_launcher() {
     let server = MockServer::start().await;
     let requests = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -657,21 +652,17 @@ bounded_reasoning_continuation = true
     // the default `measured` (before the split obsessive's relentless
     // tenacity also meant nudge-after-one).
     let cases = [
-        ("bare", false, "default", "normal"),
-        ("crew", true, "default", "normal"),
-        ("obsessive", true, "meticulous", "relentless"),
+        ("bare", "default", "normal"),
+        ("obsessive", "meticulous", "relentless"),
     ];
-    for (name, crew, cognition, tenacity) in cases {
+    for (name, cognition, tenacity) in cases {
         let obsessive = name == "obsessive";
         let workspace = fixture.path().join(format!("ws-{name}"));
         std::fs::create_dir(&workspace).expect("create headless workspace");
         let events_path = fixture.path().join(format!("events-{name}.jsonl"));
         let mut command = common::newt();
-        command.env_remove("NEWT_TEAM");
         if obsessive {
             command.arg("--obsessive");
-        } else if crew {
-            command.env("NEWT_TEAM", "1");
         }
         command
             .arg("--config")
@@ -691,12 +682,8 @@ bounded_reasoning_continuation = true
             .expect("request capture lock")
             .pop()
             .expect("one captured request");
-        assert_eq!(advertised_tool(&body, "crew"), crew, "{name}: {body}");
-        assert_eq!(
-            advertised_tool(&body, "compose_roster"),
-            crew,
-            "{name}: {body}"
-        );
+        assert!(!advertised_tool(&body, "flock"));
+        super::retired::assert_no_delegation_tools(&body);
         if obsessive {
             assert_eq!(body["max_tokens"], 16000);
             assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
@@ -709,10 +696,8 @@ bounded_reasoning_continuation = true
 
         let contract = contract_from(&events_path);
         assert_eq!(contract["effective_config"]["cognition"], cognition);
-        assert_eq!(
-            contract["effective_config"]["crew"],
-            if crew { "on" } else { "off" }
-        );
+        assert_eq!(contract["contract_version"], "3");
+        assert_eq!(contract["effective_config"]["flock"], "off");
         assert_eq!(contract["effective_config"]["tenacity"], tenacity);
         assert_eq!(
             contract["effective_config"]["initiative"], "measured",
@@ -723,8 +708,12 @@ bounded_reasoning_continuation = true
         // arms. These runs supply no scratchpad seed and headless builds no
         // retrieval index, so both stay off the wire and are never reported active.
         let features = &contract["receipt"]["features"];
-        let crew_state = if crew { "instantiated" } else { "unavailable" };
-        assert_eq!(features["crew"]["state"], crew_state, "{name}: {contract}");
+        assert_eq!(features["flock"]["state"], "unsupported");
+        assert!(features["flock"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("launcher"));
+        super::retired::assert_no_legacy_member_key(&contract);
         assert!(!advertised_tool(&body, "code_search"));
         assert!(!advertised_tool(&body, "state_set"));
         // `</state>`, not `<state>`: tool descriptions name the opening tag,
@@ -761,7 +750,6 @@ async fn headless_refuses_an_invalid_output_allowance_before_inference() {
         ),
     ] {
         common::newt()
-            .env_remove("NEWT_TEAM")
             .args(["--backend-endpoint", &server.uri()])
             .args(["--backend-model", NEMOTRON_MODEL])
             .args(["--backend-kind", "openai"])
@@ -844,7 +832,6 @@ output_allowance = 12000
         std::fs::write(&config_path, config).expect("write headless config");
         let mut command = common::newt();
         command
-            .env_remove("NEWT_TEAM")
             .arg("--config")
             .arg(&config_path)
             .args(["headless", "--cwd"])
@@ -893,7 +880,6 @@ async fn headless_with_an_exhausted_run_allowance_refuses_dispatch_before_any_re
         .expect("write headless instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--backend-endpoint", &server.uri()])
         .args(["--backend-model", NEMOTRON_MODEL])
         .args(["--backend-kind", "openai"])
@@ -963,7 +949,6 @@ async fn headless_run_allowance_is_reported_when_set_and_absent_when_not() {
     ] {
         let events_path = fixture.path().join(format!("events-{name}.jsonl"));
         common::newt()
-            .env_remove("NEWT_TEAM")
             .args(["--backend-endpoint", &server.uri()])
             .args(["--backend-model", NEMOTRON_MODEL])
             .args(["--backend-kind", "openai"])
@@ -1026,7 +1011,6 @@ async fn a_required_feature_that_cannot_be_supplied_fails_before_inference() {
     let headless = |extra: &[&std::ffi::OsStr]| {
         let mut command = common::newt();
         command
-            .env_remove("NEWT_TEAM")
             .args(["--backend-endpoint", &server.uri()])
             .args(["--backend-model", NEMOTRON_MODEL])
             .args(["--backend-kind", "openai"])
@@ -1043,7 +1027,7 @@ async fn a_required_feature_that_cannot_be_supplied_fails_before_inference() {
 
     for (feature, state) in [
         ("code_search", "unsupported"),
-        ("crew", "unavailable"),
+        ("flock", "unsupported"),
         ("scratchpad", "unavailable"),
     ] {
         headless(&["--require-feature".as_ref(), feature.as_ref()])
@@ -1103,7 +1087,6 @@ async fn headless_scratchpad_state_reaches_wire_and_receipt() {
     std::fs::write(&seed_path, r#"{"k": "v"}"#).expect("write scratchpad seed");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--backend-endpoint", &server.uri()])
         .args(["--backend-model", NEMOTRON_MODEL])
         .args(["--backend-kind", "openai"])
@@ -1192,7 +1175,6 @@ async fn headless_prints_the_final_answer_exactly_once_on_every_wire() {
         .expect("write headless instruction");
     for kind in ["openai", "anthropic"] {
         let output = common::newt()
-            .env_remove("NEWT_TEAM")
             .env_remove("NEWT_ANTHROPIC_STREAM")
             .args(["--backend-endpoint", &server.uri()])
             .args(["--backend-model", "m"])
@@ -1218,7 +1200,6 @@ async fn headless_prints_the_final_answer_exactly_once_on_every_wire() {
     // The answer is shown before anything that can fail: an unwritable
     // --events path (a directory) fails the run, and the claim is still there.
     let output = common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--backend-endpoint", &server.uri()])
         .args(["--backend-model", "m"])
         .args(["--backend-kind", "openai"])
@@ -1265,7 +1246,6 @@ async fn headless_prints_a_harness_written_reply_as_a_notice_not_a_claim() {
     std::fs::write(&instruction_path, "Finish without calling a tool.\n")
         .expect("write headless instruction");
     let output = common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--backend-endpoint", &server.uri()])
         .args(["--backend-model", "m"])
         .args(["--backend-kind", "openai"])
@@ -1351,7 +1331,6 @@ kind = "openai"
         .expect("write headless instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--backend-endpoint", &server.uri()])
         .args(["--backend-model", "operator-model"])
         .args(["--backend-kind", "openai"])
@@ -1429,7 +1408,6 @@ api = "chat_completions"
         .expect("write headless instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .args(["--cognition", "meticulous"])
         .arg("--config")
         .arg(&config_path)
@@ -1655,7 +1633,6 @@ kind = "openai"
     .expect("write headless instruction");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -1817,7 +1794,6 @@ kind = "openai"
     std::fs::write(&instruction_path, "Read the seed file.\n").expect("write headless instruction");
 
     let _ = common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -1926,7 +1902,6 @@ kind = "openai"
         .expect("write headless instruction");
 
     let _ = common::newt()
-        .env_remove("NEWT_TEAM")
         .env_remove("NEWT_SCRATCH_DIR")
         .env_remove("NEWT_BUILD_SCRATCH_DIR")
         .env("TMPDIR", &ordinary_temp)
@@ -2069,7 +2044,6 @@ async fn headless_reports_verification_off_where_the_loop_has_no_gate() {
         std::fs::write(&instruction_path, "Finish without calling a tool.\n")
             .expect("write headless instruction");
         common::newt()
-            .env_remove("NEWT_TEAM")
             .env("NEWT_SELF_VERIFY", "1")
             .env("NEWT_VERIFY_OUTCOMES", "1")
             .args(["--backend-endpoint", &server.uri()])
@@ -2141,7 +2115,6 @@ kind = "openai"
     std::fs::write(&instruction_path, "Say done.\n").expect("write headless instruction");
     let mut command = common::newt();
     command
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -2334,7 +2307,6 @@ async fn a_run_that_fails_after_a_write_hands_back_what_it_changed() {
     let events_path = control.path().join("events.jsonl");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .env("NEWT_HTTP_MAX_RETRIES", "0")
         .arg("--config")
         .arg(&config_path)
@@ -2406,7 +2378,6 @@ async fn handback_from_a_no_op_run(
         .expect("write instruction");
     let events_path = control.join("events.jsonl");
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -2931,7 +2902,6 @@ async fn assert_write_then_no_progress_stops(api: &str) {
     let events_path = control.path().join("events.jsonl");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["--backend-api", api])
@@ -3062,7 +3032,6 @@ async fn an_idless_reask_round_is_counted_by_the_brake_and_does_not_reset_it() {
     let events_path = control.path().join("events.jsonl");
 
     common::newt()
-        .env_remove("NEWT_TEAM")
         .arg("--config")
         .arg(&config_path)
         .args(["headless", "--cwd"])
@@ -3253,3 +3222,5 @@ async fn headless_reading_the_ocap_store_never_mints_an_identity_key() {
         "no key on disk means no approves, not a freshly-minted empty store: {contract}"
     );
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23

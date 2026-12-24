@@ -47,7 +47,7 @@ use common::{for_each_production_line, production_roots, workspace_root};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const KNOWN_INERT_UNITS: usize = 32;
+const KNOWN_INERT_UNITS: usize = 31;
 const KNOWN_SANCTIONS: usize = 16;
 const KNOWN_SCRIPT_PARSE_FAILURES: usize = 1;
 const WORKFLOW_COMPILER: &str = r#"
@@ -86,7 +86,6 @@ struct Site {
     file: &'static str,
     needle: &'static str,
     occurrences: usize,
-    search_raw: bool,
     reason: ReasonRequirement,
     scope: Option<&'static str>,
 }
@@ -102,7 +101,6 @@ const fn site(file: &'static str, needle: &'static str) -> Site {
         file,
         needle,
         occurrences: 1,
-        search_raw: false,
         reason: ReasonRequirement::Marker,
         scope: None,
     }
@@ -113,18 +111,6 @@ const fn sites(file: &'static str, needle: &'static str, occurrences: usize) -> 
         file,
         needle,
         occurrences,
-        search_raw: false,
-        reason: ReasonRequirement::Marker,
-        scope: None,
-    }
-}
-
-const fn raw_site(file: &'static str, needle: &'static str) -> Site {
-    Site {
-        file,
-        needle,
-        occurrences: 1,
-        search_raw: true,
         reason: ReasonRequirement::Marker,
         scope: None,
     }
@@ -135,7 +121,6 @@ const fn explained(file: &'static str, needle: &'static str, local_reason: &'sta
         file,
         needle,
         occurrences: 1,
-        search_raw: false,
         reason: ReasonRequirement::Existing(local_reason),
         scope: None,
     }
@@ -151,7 +136,6 @@ const fn scoped_explained(
         file,
         needle,
         occurrences: 1,
-        search_raw: false,
         reason: ReasonRequirement::Existing(local_reason),
         scope: Some(scope),
     }
@@ -162,7 +146,6 @@ const fn scoped_site(file: &'static str, scope: &'static str, needle: &'static s
         file,
         needle,
         occurrences: 1,
-        search_raw: false,
         reason: ReasonRequirement::Marker,
         scope: Some(scope),
     }
@@ -659,15 +642,6 @@ const DEBT: &[Unit] = &[
             ),
         ]
     ),
-    unit!(
-        "S05",
-        Document,
-        "crew runner names a remote MeshCrewRunner type that does not exist.",
-        [raw_site(
-            "newt-cli/src/crew_runner.rs",
-            "`MeshCrewRunner` (wyvern-agent#42) is the remote sibling"
-        ),]
-    ),
 ];
 
 const SANCTIONS: &[Unit] = &[
@@ -1149,11 +1123,7 @@ fn scan_under(root: &Path, units: &[&Unit]) -> Result<ScanReport, ScanError> {
                 failures.push(format!("{} was outside the scan or unreadable", site.file));
                 continue;
             };
-            let searchable = if site.search_raw {
-                text
-            } else {
-                production_code.get(site.file).unwrap_or(text)
-            };
+            let searchable = production_code.get(site.file).unwrap_or(text);
             let scoped_searchable;
             let searchable = if let Some(scope) = site.scope {
                 let scope_occurrences = searchable.matches(scope).count();
@@ -1303,7 +1273,7 @@ fn the_named_inventory_only_decreases() {
                 .filter(|unit| unit.resolution == Resolution::Document)
                 .count(),
         ),
-        (22, 8, 2),
+        (22, 8, 1),
         "the accepted WIRE/DELETE/DOCUMENT classification changed"
     );
     assert!(

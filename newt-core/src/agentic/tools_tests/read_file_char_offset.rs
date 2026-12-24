@@ -65,7 +65,6 @@ async fn read_file_offloaded(
         None,
         None,
         None,
-        None,
         true, // tool_offload
         Some(spill),
         None,

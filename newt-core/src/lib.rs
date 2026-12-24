@@ -139,7 +139,7 @@ pub mod prompt_components;
 pub mod provider_preset;
 pub mod prune;
 /// Psyche posture macros (e.g. `obsessive`) — named acts that move several
-/// psyche dials ([`cognition`] + [`tenacity`], + crew at the caller) at once,
+/// psyche dials ([`cognition`] + [`tenacity`]) at once,
 /// and the per-turn capture of all three dials.
 pub mod psyche;
 /// One-time importer for the psyche vocabulary rename (deletable after one release).
@@ -300,10 +300,10 @@ pub use config::{
     write_backend_dropin, AgentsConfig, BackendConfig, BackendDestination, BackendKind,
     BackendRequest, BackendResolutionReceipt, BudgetMeter, BundleConfig, ColorMode,
     CompactionTriggerPolicy, Config, ContextConfig, ContextFeature, ContextFeatureSet,
-    ContextFeatures, ContextManager, ConversationsConfig, CrewPolicyConfig, DeclaredBackend,
-    DropinOwnership, EditMode, ExposureProfile, FooterMode, IntakeConfig, Loadout, LoadoutSettings,
-    LogConfig, ManagedMode, MarkdownMode, MemoryConfig, MemoryDisclosure, MemoryProviderKind,
-    MeterConfig, OnEmbedFailure, OpenAiApi, PermissionPreset, PickVia, PlanConfig, PlanPruneConfig,
+    ContextFeatures, ContextManager, ConversationsConfig, DeclaredBackend, DropinOwnership,
+    EditMode, ExposureProfile, FooterMode, IntakeConfig, Loadout, LoadoutSettings, LogConfig,
+    ManagedMode, MarkdownMode, MemoryConfig, MemoryDisclosure, MemoryProviderKind, MeterConfig,
+    OnEmbedFailure, OpenAiApi, PermissionPreset, PickVia, PlanConfig, PlanPruneConfig,
     ProbeObservation, ProbeWriteback, ProbedServing, ProfilePick, PromptConfig, ProviderConfig,
     RequestMeter, RequestMode, ResolvedBackend, ResolvedConfig, RunCommandBudget, ScratchConfig,
     SemanticConfig, Serving, ShellConfig, ShellEngine, SkillsConfig, SummarizerConfig,

@@ -49,7 +49,7 @@ fn a_registered_token_is_not_called_unknown() {
     // Live `Surface::Slash` rows only — a RETIRED token correctly gets
     // its pointer instead of this message, which is what
     // `a_retired_row_still_resolves_to_its_replacement` pins.
-    for token in ["remember", "tab", "crew"] {
+    for token in ["remember", "tab"] {
         let msg = fallthrough_message(token);
         assert!(
             !msg.contains("unknown command"),
@@ -170,7 +170,7 @@ fn psyche_performs_and_cognition_points_at_it() {
 
 /// #2001: `/settings` shipped in #1994 reachable but ADVERTISED NOWHERE —
 /// absent from `help_lines()`, which also seeds the palette, so typing it
-/// got palette-completed into `/crew edit`. The inventory called this
+/// selected an unrelated command. The inventory called this
 /// drift class out ("the dispatch outgrew the help") and #1994 then added
 /// an instance of it. This ratchet makes the drift a test failure: a
 /// registry command either LEADS a help line or is enumerated below, and

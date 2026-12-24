@@ -7,7 +7,7 @@
 //! `tool_search` lets a model that only half-remembers a capability *look it up*
 //! first: given a query it returns matching real tool names + a one-line
 //! description (and required params) drawn from the current turn's authorized
-//! catalog — so `read_file` / `update_plan` / `crew` are discoverable by
+//! catalog — so `read_file` / `update_plan` are discoverable by
 //! description rather than by lucky recall of an exact name.
 //!
 //! The catalog may be wider than the provider-wire projection: budget and
@@ -284,7 +284,7 @@ mod tests {
     use crate::agentic::tools::merged_tool_definitions;
     use crate::agentic::NoMcp;
 
-    /// The full advertised catalog with every presence gate ON, so crew /
+    /// The full advertised catalog with every presence gate ON, so
     /// plan / scratchpad / etc. all appear — the richest catalog to search.
     fn full_catalog() -> serde_json::Value {
         let git = Some(&newt_policy::caveats::Scope::All);
@@ -294,7 +294,6 @@ mod tests {
             true,
             true,
             git,
-            true,
             true,
             true,
             true,
@@ -322,13 +321,12 @@ mod tests {
 
     #[test]
     fn search_description_only_match() {
-        // "team" appears in the crew / compose_roster DESCRIPTIONS but in no tool
-        // NAME — proves description matching works, not just name matching.
-        let out = execute_tool_search("team", &full_catalog());
+        let out = execute_tool_search("regex", &full_catalog());
         assert!(
-            out.contains("crew") || out.contains("compose_roster"),
-            "description-only match should find crew/compose_roster: {out}"
+            out.contains("grep"),
+            "description-only match should find grep: {out}"
         );
+        assert!(!out.contains("No matches"), "{out}");
     }
 
     #[test]

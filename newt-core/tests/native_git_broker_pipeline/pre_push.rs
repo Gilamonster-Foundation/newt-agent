@@ -433,7 +433,6 @@ pub(super) async fn run() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(out.contains("pre-push hook refused"), "{out}");

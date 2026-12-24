@@ -40,7 +40,6 @@ async fn brush(workspace: &Path, source: &str, caveats: &Caveats) -> String {
         None,
         None,
         None,
-        None,
     )
     .await
 }

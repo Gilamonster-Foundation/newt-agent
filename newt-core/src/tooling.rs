@@ -12,7 +12,7 @@
 //!    (built-in + `~/.newt/tooling/*.toml` drop-ins), the sibling of the
 //!    language-pack model. A polyglot repo matches SEVERAL; an unknown one NONE.
 //!
-//! The crew consumes `format` (its normalize-before-commit step) today; the other
+//! Flock consumes `format` (its normalize-before-commit step) today; the other
 //! phases are declared-and-available for `newt lifecycle <phase>` and future
 //! wiring. Adding/removing a phase name is a small, deliberate code change — the
 //! set is intentionally hard-coded (a stable vocabulary), while the *commands*
@@ -28,13 +28,13 @@ use serde::{Deserialize, Serialize};
 pub enum Phase {
     /// Resolve deps / prepare a fresh checkout (e.g. `just install`).
     Setup,
-    /// Auto-format the tree (e.g. `cargo fmt`). The crew's normalize step.
+    /// Auto-format the tree (e.g. `cargo fmt`). Flock's normalize step.
     Format,
     /// Static analysis (e.g. `cargo clippy`).
     Lint,
     /// Run the tests (e.g. `cargo test`).
     Test,
-    /// The gate a change must pass (e.g. `just check`). The crew's verify.
+    /// The gate a change must pass (e.g. `just check`).
     Check,
     /// Remove build / scratch artifacts (e.g. `just clean`).
     Clean,

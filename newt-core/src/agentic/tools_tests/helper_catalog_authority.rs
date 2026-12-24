@@ -130,7 +130,6 @@ fn persona_preferences_rank_the_full_advertised_catalog() {
         true,
         true,
         true,
-        true,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -293,7 +292,6 @@ fn explicit_plan_filters_catalog_without_treating_response_style_as_authority() 
             false,
             false,
             None,
-            false,
             false,
             false,
             false,
@@ -472,7 +470,6 @@ async fn call_offload(
         None,  // permission_gate
         None,  // exec_floor
         None,  // git_tool
-        None,  // crew_runner
         None,  // scratchpad_store
         None,  // code_search
         None,  // where_is

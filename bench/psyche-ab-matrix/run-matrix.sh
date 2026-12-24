@@ -79,7 +79,7 @@ TASKS_DIR="$("$PY" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TA
 [ -d "$TASKS_DIR" ] || fatal "TASKS_DIR is not a directory: $TASKS_DIR"
 MAX_ROUNDS="${MAX_ROUNDS:-15}"
 TASK_TIMEOUT="${TASK_TIMEOUT:-600}"
-POSTURES="${POSTURES:-baseline tenacity crew obsessive}"
+POSTURES="${POSTURES:-baseline tenacity obsessive}"
 OCAP_MODES="${OCAP_MODES:-off on}"
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 if [ "$MODE" = "qualification" ]; then
@@ -140,7 +140,7 @@ read -r -a OCAP_LIST <<< "$OCAP_MODES"
 [ "${#OCAP_LIST[@]}" -gt 0 ] || fatal "OCAP_MODES is empty"
 declare -A SEEN_POSTURES=()
 for posture in "${POSTURE_LIST[@]}"; do
-  case "$posture" in baseline|tenacity|crew|obsessive) ;; *) fatal "unknown posture: $posture" ;; esac
+  case "$posture" in baseline|tenacity|obsessive) ;; *) fatal "unknown posture: $posture" ;; esac
   [ -z "${SEEN_POSTURES[$posture]+present}" ] || fatal "duplicate posture: $posture"
   SEEN_POSTURES[$posture]=1
 done
@@ -151,12 +151,11 @@ for ocap in "${OCAP_LIST[@]}"; do
   SEEN_OCAP[$ocap]=1
 done
 if [ "$MODE" = "qualification" ]; then
-  if [ "${#POSTURE_LIST[@]}" -ne 4 ] \
+  if [ "${#POSTURE_LIST[@]}" -ne 3 ] \
     || [ -z "${SEEN_POSTURES[baseline]+present}" ] \
     || [ -z "${SEEN_POSTURES[tenacity]+present}" ] \
-    || [ -z "${SEEN_POSTURES[crew]+present}" ] \
     || [ -z "${SEEN_POSTURES[obsessive]+present}" ]; then
-    fatal "qualification requires the complete posture set: baseline tenacity crew obsessive"
+    fatal "qualification requires the complete posture set: baseline tenacity obsessive"
   fi
   if [ "${#OCAP_LIST[@]}" -ne 2 ] \
     || [ -z "${SEEN_OCAP[off]+present}" ] \
@@ -456,7 +455,7 @@ if [ "$MODE" = "qualification" ]; then
     --events "$OUT/preflight/events.jsonl" --non-interactive true --unsafe-host-exec
     --max-rounds 2 --plain)
   preflight_cmd+=(--model-digest "$MODEL_DIGEST" --context-window "$CONTEXT_WINDOW")
-  if ! env -u NEWT_TEAM NEWT_NO_MODEL_PULL=1 \
+  if ! env NEWT_NO_MODEL_PULL=1 \
       timeout --kill-after=5s 60 "${preflight_cmd[@]}" \
       > "$OUT/preflight/newt.trace" 2>&1; then
     cleanup_preflight
@@ -621,15 +620,12 @@ for posture in "${POSTURE_LIST[@]}"; do
       rc=$setup_rc
       if [ "$setup_rc" -eq 0 ]; then
         cmd=("$NEWT")
-        # NEWT_TEAM is a presence gate (`0` still means ON). Start every cell
-        # from an explicit absence, then enable only the two crew postures.
-        env_args=(-u NEWT_TEAM -u NEWT_BENCH_OCAP NEWT_NO_MODEL_PULL=1)
+        env_args=(-u NEWT_BENCH_OCAP NEWT_NO_MODEL_PULL=1)
         case "$posture" in
           # `--initiative eager` keeps the posture comparable with runs from
           # before the tenacity/initiative split, when relentless also nudged
           # after one read-only round.
           tenacity) cmd+=(--tenacity relentless --initiative eager) ;;
-          crew) env_args+=(NEWT_TEAM=1) ;;
           obsessive) cmd+=(--obsessive) ;;
         esac
         cmd+=(--config "$CFG" solve --instruction-file "$task_path/instruction.txt" --cwd "$ws"

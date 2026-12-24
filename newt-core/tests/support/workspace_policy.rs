@@ -32,7 +32,6 @@ async fn command(workspace: &Path, source: &str, caveats: &Caveats) -> String {
         None,
         None,
         None,
-        None,
     )
     .await
 }

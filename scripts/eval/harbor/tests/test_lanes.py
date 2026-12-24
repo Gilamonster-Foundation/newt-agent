@@ -60,7 +60,7 @@ class Command(Knobs):
 
 class Refusals(Knobs):
     def test_headless_only_knobs_are_refused_not_ignored(self):
-        for name, value in (("_OCAP", "on"), ("_SMART", "1"), ("_REQUIRE_FEATURES", "crew"),
+        for name, value in (("_OCAP", "on"), ("_SMART", "1"), ("_REQUIRE_FEATURES", "flock"),
                             ("_MAX_ROUNDS", "60")):
             for k in KNOBS:
                 setattr(na, k, self.saved[k])

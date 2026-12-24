@@ -85,18 +85,17 @@ effective_model = model if endpoint.startswith("http://127.0.0.1:") else os.envi
 tenacity = "relentless" if "--tenacity" in args or "--obsessive" in args else "normal"
 initiative = option("--initiative", "measured")
 cognition = option("--cognition", "meticulous" if "--obsessive" in args else "default")
-crew = "on" if os.environ.get("NEWT_TEAM") is not None or "--obsessive" in args else "off"
 records = [
     {"kind": "solve_result", "task_file": str(pathlib.Path(option("--instruction-file")).resolve()),
      "cwd": str(cwd.resolve()), "model": model, "backend_kind": "openai",
      "status": "completed", "tool_calls": 1,
      "write_calls": 1, "usage_total_tokens": 10, "wall_secs": 0.1},
-    {"contract_version": "2", "requested_model": model, "effective_model": effective_model,
+    {"contract_version": "3", "requested_model": model, "effective_model": effective_model,
      "model_digest": digest, "outcome": "completed", "backend": {"name": backend, "kind": "openai"},
      "agent": "newt-agent", "agent_version": "0.7.6",
      "effective_config": {"context_window": context, "tenacity": tenacity,
                           "initiative": initiative,
-                          "cognition": cognition, "crew": crew,
+                          "cognition": cognition, "flock": "off",
                           "ocap": "on" if "--confined" in args else "off", "max_rounds": rounds},
      "timing": {"wall_ms": 100}},
 ]
@@ -215,7 +214,7 @@ class RunnerTests(unittest.TestCase):
                 "REASONING_PARSER_ID": "nano_v3",
                 "SERVER_LAUNCH_MANIFEST": str(self.launch_manifest),
                 "TASKS_DIR": str(self.tasks.parent / ".." / "tasks"),
-                "POSTURES": "baseline tenacity crew obsessive",
+                "POSTURES": "baseline tenacity obsessive",
                 "OCAP_MODES": "off on",
                 "TASK_TIMEOUT": "5",
                 "FAKE_TIMEOUT_LOG": str(self.timeout_log),
@@ -343,7 +342,7 @@ class RunnerTests(unittest.TestCase):
         provenance = json.loads((out / "provenance.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["harness"]["dirty"], expected_dirty)
         self.assertIn("**PASS**", (out / "matrix.md").read_text(encoding="utf-8"))
-        for posture in ("baseline", "tenacity", "crew", "obsessive"):
+        for posture in ("baseline", "tenacity", "obsessive"):
             for ocap in ("off", "on"):
                 workspace = out / "ws" / f"{posture}-{ocap}-write-greeting"
                 git_root = subprocess.run(
@@ -396,7 +395,7 @@ class RunnerTests(unittest.TestCase):
 
         # Final validation relies on retained baseline proof, not model-mutable
         # workspace metadata after the cell has completed.
-        mutable_workspace = out / "ws" / "crew-off-write-greeting"
+        mutable_workspace = out / "ws" / "obsessive-off-write-greeting"
         shutil.rmtree(mutable_workspace / ".git")
         (mutable_workspace / "Justfile").unlink()
         revalidated = subprocess.run(
@@ -426,7 +425,7 @@ class RunnerTests(unittest.TestCase):
         setup.chmod(0o755)
         result = self.run_fixture("existing-marker")
         self.assertEqual(result.returncode, 0, result.stdout)
-        workspace = self.root / "existing-marker" / "ws" / "crew-off-write-greeting"
+        workspace = self.root / "existing-marker" / "ws" / "obsessive-off-write-greeting"
         self.assertIn(
             "keep-this-marker", (workspace / "Justfile").read_text(encoding="utf-8")
         )

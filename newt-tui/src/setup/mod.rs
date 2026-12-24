@@ -1081,7 +1081,7 @@ fn keys(definition: &InteractionDefinition) -> String {
 /// * `None` — blank re-asks. For every confirm whose "yes" DOES something
 ///   irreversible: writes a file, overwrites a config, adopts a credential.
 ///   `is_yes(&ans, true)` reading an EOF-induced empty answer as consent is
-///   what let a short pipe write the crew file in D1a.
+///   what let a short pipe write the settings file in D1a.
 /// * `Some(false)` — blank declines. For a confirm whose "no" is the no-op:
 ///   *Overwrite?*, *Add another backend?*. Running out of input genuinely
 ///   means "no more", and forcing an explicit `n` would turn a completed
@@ -1099,7 +1099,7 @@ fn keys(definition: &InteractionDefinition) -> String {
 /// `interaction_form::confirm` offers `yes`/`no` as real options and
 /// advertises neither; `resolve_typed` refuses anything else.
 ///
-/// Capped for the same reason `CrewForm` caps its retries: under a pipe an
+/// Capped to bound retries: under a pipe an
 /// unusable answer is re-asked against the same exhausted input, so an
 /// uncapped loop is a hang. Giving up is an ERROR rather than a guess — these
 /// callers are deciding whether to adopt a credential or cancel setup, and

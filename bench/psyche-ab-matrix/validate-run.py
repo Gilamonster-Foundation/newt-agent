@@ -41,12 +41,11 @@ OBJECT_ID_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
 MODEL_DIGEST_RE = re.compile(
     r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|sha256:[0-9a-fA-F]{64})$"
 )
-QUALIFICATION_POSTURES = {"baseline", "tenacity", "crew", "obsessive"}
+QUALIFICATION_POSTURES = {"baseline", "tenacity", "obsessive"}
 QUALIFICATION_OCAPS = {"off", "on"}
 POSTURE_TENACITY = {
     "baseline": "normal",
     "tenacity": "relentless",
-    "crew": "normal",
     "obsessive": "relentless",
 }
 # The `tenacity` posture passes `--initiative eager` beside `--tenacity
@@ -55,20 +54,12 @@ POSTURE_TENACITY = {
 POSTURE_INITIATIVE = {
     "baseline": "measured",
     "tenacity": "eager",
-    "crew": "measured",
     "obsessive": "measured",
 }
 POSTURE_COGNITION = {
     "baseline": "default",
     "tenacity": "default",
-    "crew": "default",
     "obsessive": "meticulous",
-}
-POSTURE_CREW = {
-    "baseline": "off",
-    "tenacity": "off",
-    "crew": "on",
-    "obsessive": "on",
 }
 
 
@@ -192,7 +183,7 @@ class RunValidator:
             if not isinstance(postures, list) or set(postures) != QUALIFICATION_POSTURES:
                 self.error(
                     "qualification requires the complete posture set: "
-                    "baseline, tenacity, crew, obsessive"
+                    "baseline, tenacity, obsessive"
                 )
             if not isinstance(ocaps, list) or set(ocaps) != QUALIFICATION_OCAPS:
                 self.error("qualification requires the complete OCAP set: off, on")
@@ -401,7 +392,6 @@ class RunValidator:
             POSTURE_TENACITY.get(posture),
             POSTURE_INITIATIVE.get(posture),
             POSTURE_COGNITION.get(posture),
-            POSTURE_CREW.get(posture),
             ocap,
         )
 
@@ -521,9 +511,9 @@ class RunValidator:
             )
             return None
         contract = contracts[0]
-        if contract.get("contract_version") != "2":
+        if contract.get("contract_version") != "3":
             self.error(
-                f"{label}: contract_version={contract.get('contract_version')!r}, expected '2'"
+                f"{label}: contract_version={contract.get('contract_version')!r}, expected '3'"
             )
             return None
         return contract
@@ -540,7 +530,6 @@ class RunValidator:
         tenacity: Any,
         initiative: Any,
         cognition: Any,
-        crew: Any,
         ocap: Any,
     ) -> None:
         comparisons = {
@@ -591,11 +580,8 @@ class RunValidator:
                 f"{label}: contract cognition={effective.get('cognition')!r}, "
                 f"expected {cognition!r}"
             )
-        if crew is not None and effective.get("crew") != crew:
-            self.error(
-                f"{label}: contract crew={effective.get('crew')!r}, "
-                f"expected {crew!r}"
-            )
+        if effective.get("flock") != "off":
+            self.error(f"{label}: contract flock={effective.get('flock')!r}, expected 'off'")
 
     def validate_qualification_provenance(self, manifest: dict[str, Any]) -> None:
         model = manifest.get("model", {})
@@ -962,7 +948,6 @@ class RunValidator:
                 "normal",
                 "measured",
                 "meticulous",
-                "off",
                 "off",
             )
 

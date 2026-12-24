@@ -829,13 +829,13 @@ fn an_operator_build_scratch_base_moves_the_run_and_is_granted() {
 #[test]
 fn build_tool_caveats_with_writes_grants_only_the_named_extra_root() {
     use newt_policy::caveats::ScopeExt;
-    let cav = build_tool_caveats_with_writes(Path::new("/ws"), &["/crew/target".to_string()]);
+    let cav = build_tool_caveats_with_writes(Path::new("/ws"), &["/flock/target".to_string()]);
     assert!(cav.fs_write.permits(&"/ws".to_string()));
     assert!(
-        cav.fs_write.permits(&"/crew/target".to_string()),
+        cav.fs_write.permits(&"/flock/target".to_string()),
         "the explicitly-granted extra write root is permitted"
     );
-    assert!(!cav.fs_write.permits(&"/crew/other".to_string()));
+    assert!(!cav.fs_write.permits(&"/flock/other".to_string()));
 }
 
 #[test]

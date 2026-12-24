@@ -5,7 +5,6 @@ description = "run the test suite, fix failures one at a time, and loop until ev
 # Top-level WorkflowConfig fields — MUST stay before [classifier] opens a
 # sub-table, or TOML parses them as unknown (silently ignored) keys of
 # [classifier] instead of top-level fields.
-delegate_hint = "This is a mechanical fix-and-reverify loop. If many tests are failing across unrelated areas, or the fixes are likely to take many iterations, consider calling crew or team to delegate the loop to a sub-agent with its own round budget and an isolated worktree, instead of spending this session's rounds cycling through it yourself."
 progress_horizon_rounds = 6
 
 [classifier]

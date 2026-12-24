@@ -32,7 +32,6 @@ async fn run_command(command: &str, ws: &std::path::Path, caveats: &Caveats) -> 
         None,
         None,
         None,
-        None,
     )
     .await
 }

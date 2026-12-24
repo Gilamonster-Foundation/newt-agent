@@ -9,9 +9,7 @@
 //!
 //! A form is an `InteractionDefinition`, so it renders through C0's plain
 //! projection, through the RichTUI span projection, and on the web — none of
-//! which a slash verb does. `crew_form` (D1a, #1885) is the precedent this
-//! copies rather than reinvents: the flow is a sequence of definitions asked
-//! through C1's seam, so it never carries a private console path and the unit
+//! which a slash verb does. The form asks through the session so the unit
 //! tier stays fully mocked by injecting [`Ask`].
 //!
 //! The shepherd seat picker (`seat_picker`) sets a seat the same way:
@@ -42,8 +40,7 @@ use newt_core::settings_receipt::SettingChange;
 use newt_interaction::InteractionDefinition;
 use newt_policy::HumanQuestionOutcome;
 
-/// How the form reaches the operator: C1's seam, and nothing wider — the same
-/// type `crew_form` uses, for the same reason.
+/// The form asks through the same surface as the rest of the session.
 pub(crate) type Ask<'a> = &'a dyn Fn(&SurfaceInteraction) -> HumanQuestionOutcome;
 
 /// A setting `/settings` carries.
@@ -1844,9 +1841,7 @@ mod tests {
     }
 
     /// A scripted operator. The `Ask` seam is injected, so the whole form is
-    /// exercised with no terminal, no I/O and no real prompt — the unit tier
-    /// stays fully mocked, which is the reason `crew_form`'s shape was copied
-    /// rather than a private console path invented.
+    /// exercised with no terminal, no I/O and no real prompt.
     fn answering(
         answers: &'static [&'static str],
     ) -> impl Fn(&SurfaceInteraction) -> HumanQuestionOutcome {

@@ -1821,7 +1821,6 @@ fn authority_state_is_bit_identical_across_any_switch_sequence() {
     // Deliberately exact comparison — no "close enough" for security state.
     let authority = || {
         (
-            std::env::var("NEWT_TEAM").ok(),
             std::env::var(newt_core::denial_journal::DENIAL_JOURNAL_PATH_ENV).ok(),
             std::env::var("NEWT_POSTURE").ok(),
             std::env::var("NEWT_EPHEMERAL").ok(),
@@ -1964,7 +1963,7 @@ fn materialized_tab_reloads_the_selected_personas_current_profile() {
     h.open_tab_on(&mut tabs, &b);
     std::fs::write(
         &original.path,
-        "+++\ntools = [\"read_file\"]\ncrew = false\n[caveats]\nfs_write = \"none\"\nexec = \"none\"\nnet = \"none\"\n+++\n\nThe newly restricted selected persona.",
+        "+++\ntools = [\"read_file\"]\n[caveats]\nfs_write = \"none\"\nexec = \"none\"\nnet = \"none\"\n+++\n\nThe newly restricted selected persona.",
     )
     .unwrap();
     let current = h.persona_store.load("selected").unwrap();
@@ -1986,7 +1985,7 @@ fn materialized_tab_preserves_synthetic_altitude_without_loading_its_display_nam
     let synthetic = crate::synthetic_altitude_persona(newt_core::Altitude::Coach);
     std::fs::write(
         h._root.path().join("personas/coach.md"),
-        "+++\ntools = [\"read_file\"]\ncrew = false\nmodel = \"disk-coach-model\"\n[caveats]\nfs_write = \"none\"\nexec = \"none\"\nnet = \"none\"\n+++\n\nDISK_COACH_PERSONA_MUST_NOT_BE_SELECTED.",
+        "+++\ntools = [\"read_file\"]\nmodel = \"disk-coach-model\"\n[caveats]\nfs_write = \"none\"\nexec = \"none\"\nnet = \"none\"\n+++\n\nDISK_COACH_PERSONA_MUST_NOT_BE_SELECTED.",
     )
     .unwrap();
     let disk = h.persona_store.load("coach").unwrap();

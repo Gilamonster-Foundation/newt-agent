@@ -522,7 +522,6 @@ fn advertises_mcp_status(mcp: &dyn McpTools) -> bool {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     )

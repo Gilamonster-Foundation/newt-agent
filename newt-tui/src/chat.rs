@@ -2848,7 +2848,6 @@ pub(crate) fn run_chat(
     persona: Option<&str>,
     // FR-5 (#999): the session `--altitude` override, applied to `active_persona`.
     altitude: Option<newt_core::Altitude>,
-    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
     shepherd_host: Option<crate::ShepherdHost>,
     // Backend probe started at splash entry (splash-first startup): consumed
     // by adopt_backend_choice when the resolved choice still matches its URL.
@@ -2970,9 +2969,6 @@ pub(crate) fn run_chat(
     // grow a backlog of stale status updates the operator will never see.
     let (to_ui, from_session) = std::sync::mpsc::sync_channel(64);
 
-    // `scope`, not `thread::spawn`: the session borrows `workspace`, `persona`
-    // and `crew_runner` from this frame, and scoped threads are what let those
-    // borrows compile without forcing every caller to own its arguments.
     std::thread::scope(|scope| -> anyhow::Result<()> {
         let session = std::thread::Builder::new()
             .name("newt-session".to_string())
@@ -2983,7 +2979,6 @@ pub(crate) fn run_chat(
                     color,
                     persona,
                     altitude,
-                    crew_runner,
                     shepherd_host,
                     prewarm,
                     rt,
@@ -3026,9 +3021,6 @@ fn session_body(
     color: bool,
     persona: Option<&str>,
     altitude: Option<newt_core::Altitude>,
-    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
-    // #3370: what runs a shepherd member, built by the binary like the crew
-    // runner. `None` ⇒ approval never hands a plan to members.
     shepherd_host: Option<crate::ShepherdHost>,
     prewarm: Option<crate::Prewarm>,
     rt: tokio::runtime::Handle,
@@ -7421,8 +7413,6 @@ fn session_body(
                                     recall: conversation_store.is_some(),
                                     memory_fetch: true,
                                     git_read_scope: None,
-                                    team: crew_runner.is_some()
-                                        && exposure.operator_visible("crew"),
                                     scratchpad: features.scratchpad,
                                     code_search: features.semantic
                                         && semantic_embedder_unavailable_reason(&semantic)
@@ -11906,10 +11896,6 @@ fn session_body(
                                         git_tool: session_git_tool
                                             .as_ref()
                                             .map(|g| g as &dyn newt_core::agentic::GitTool),
-                                        // #479 part 2: the crew/team runner, injected by
-                                        // the binary (newt-cli) — advertises + dispatches
-                                        // the `/team` tools when present.
-                                        crew_runner,
                                         devops_pane,
                                         herdr_panes: herdr_panes_tool,
                                         operating_mode_control,

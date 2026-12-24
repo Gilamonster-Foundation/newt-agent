@@ -31,7 +31,6 @@ pub use context::{
     ContextConfig, ContextFeature, ContextFeatureSet, ContextFeatures, ContextIndex,
     ContextManager, CONTEXT_INDEX_ENV,
 };
-pub use crew::{Crew, CrewBudgets, CrewPolicyConfig};
 pub use dropin::*;
 #[cfg(test)]
 pub(crate) use layering::CONTROL_PLANE_KEYS;
@@ -71,7 +70,6 @@ pub use command_budget::RunCommandBudget;
 mod api_surface;
 mod backend;
 mod context;
-mod crew;
 mod dropin;
 mod layering;
 mod loadout;
@@ -81,6 +79,7 @@ mod presentation;
 mod profile;
 mod prompt;
 mod redact;
+pub(crate) mod retired;
 mod self_edit;
 mod semantic;
 mod shell;
@@ -196,7 +195,7 @@ pub struct Config {
     /// External provider-plugin definitions.
     pub providers: Vec<ProviderConfig>,
 
-    /// `[scratch]` — where ephemeral state (crew worktrees, the crew cargo
+    /// `[scratch]` — where ephemeral state (flock worktrees, the shared cargo
     /// target, per-session plans) lives (#844). `dir` may be relative (under the
     /// repo, default `.scratch`) or absolute (`/tmp`, a k8s PVC mount) for
     /// read-only checkouts. `NEWT_SCRATCH_DIR` overrides it. Applied in
@@ -378,21 +377,16 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub loadouts: std::collections::BTreeMap<String, Loadout>,
 
-    /// Named crews (`[crews.<name>]` or `crews/<name>.toml`) — role-specialized
-    /// ensembles over the backend pool (`docs/design/crew-loadout.md`). Each role
-    /// names a `[loadouts.<name>]`. Empty by default. See [`Crew`].
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub crews: std::collections::BTreeMap<String, Crew>,
-
-    /// `[crew]` — crew/team **dispatch policy** (#749). Carries the authority
-    /// *clamp* every dispatched crew is met against, so a crew's effective
-    /// authority is `session ⊓ clamp` — never above the session ceiling, and as
-    /// tight as the operator configures. `None` (and the default clamp) is
-    /// `Caveats::top()`, i.e. the meet is the identity and behavior is unchanged.
-    /// This is the structural tightening point the per-subtask `team_clamp`
-    /// (#749 step 8) plugs into. See [`CrewPolicyConfig`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crew: Option<CrewPolicyConfig>,
+    /// Deserialization-only migration guard. No state survives a successful read.
+    #[doc(hidden)]
+    #[serde(
+        default,
+        rename = "crew",
+        alias = "crews",
+        skip_serializing,
+        deserialize_with = "retired::reject"
+    )]
+    pub retired_member_config: (),
 
     /// `[plan]` — plan-authoring policy. Today: the `[plan.prune]` droppable
     /// override for the decompose prune's anti-pattern lexicon (#801/#803 →
@@ -1618,8 +1612,7 @@ impl Default for Config {
             profiles: std::collections::BTreeMap::new(),
             bundles: std::collections::BTreeMap::new(),
             loadouts: std::collections::BTreeMap::new(),
-            crews: std::collections::BTreeMap::new(),
-            crew: None,
+            retired_member_config: (),
             plan: None,
         }
     }
@@ -1769,11 +1762,11 @@ impl Config {
         // points AT `./newt.toml`, that is the operator's explicit choice
         // (Trusted). Every other `./newt.toml` base is ambient → Untrusted.
         let base_ambient = base_is_ambient_newt_toml(base_path.as_deref());
-        // A project-local config that *is* the base (e.g. cwd is the project and
-        // its `.newt/config.toml` already matched) must not be merged onto itself.
-        let project_path =
-            Self::project_config_path().filter(|p| Some(p.as_path()) != base_path.as_deref());
-
+        let project_path = Self::project_config_path();
+        // An explicit base can still have adjacent member definitions (#3833).
+        retired::check_drop_ins(Self::user_config_dir().as_deref(), project_path.as_deref())?;
+        // Avoid merging a pinned project config onto itself.
+        let project_path = project_path.filter(|p| Some(p.as_path()) != base_path.as_deref());
         let mut cfg = match (&base_path, &project_path) {
             // Fast path: no project override.
             (Some(p), None) => {
@@ -1865,7 +1858,7 @@ impl Config {
         // Per-file backends (the endpoint control surface): drop a
         // `~/.newt/backends/<name>.toml` to add/override a backend — no
         // `config.toml` edit, and no overlapping inline `[[backends]]` to
-        // hand-deconflict. Runs first so disk loadouts/crews can name a disk
+        // hand-deconflict. Runs first so disk loadouts can name a disk
         // backend's provider.
         // The backend assembly: identity validation FIRST (name-keyed
         // machinery is unsound on duplicate/empty names), then the operator's
@@ -1914,10 +1907,6 @@ impl Config {
         // `~/.newt/loadouts/<name>.toml` to add a loadout — no `config.toml` edit.
         // Runs after bundles so a disk loadout may name a disk bundle.
         cfg.merge_disk_loadouts();
-        // Per-file crews (the role-ensemble control surface): drop a
-        // `~/.newt/crews/<name>.toml` to add a crew — no `config.toml` edit.
-        // Runs after loadouts so a disk crew may name a disk loadout.
-        cfg.merge_disk_crews();
         // Per-file DGX nodes (the per-host control surface): drop a
         // `~/.newt/dgx/<name>.toml` to add/override a DGX node — each host its
         // own file, no inline `[[dgx.nodes]]`. The active selection
@@ -1988,12 +1977,12 @@ impl Config {
         // level reads its configured round count. An explicit `--initiative`
         // or persona still supersedes the level.
         crate::initiative::set_initiative_config(self.initiative.clone().unwrap_or_default());
-        // #880: publish the repo `[lifecycle]` overrides so the crew's normalize
+        // #880: publish the repo `[lifecycle]` overrides so the flock's normalize
         // (and future phase consumers) honor them.
         if let Some(lc) = &self.lifecycle {
             crate::tooling::set_lifecycle_override(lc.clone());
         }
-        // #844: publish `[scratch] dir` so crew worktrees / the crew target /
+        // #844: publish `[scratch] dir` so flock worktrees / the build target /
         // session plans honor it. `NEWT_SCRATCH_DIR` still overrides.
         if let Some(dir) = self.scratch.as_ref().and_then(|s| s.dir.as_deref()) {
             crate::scratch::set_scratch_dir(dir);

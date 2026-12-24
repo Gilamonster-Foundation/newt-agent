@@ -33,7 +33,6 @@ async fn run_command_refuses_tool_name_as_shell_command() {
             None,
             None,
             None, // git_tool
-            None, // crew_runner
             None, // scratchpad_store
             None, // code_search
             None, // where_is

@@ -13,7 +13,7 @@
 //! population of writers holding neither:
 //!
 //! - `newt_core::test_guard::GlobalSettingsGuard` — a `Mutex`, snapshotting
-//!   `NEWT_PROVIDER` / `NEWT_DGX_MODEL` / `NEWT_OPENAI_API` / `NEWT_TEAM`.
+//!   `NEWT_PROVIDER` / `NEWT_DGX_MODEL` / `NEWT_OPENAI_API`.
 //! - `newt_tui`'s private `test_env_guard` — an independent `RwLock`.
 //! - Every production writer, under `// SAFETY: single-threaded REPL`.
 //!

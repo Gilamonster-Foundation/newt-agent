@@ -116,7 +116,7 @@ fn a_requirement_is_built_and_judged_as_bridles_is() {
 /// longer selector over a shorter one, `**`, an exact resource, a second `:`, two selectors of
 /// one length that match the same request, a bare `*`, and an empty resource, selector and tool.
 const SELECTORS: [&str; 15] = [
-    "compose_roster",
+    "preview",
     "flock",
     "flock:secrets/*",
     "flock:secrets/prod/*",
@@ -136,12 +136,11 @@ const SELECTORS: [&str; 15] = [
 /// The tag of the grid policy's default.
 const DEFAULT_TAG: u64 = 999;
 
-/// Every tool a selector names, one the flock policy names and the grid does not (`team`), and
-/// one nothing names.
+/// Exercise matching selectors and unknown operations.
 const TOOLS: [&str; 10] = [
-    "compose_roster",
+    "preview",
     "flock",
-    "team",
+    "other",
     "git.push",
     "fs.delete",
     "a",
@@ -291,23 +290,13 @@ fn the_policy_picks_bridles_rule_for_every_selector_and_request() {
     }
 }
 
-/// `flock_step_up_policy` as it was written on bridle's types before the copy.
+/// The flock approval policy on bridle types.
 fn bridles_flock_policy() -> theirs::StepUpPolicy {
     theirs::StepUpPolicy::new(
-        vec![
-            theirs::Rule {
-                selector: "compose_roster".to_string(),
-                requirement: theirs::AttestRequirement::NONE,
-            },
-            theirs::Rule {
-                selector: "flock".to_string(),
-                requirement: theirs::AttestRequirement::presence(theirs::Presence::Prompt),
-            },
-            theirs::Rule {
-                selector: "team".to_string(),
-                requirement: theirs::AttestRequirement::presence(theirs::Presence::Prompt),
-            },
-        ],
+        vec![theirs::Rule {
+            selector: "flock".to_string(),
+            requirement: theirs::AttestRequirement::presence(theirs::Presence::Prompt),
+        }],
         theirs::AttestRequirement::presence(theirs::Presence::Prompt),
     )
 }
@@ -360,7 +349,7 @@ fn the_flock_policy_and_decision_are_what_they_were_on_bridles_types() {
         (flock_step_up_policy(), bridles_flock_policy()),
         secrets_policies(),
     ] {
-        for op in ["compose_roster", "flock", "team", "mystery_op", ""] {
+        for op in ["preview", "flock", "other", "mystery_op", ""] {
             for resource in ["", "add a flag", "build X", "secrets/rotate"] {
                 for (established, theirs_established) in PRESENCES {
                     let decided = match flock_authz(&ours_policy, op, resource, established) {

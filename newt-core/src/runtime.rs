@@ -1,6 +1,6 @@
 //! The single resolved snapshot of the runtime operator posture (#1139 / #1320).
 //!
-//! Cognition, tenacity, initiative, crew, the active persona, and the backend axis are each
+//! Cognition, tenacity, initiative, the active persona, and the backend axis are each
 //! resolved in their own module (over process-global dials + the `Config`); this
 //! bundles them into ONE query — [`RuntimeSettingsSnapshot::resolve`] — so every
 //! status surface (chat's `/psyche`, the `/psyche edit` summary, `solve`'s trace)
@@ -54,8 +54,6 @@ pub struct RuntimeSettingsSnapshot {
     pub tenacity: Tenacity,
     /// Effective initiative (CLI > persona > config/family > Measured).
     pub initiative: Initiative,
-    /// Crew launch gate (`NEWT_TEAM`).
-    pub crew: bool,
     /// The active persona name, if any (session state — supplied by the caller).
     pub persona: Option<String>,
     /// The layered backend axis.
@@ -92,7 +90,6 @@ impl RuntimeSettingsSnapshot {
             cognition: crate::cognition::effective_cognition(),
             tenacity: effective_tenacity(),
             initiative: effective_initiative(),
-            crew: std::env::var_os("NEWT_TEAM").is_some(),
             persona: persona.map(str::to_string),
             backend: BackendState {
                 configured: cfg.default_backend.clone().filter(|s| !s.is_empty()),
@@ -111,12 +108,11 @@ impl RuntimeSettingsSnapshot {
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
-            "psyche · persona {} · cognition {} · tenacity {} · initiative {} · crew {}",
+            "psyche · persona {} · cognition {} · tenacity {} · initiative {}",
             self.persona.as_deref().unwrap_or("none"),
             self.cognition.map_or("off", Cognition::label),
             self.tenacity.label(),
             self.initiative.label(),
-            if self.crew { "on" } else { "off" },
         )
     }
 }
@@ -717,7 +713,6 @@ mod tests {
         // SAFETY: single-threaded guarded test.
         unsafe {
             std::env::remove_var("NEWT_PROVIDER");
-            std::env::remove_var("NEWT_TEAM");
         }
         let mut cfg = cfg_with(
             Some("sol"),
@@ -735,7 +730,6 @@ mod tests {
         assert_eq!(snap.cognition, Some(Cognition::Meticulous));
         assert_eq!(snap.tenacity, Tenacity::Relentless);
         assert_eq!(snap.initiative, Initiative::Decisive);
-        assert!(!snap.crew);
         assert_eq!(snap.persona.as_deref(), Some("bob"));
         // default_backend precedence beats first-listed `other`.
         assert_eq!(snap.backend.effective.as_deref(), Some("sol"));
@@ -749,23 +743,20 @@ mod tests {
     }
 
     #[test]
-    fn operator_pin_and_crew_gate_are_reflected() {
+    fn operator_pin_is_reflected() {
         let _g = GlobalSettingsGuard::acquire();
         // SAFETY: single-threaded guarded test.
         unsafe {
             std::env::set_var("NEWT_PROVIDER", "other");
-            std::env::set_var("NEWT_TEAM", "1");
         }
         let cfg = cfg_with(
             Some("sol"),
             &[("other", "http://o:1"), ("sol", "http://s:1")],
         );
         let snap = RuntimeSettingsSnapshot::resolve(&cfg, None, None);
-        assert!(snap.crew, "NEWT_TEAM gates crew on");
         assert_eq!(snap.backend.operator.as_deref(), Some("other"));
         // NEWT_PROVIDER pin beats default_backend for the effective winner.
         assert_eq!(snap.backend.effective.as_deref(), Some("other"));
-        assert!(snap.summary().contains("crew on"));
     }
 
     // ------------------------------------------------------------------

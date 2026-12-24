@@ -100,7 +100,7 @@ pub(super) async fn run() {
         out = newt_core::execute_tool(
             "run_command", &args, &workspace, false, 200, &session, &mut mcp,
             None, None, None, None, None, None, Some(&git_tool),
-            None, None, None, None, None, None,
+            None, None, None, None, None,
         ) => panic!("dispatch finished before hook handshake: {out}"),
         entered = entered_rx => entered.expect("the live Git hook must enter the broker"),
     }

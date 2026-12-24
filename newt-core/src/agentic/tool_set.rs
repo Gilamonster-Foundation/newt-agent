@@ -19,7 +19,6 @@ pub struct Advertise<'a> {
     pub memory_fetch: bool,
     /// `Some` advertises the embedded `git` tool, scoped to this read scope.
     pub git_read_scope: Option<&'a newt_policy::caveats::Scope<String>>,
-    pub team: bool,
     pub scratchpad: bool,
     pub code_search: bool,
     pub experiential: bool,
@@ -56,7 +55,6 @@ pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
         a.recall,
         a.memory_fetch,
         a.git_read_scope,
-        a.team,
         a.scratchpad,
         a.code_search,
         a.experiential,
@@ -116,7 +114,6 @@ mod tests {
             recall: true,
             memory_fetch: true,
             git_read_scope: None,
-            team: true,
             scratchpad: true,
             code_search: true,
             experiential: true,

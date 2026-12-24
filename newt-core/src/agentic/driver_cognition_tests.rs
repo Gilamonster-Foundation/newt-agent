@@ -7,20 +7,15 @@ async fn cognition_capture_reaches_nested_core_reader_without_wire_controls() {
     use crate::role_profile::Cognition;
 
     struct ReadCognition(Arc<std::sync::Mutex<Vec<Option<Cognition>>>>);
-    #[async_trait::async_trait]
-    impl FlockRunner for ReadCognition {
-        async fn dispatch(
-            &self,
-            _op: &str,
-            _args: &serde_json::Value,
-            _caveats: &Caveats,
-        ) -> Result<String, String> {
-            self.0
-                .lock()
-                .unwrap()
-                .push(crate::cognition::effective_cognition());
-            Ok("captured cognition observed".into())
+    impl ScratchpadStore for ReadCognition {
+        fn set(&self, _: &str, _: String) {
+            self.0.lock().unwrap().push(crate::cognition::effective_cognition());
         }
+        fn get(&self, _: &str) -> Option<String> { None }
+        fn entries(&self) -> std::collections::BTreeMap<String, String> { Default::default() }
+        fn clear(&self) {}
+        fn keys_count(&self) -> u64 { 0 }
+        fn state_chars(&self) -> u64 { 0 }
     }
 
     let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
@@ -29,8 +24,8 @@ async fn cognition_capture_reaches_nested_core_reader_without_wire_controls() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(ToolCallingOllama {
-            name: "crew",
-            arguments: serde_json::json!({"task": "inspect captured posture"}),
+            name: "state_set",
+            arguments: serde_json::json!({"key": "posture", "value": "observed"}),
             bodies: bodies.clone(),
         })
         .mount(&server)
@@ -38,7 +33,7 @@ async fn cognition_capture_reaches_nested_core_reader_without_wire_controls() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     set_cli_cognition(CognitionOverride::Set(Cognition::Meticulous));
     let mut driver =
-        TurnDriver::new(cfg(&server.uri())).with_crew_runner(Arc::new(ReadCognition(seen.clone())));
+        TurnDriver::new(cfg(&server.uri())).with_scratchpad(Arc::new(ReadCognition(seen.clone())));
     set_cli_cognition(CognitionOverride::Off);
     driver.submit("inspect captured posture").unwrap();
     let TurnStatus::Completed(outcome) = pump_to_done(&mut driver).await else {
@@ -219,3 +214,5 @@ async fn responses_advertised_effort_accepts_or_refuses_before_dispatch() {
         }
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23

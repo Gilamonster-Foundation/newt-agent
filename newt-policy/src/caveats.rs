@@ -95,7 +95,7 @@ impl CaveatsExt for Caveats {
 /// Lock the agent's filesystem authority to `workspace` plus the explicitly
 /// granted paths — the shared mechanism behind "the agent is confined to the
 /// CWD unless a path is opened", used by both the interactive session
-/// (`newt code`) and the headless paths (`newt crew` / `newt worker`).
+/// (`newt code`) and the headless worker (`newt worker`).
 ///
 /// - `fs_read` → `workspace + read_grants + write_grants` (a write grant implies
 ///   read). An open default (`All`) is locked; an already-fenced set is widened.
@@ -702,15 +702,9 @@ mod tests {
         assert!(!c.max_calls.permits_one_more(2));
     }
 
-    /// SECURITY TRIPWIRE (issue #1057 review). `permits_exec` is the SOLE
-    /// *unconfined* gate for a model-authored `verify` string: `plan_exec` and
-    /// `crew_runner` forward it straight to a raw `sh -c` with NO agent-bridle
-    /// backstop. It MUST stay EXACT-match. If it ever basename-matched, a model
-    /// could plant an executable `./cargo` in the worktree, set `verify=./cargo`,
-    /// and `Path::file_name()=="cargo"` would flip deny→allow and run it
-    /// unconfined — arbitrary code execution. The name↔path reconciliation for
-    /// #1057 belongs in the interactive gate's prompt-skip memo, NOT here. Keep
-    /// this exact-match property; this test fails loudly if someone relaxes it.
+    /// #1057. A grant for a named command applies to that exact spelling.
+    /// Keep basename matching in the interactive prompt cache. A different
+    /// executable with the same basename must still require its own grant.
     #[test]
     fn permits_exec_stays_exact_never_basename_ace_guard() {
         let c = Caveats {
@@ -887,3 +881,5 @@ mod tests {
         }
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23

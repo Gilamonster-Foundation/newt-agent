@@ -132,7 +132,6 @@ async fn lifecycle_phase_build_points_at_action_build() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(
@@ -421,7 +420,6 @@ async fn lifecycle_unknown_phase_lists_valid_phases() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(
@@ -454,7 +452,6 @@ async fn lifecycle_task_state_args_are_coached_to_update_plan() {
             20,
             &caveats,
             &mut NoMcp,
-            None,
             None,
             None,
             None,
@@ -513,7 +510,6 @@ async fn lifecycle_root_empty_names_a_nested_project_instead_of_a_silent_noop() 
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -553,7 +549,6 @@ async fn lifecycle_dir_param_resolves_a_nested_project_directly() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -1189,7 +1184,6 @@ async fn lifecycle_list(
         20,
         caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,

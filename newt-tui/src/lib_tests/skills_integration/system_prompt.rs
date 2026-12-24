@@ -321,7 +321,6 @@ async fn a_bundled_only_skill_is_indexed_and_loaded_by_use_skill() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(

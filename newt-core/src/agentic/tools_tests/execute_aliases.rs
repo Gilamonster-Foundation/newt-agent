@@ -124,7 +124,7 @@ fn alias_passes_through_real_and_mcp_names() {
     }
 }
 
-// -- #716: plan / plan-read / crew / workflow alias families --------------
+// -- #716: plan / plan-read / workflow alias families --------------
 
 #[test]
 fn alias_corrects_plan_names_to_update_plan() {
@@ -230,36 +230,7 @@ fn alias_rewrites_resume_reaches_to_resume_context() {
 }
 
 #[test]
-fn alias_corrects_crew_names_and_flags_team_gating() {
-    for n in [
-        "delegate",
-        "spawn_agent",
-        "subagent",
-        "sub_agent",
-        "crew_dispatch",
-        "run_crew",
-        "dispatch_crew",
-        "fork_agent",
-        "assign",
-        "team",
-    ] {
-        let Some(AliasOutcome::Correct(msg)) = resolve_tool_alias(n) else {
-            panic!("{n} should produce a Correct outcome");
-        };
-        // Names the real targets...
-        assert!(msg.contains("compose_roster"), "{n}: {msg}");
-        assert!(msg.contains("crew"), "{n}: {msg}");
-        // ...but makes clear the model cannot self-enable the /team surface.
-        assert!(msg.contains("/team"), "{n}: {msg}");
-        assert!(
-            msg.contains("human enables") || msg.contains("cannot turn it on yourself"),
-            "crew correction must not imply the model can invoke it: {msg}"
-        );
-    }
-}
-
-#[test]
-fn alias_corrects_workflow_names_to_plan_plus_crew() {
+fn alias_corrects_workflow_names_to_plan() {
     for n in ["workflow", "run_workflow", "start_workflow", "pipeline"] {
         let Some(AliasOutcome::Correct(msg)) = resolve_tool_alias(n) else {
             panic!("{n} should produce a Correct outcome");
@@ -369,7 +340,6 @@ fn get_context_remaining_is_a_real_tool_not_a_phantom() {
         false,
         false,
         None,
-        false,
         false,
         false,
         false,

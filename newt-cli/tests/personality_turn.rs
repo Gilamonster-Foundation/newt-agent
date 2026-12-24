@@ -80,7 +80,7 @@ async fn named_persona_style_reaches_each_accepted_turn_without_stale_blocks() {
             .map(|((key, _), level)| format!("{key} = {level}\n"))
             .collect::<String>();
         let document = format!(
-            "+++\nrole = \"reviewer\"\ntools = [\"read_file\"]\ncrew = false\n\
+            "+++\nrole = \"reviewer\"\ntools = [\"read_file\"]\n\
              [caveats]\nfs_write = \"none\"\nexec = \"none\"\nnet = \"none\"\n\
              [personality]\n{declarations}+++\n\n{}\n",
             PROSE[phase]

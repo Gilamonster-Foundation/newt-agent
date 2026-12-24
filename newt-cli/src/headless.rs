@@ -556,8 +556,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // instruction is read or anything reaches a backend.
     headless_contract::admit_required(&args.require_feature, |feature| match feature {
         headless_contract::Feature::Scratchpad => scratchpad.is_some(),
-        headless_contract::Feature::Crew => runtime.crew,
-        headless_contract::Feature::CodeSearch => false,
+        headless_contract::Feature::CodeSearch | headless_contract::Feature::Flock => false,
     })?;
     // #2312: the flag, else the model's `[[model_tuning]]` entry — the lookup
     // the TUI uses — else the cognition table and wire defaults downstream. An
@@ -859,23 +858,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         .with_cognition(runtime.cognition)
         .with_tenacity(runtime.tenacity)
         .with_initiative(runtime.initiative);
-    if runtime.crew {
-        driver = driver.with_crew_runner(Arc::new(crate::crew_runner::LocalCrewRunner::new(
-            // The crew runner needs an owned flattened Config; the
-            // receipts stay with this run.
-            newt_core::Config::clone(&cfg),
-            PathBuf::from(&workspace),
-            newt_core::agentic::Presence::Prompt,
-        )));
-    }
     if let Some((store, _)) = &scratchpad {
         driver = driver.with_scratchpad(store.clone());
     }
-    let crew_level = if driver.has_crew_runner() {
-        "on"
-    } else {
-        "off"
-    };
     // #2552 round 3 (F26 v4): decide WHERE `workspace` sits relative to a
     // repo — its own toplevel, a SUBDIRECTORY of a larger one, or no repo at
     // all — ONCE, and make every git source below obey the SAME three-way
@@ -1253,7 +1238,6 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             semantic_cognition: o_opt.map(|o| o.semantic_cognition),
             responses_capability: o_opt.and_then(|o| o.responses_capability.as_ref()),
             reasoning_effort: o_opt.and_then(|o| o.reasoning_effort),
-            crew: crew_level,
             ocap: if lane == HeadlessLane::Yolo {
                 "off"
             } else {
@@ -3357,7 +3341,6 @@ mod tests {
                 20,
                 &session,
                 &mut newt_core::NoMcp,
-                None,
                 None,
                 None,
                 None,

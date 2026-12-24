@@ -72,7 +72,6 @@ async fn command(
         None,
         None,
         None,
-        None,
     )
     .await
 }

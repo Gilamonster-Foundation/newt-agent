@@ -174,9 +174,7 @@ fn named_personality_presets_have_five_traits_without_adding_authority() {
         assert!(profile.tools.is_none() && profile.caveats.is_none());
         assert!(profile.role.is_none() && profile.skills.is_none() && profile.altitude.is_none());
         assert!(profile.backend.is_none() && profile.model.is_none() && profile.tier.is_none());
-        assert!(
-            profile.cognition.is_none() && profile.initiative.is_none() && profile.crew.is_none()
-        );
+        assert!(profile.cognition.is_none() && profile.initiative.is_none());
         profiles.push(traits);
     }
     assert_ne!(profiles[0], profiles[1]);

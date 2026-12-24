@@ -408,10 +408,10 @@ mod tests {
     fn a_row_with_no_declared_destination_records_nothing() {
         let _g = guard();
         assert!(
-            matches!(receipt_for("crew"), Receipt::Missing),
+            matches!(receipt_for("setup"), Receipt::Missing),
             "this test needs a row that is still Missing to be meaningful"
         );
-        assert!(record(EventKind::Kill, "crew", "s", "d", "/crew").is_none());
+        assert!(record(EventKind::Kill, "setup", "s", "d", "/setup").is_none());
         assert!(matches!(receipt_for("status"), Receipt::None_));
         assert!(record(EventKind::Kill, "status", "s", "d", "/status").is_none());
         assert!(record(EventKind::Kill, "zzznotacommand", "s", "d", "/x").is_none());

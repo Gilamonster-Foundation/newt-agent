@@ -4,7 +4,7 @@
 //! # Why this exists
 //!
 //! Attacker-influenced subprocesses — a model-authored `run_command`, a
-//! repository-configured `build_check_cmd`, a roadmap `verify` string, a crew
+//! repository-configured `build_check_cmd`, a roadmap `verify` string, a flock
 //! formatter — historically each reached the OS through a *raw* `sh -c` /
 //! `Command::spawn` that inherited newt's full environment and ran with no
 //! kernel confinement. That is one whole class of confused-deputy escapes, one

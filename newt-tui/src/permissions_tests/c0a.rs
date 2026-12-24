@@ -127,7 +127,7 @@ fn the_free_text_form_renders_with_a_clear_modal_identity() {
 }
 
 /// #3119: only a question asked in free text is committed to the transcript
-/// when its dialog closes. A text field that a settings or crew form presents
+/// when its dialog closes. A text field that a settings form presents
 /// is a `Prompt` too, and its label would be committed as `?  <label>`.
 #[cfg(all(unix, feature = "rich-tui"))]
 #[test]

@@ -149,21 +149,16 @@ pub(super) fn record_completed_tool_event(
     }
 }
 
-/// #717 / #479 (G4): record alias, hallucination, and real-tool empty-miss
-/// reaches, falling back to gated-off crew/team reaches. Classify only when
-/// the phantom sink is present; preserve the primary classifier's precedence.
+/// Record alias, hallucination and real-tool empty misses when requested.
 pub(super) fn record_phantom_reach(
     phantom_reaches: &mut Option<&mut Vec<crate::PhantomReach>>,
     name: &str,
     args: &serde_json::Value,
     result: &str,
     ok: bool,
-    advertise_team: bool,
 ) {
     if let Some(pr) = phantom_reaches.as_deref_mut() {
-        if let Some(resolution) = tools::classify_phantom_reach(name, args, result, ok)
-            .or_else(|| tools::classify_gated_off_reach(name, advertise_team))
-        {
+        if let Some(resolution) = tools::classify_phantom_reach(name, args, result, ok) {
             pr.push(crate::PhantomReach {
                 name_as_called: name.to_string(),
                 resolution,

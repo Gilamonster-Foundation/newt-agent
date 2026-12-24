@@ -7,7 +7,7 @@
 //!
 //! This is the **real-resource tier** (see CLAUDE.md "Testing strategy"): it
 //! drives `ConstrainedExecutor::run` (the `AgentInfluenced`, `Kernel`-strength-
-//! floor route that `run_build_check` / crew / MCP workers share) against real
+//! floor route that `run_build_check` / flock / MCP workers share) against real
 //! `sandbox-exec` on a real macOS kernel, and it **grounds the mocked Seatbelt
 //! unit tests** in `agent-bridle-core` (`seatbelt_profile*`) — proving those
 //! profiles actually deny on the kernel, not just in string assertions.

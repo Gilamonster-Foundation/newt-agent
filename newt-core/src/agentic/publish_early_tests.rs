@@ -110,7 +110,6 @@ async fn publish_early_large_write_advice_never_refuses() {
             None,
             None,
             None,
-            None,
         )
         .await;
         assert!(out.contains("Refactor hint:"), "{out}");

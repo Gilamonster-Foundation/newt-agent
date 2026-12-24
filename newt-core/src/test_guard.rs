@@ -59,7 +59,7 @@
 //!
 //! Plus the env vars below, which are *upstream* (model / backend selection →
 //! `ACTIVE_FAMILY`) or *downstream* (cognition wire emission) of the resolutions
-//! — not read inside them, but mutated by backend / psyche / crew routing tests.
+//! — not read inside them, but mutated by backend / psyche routing tests.
 //! (There is no `NEWT_TENACITY` / `NEWT_INITIATIVE` / `NEWT_COGNITION` env var —
 //! the dials are only ever sourced from CLI flags into the globals above.)
 //! `CLI_BACKEND_OVERRIDE` (config.rs) is on the backend axis, not read by either
@@ -74,7 +74,6 @@ use crate::tenacity::TenacityRuntimeSnapshot;
 /// The env vars the psyche + backend-routing paths read (and tests mutate).
 /// `NEWT_OPENAI_API` gates the cognition wire scope, so it belongs here too.
 const ENV_KEYS: &[&str] = &[
-    "NEWT_TEAM",
     "NEWT_PROVIDER",
     "NEWT_DGX_MODEL",
     "NEWT_OPENAI_API",

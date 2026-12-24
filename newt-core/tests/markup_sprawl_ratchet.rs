@@ -396,11 +396,6 @@ const CATEGORIES: &[Category] = &[
             // and it goes out through `present_on_terminal` like every other
             // prompt. It reaches 0 when D1b-2/3 thread the seam and the
             // `Console` trait goes.
-            // D1a (#1885) ratcheted `newt-tui/src/crew_form.rs` off this
-            // table entirely: its 7 `console.ask(` sites became one
-            // `InteractionDefinition` state machine driven through C1's
-            // `SurfaceInteraction` seam. `setup.rs` is D1b's, which is why
-            // `line_console` itself is still here.
             // ADDED BY #1909, and the justification the category header asks
             // for. These five are NOT a new path. They are five prompts that
             // were already outside the typed path and already owed a typed
@@ -1838,7 +1833,7 @@ fn the_walk_is_scoped_to_production_workspace_members() {
 }
 
 /// **The walker must never descend into a nested worktree.** This repo's
-/// own convention puts scratch/crew worktrees at `<repo>/.worktrees/`
+/// own convention puts scratch/flock worktrees at `<repo>/.worktrees/`
 /// (`.gitignore:107`), and the main checkout really does carry full `src`
 /// trees there. `first_principle`'s laws tolerate the copies (they need at
 /// least one caller and a copy is still one), but THIS file's exact
@@ -2219,16 +2214,6 @@ mod d3b {
 }
 
 /// **D1b-3 (#1913): the line console is gone, and nothing reaches for it.**
-///
-/// This test was `the_crew_form_carries_no_private_console_path` — D1a's
-/// guard that the crew form had stopped naming `line_console`, with a twin
-/// asserting the module still EXISTED, because deleting it then would have
-/// made the guard trivially true while `setup.rs` still needed it.
-///
-/// D1b-3 deleted it deliberately: setup is off it, crew was off it since
-/// D1a, and the module ended with zero references. So the guard's subject
-/// changed, and it now says the stronger thing — no file anywhere names it —
-/// which subsumes the crew-form version.
 ///
 /// The remaining direct read in `lean_input.rs` does NOT block this and was
 /// not migrated. It never referenced `line_console`: it is

@@ -21,7 +21,7 @@ const BUNDLED_TDD_PEER_REVIEW_WORKFLOW: &str = include_str!("workflows/tdd_peer_
 
 /// Front matter that lets the workflow classifier find this workflow.
 ///
-/// `deny_unknown_fields`: a misplaced top-level field (e.g. `delegate_hint`
+/// `deny_unknown_fields`: a misplaced top-level field (e.g. `progress_horizon_rounds`
 /// written AFTER `[classifier]` opens) would otherwise be silently parsed as
 /// an unknown key of *this* table and dropped — no error, no warning, just a
 /// field that quietly never takes effect. Denying unknown fields turns that
@@ -64,9 +64,8 @@ pub struct WorkflowStep {
     /// Concrete steering text for this step.
     #[serde(default)]
     pub steer: String,
-    /// Suggested tool names for this step (e.g. `["code_search", "read_file"]`,
-    /// or `["crew"]`/`["team"]` when the step itself is naturally a
-    /// delegation point). Advisory only — never a hard requirement, and
+    /// Suggested tool names for this step (e.g. `["code_search", "read_file"]`).
+    /// Advisory only — never a hard requirement, and
     /// never validated against what's actually available this session (a
     /// tool named here but not offered is simply not usable; the model
     /// already knows its real tool list). Empty means no specific
@@ -97,13 +96,6 @@ pub struct WorkflowConfig {
     /// Ordered workflow steps.
     #[serde(default)]
     pub steps: Vec<WorkflowStep>,
-    /// A short model-facing hint recommending `crew`/`team` sub-agent
-    /// delegation instead of continuing to spend this session's own round
-    /// budget, offered only when this workflow matches AND sub-agent dispatch
-    /// is actually available this session. `None` (the default) means this
-    /// workflow never suggests delegation.
-    #[serde(default)]
-    pub delegate_hint: Option<String>,
     /// Override for how many rounds without a plan/edit checkpoint still
     /// count as "recent progress" for round-cap grace, when this workflow
     /// matches. `None` uses the shared default. Diagnostic workflows
@@ -241,7 +233,6 @@ impl WorkflowConfig {
 /// - `diagnose_failure` — the broadest: investigate a failing
 ///   test/pipeline/build/PR conflict, then land a fix.
 ///
-/// All but `github_pr` carry a `delegate_hint` pointing at `crew`.
 #[must_use]
 pub fn builtin_workflows() -> Vec<WorkflowConfig> {
     vec![
@@ -365,31 +356,11 @@ impl WorkflowSteerer {
             .map(|workflow| workflow.render_plan_update_hint(exposure))
     }
 
-    /// The FIRST enabled matching workflow, if any (shared by
-    /// [`Self::delegate_hint`] and [`Self::progress_horizon`] so both read the
-    /// same match rather than each re-running the classifier).
     fn matching(&self, text: &str) -> Option<&WorkflowConfig> {
         self.workflows
             .iter()
             .filter(|workflow| workflow.enabled)
             .find(|workflow| workflow.matches(text))
-    }
-
-    /// A short hint recommending `crew`/`team` delegation, when the matching
-    /// workflow configures one AND sub-agent dispatch is available this
-    /// session (`crew_available`). Never returned when `crew_available` is
-    /// false, regardless of workflow match — there is nothing to delegate to.
-    #[must_use]
-    pub fn delegate_hint(&self, text: &str, crew_available: bool) -> Option<String> {
-        if !crew_available {
-            return None;
-        }
-        self.matching(text)?
-            .delegate_hint
-            .as_deref()
-            .map(str::trim)
-            .filter(|hint| !hint.is_empty())
-            .map(str::to_string)
     }
 
     /// The matching workflow's round-cap grace "recent progress" horizon
@@ -473,7 +444,7 @@ keywords = ["do the synthetic thing"]
 id = "with_tools"
 title = "A step naming tools"
 steer = "do it"
-tools = ["read_file", "crew"]
+tools = ["read_file", "grep"]
 
 [[steps]]
 id = "without_tools"
@@ -487,7 +458,7 @@ steer = "do the other thing"
         let hint = steer
             .plan_update_hint("do the synthetic thing", &Default::default())
             .expect("synthetic workflow should match");
-        assert!(hint.contains("(tools: read_file, crew)"), "{hint}");
+        assert!(hint.contains("(tools: read_file, grep)"), "{hint}");
         // The tool-less step's line must not carry a stray/empty "(tools: )".
         let without_tools_line = hint
             .lines()
@@ -555,18 +526,6 @@ steer = "do the other thing"
     }
 
     #[test]
-    fn fix_failing_tests_delegate_hint_offers_crew_for_the_mechanical_loop() {
-        let steer = WorkflowSteerer::builtin();
-        let hint = steer
-            .delegate_hint(
-                "Fix all the failing tests one at a time and re-run until none fail.",
-                true,
-            )
-            .expect("fix_failing_tests should match and offer a delegate hint");
-        assert!(hint.contains("crew"), "{hint}");
-    }
-
-    #[test]
     fn research_workflow_matches_open_ended_investigation_not_a_failure() {
         let steer = WorkflowSteerer::builtin();
         let hint = steer
@@ -581,19 +540,6 @@ steer = "do the other thing"
     }
 
     #[test]
-    fn research_delegate_hint_frames_crew_as_parallel_breadth() {
-        let steer = WorkflowSteerer::builtin();
-        let hint = steer
-            .delegate_hint(
-                "Explore the codebase to find every place this pattern is used.",
-                true,
-            )
-            .expect("research should match and offer a delegate hint");
-        assert!(hint.contains("crew"), "{hint}");
-        assert!(hint.to_ascii_lowercase().contains("parallel"), "{hint}");
-    }
-
-    #[test]
     fn planning_workflow_matches_design_first_phrasing() {
         let steer = WorkflowSteerer::builtin();
         let hint = steer
@@ -604,7 +550,7 @@ steer = "do the other thing"
             .expect("built-in planning workflow should match");
         assert!(hint.contains("'planning'"), "{hint}");
         assert!(hint.contains("adversarial_check"), "{hint}");
-        assert!(hint.contains("(tools: crew)"), "{hint}");
+        assert!(hint.contains("(tools: read_file, grep)"), "{hint}");
     }
 
     #[test]
@@ -637,19 +583,6 @@ steer = "do the other thing"
     }
 
     #[test]
-    fn tdd_peer_review_delegate_hint_frames_crew_as_independent_reviewer() {
-        let steer = WorkflowSteerer::builtin();
-        let hint = steer
-            .delegate_hint(
-                "Build this test-first — red, green, refactor — and then peer review it.",
-                true,
-            )
-            .expect("tdd_peer_review should match and offer a delegate hint");
-        assert!(hint.contains("crew"), "{hint}");
-        assert!(hint.to_ascii_lowercase().contains("independent"), "{hint}");
-    }
-
-    #[test]
     fn diagnose_failure_workflow_matches_failure_investigation_text() {
         let steer = WorkflowSteerer::builtin();
         let hint = steer
@@ -661,42 +594,6 @@ steer = "do the other thing"
         assert!(hint.contains("diagnose_failure"), "{hint}");
         assert!(hint.contains("reproduce"), "{hint}");
         assert!(hint.contains("isolate"), "{hint}");
-    }
-
-    #[test]
-    fn delegate_hint_is_none_without_crew_available_even_on_a_match() {
-        let steer = WorkflowSteerer::builtin();
-        assert!(steer
-            .delegate_hint("the pipeline is red, investigate why and fix it", false)
-            .is_none());
-    }
-
-    #[test]
-    fn delegate_hint_recommends_crew_team_when_matched_and_available() {
-        let steer = WorkflowSteerer::builtin();
-        let hint = steer
-            .delegate_hint("the pipeline is red, investigate why and fix it", true)
-            .expect("diagnose_failure workflow should match and offer a delegate hint");
-        assert!(hint.contains("crew"), "{hint}");
-        assert!(hint.contains("team"), "{hint}");
-    }
-
-    #[test]
-    fn delegate_hint_is_none_for_a_workflow_without_one_configured() {
-        // github_pr has no `delegate_hint` configured — a match must not
-        // fabricate a delegation suggestion it didn't ask for.
-        let steer = WorkflowSteerer::builtin();
-        assert!(steer
-            .delegate_hint("I need to plan the implementation and open a PR", true)
-            .is_none());
-    }
-
-    #[test]
-    fn delegate_hint_is_none_for_unmatched_text() {
-        let steer = WorkflowSteerer::builtin();
-        assert!(steer
-            .delegate_hint("Summarize the local cache eviction behavior", true)
-            .is_none());
     }
 
     #[test]
@@ -717,7 +614,7 @@ steer = "do the other thing"
         );
     }
 
-    /// Regression: a `delegate_hint`/`progress_horizon_rounds` field written
+    /// Regression: a `progress_horizon_rounds` field written
     /// AFTER `[classifier]` opens used to be silently swallowed as an unknown
     /// key of `WorkflowClassifierConfig` — no error, and the field just never
     /// took effect (the exact bug this bundled workflow file hit while being
@@ -729,7 +626,7 @@ name = "bad"
 
 [classifier]
 keywords = ["x"]
-delegate_hint = "this belongs to WorkflowConfig, not WorkflowClassifierConfig"
+progress_horizon_rounds = 3
 "#;
         let err = toml::from_str::<WorkflowConfig>(toml)
             .expect_err("a misplaced field must fail to parse, not silently vanish");

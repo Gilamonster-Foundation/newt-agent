@@ -8,7 +8,7 @@ use newt_core::durable_grants::{self, VerifiedSnapshot, WorkspaceProfile};
 use newt_core::workspace_protection::WorkspaceProtection;
 use newt_core::{Caveats, Config, ToolPermissions};
 
-/// The same resolved directory is passed to the TUI and its crew runner.
+/// The same resolved directory is passed to the TUI and its shepherd host.
 pub struct CodeWorkspace {
     pub path: Option<PathBuf>,
     pub has_profile: bool,

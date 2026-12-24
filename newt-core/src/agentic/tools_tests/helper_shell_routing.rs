@@ -489,7 +489,6 @@ async fn grep_and_find_with_a_directory_are_not_redirected() {
             None,
             None,
             None,
-            None,
         )
         .await
     };

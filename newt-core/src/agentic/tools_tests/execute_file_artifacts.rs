@@ -83,7 +83,6 @@ async fn run_artifact_tool(
         None,  // permission_gate
         None,  // exec_floor
         None,  // git_tool
-        None,  // crew_runner
         None,  // scratchpad_store
         None,  // code_search
         None,  // where_is

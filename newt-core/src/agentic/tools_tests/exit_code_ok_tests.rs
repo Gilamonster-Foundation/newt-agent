@@ -586,7 +586,6 @@ async fn a_real_read_file_enoent_dispatch_ledgers_as_ok() {
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -634,7 +633,6 @@ async fn a_real_read_file_success_with_error_prefixed_content_ledgers_as_ok() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,

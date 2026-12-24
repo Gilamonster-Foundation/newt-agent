@@ -186,7 +186,7 @@ class Treatments(unittest.TestCase):
         t = load_treatment(HARBOR / "tests/fixtures/treatment-requires-scratchpad.toml")
         self.assertEqual(treatment_env(t), {"NEWT_BENCH_REQUIRE_FEATURES": "scratchpad"})
         self.assertEqual(treatment_env(load_treatment("none")), {})
-        with self.assertRaises(ValueError):  # names are the receipt keys: scratchpad, code_search, crew
+        with self.assertRaises(ValueError):
             load_treatment(HARBOR / "tests/fixtures/treatment-requires-unknown.toml")
 
     def test_the_verify_outcomes_treatment_reaches_the_adapter_and_is_observable(self):

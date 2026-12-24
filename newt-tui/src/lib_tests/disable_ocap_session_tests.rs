@@ -261,7 +261,6 @@ async fn yolo_runs_exec_unconfined_but_keeps_the_fs_fence() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -287,7 +286,6 @@ async fn yolo_runs_exec_unconfined_but_keeps_the_fs_fence() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -370,7 +368,6 @@ async fn yolo_exec_never_prompts_but_fs_prompting_still_works() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -429,7 +426,6 @@ async fn yolo_exec_never_prompts_but_fs_prompting_still_works() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -484,7 +480,6 @@ async fn floor_wins_over_disable_ocap_at_the_tui_seam() {
         // The active preset's exec floor — the bypass ceiling.
         Some(&clamp.exec),
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is

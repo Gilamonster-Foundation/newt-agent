@@ -124,8 +124,8 @@ use catalog::lifecycle_tool_definition;
 #[cfg(test)]
 pub(crate) use catalog::SHOWN_THOUGH_REFUSED_IN_PLAN;
 pub(crate) use catalog::{
-    classify_gated_off_reach, classify_phantom_reach, is_context_remaining_call, is_hallucination,
-    known_builtin_tool_name, merged_tool_definitions, resolve_tool_alias, AliasOutcome,
+    classify_phantom_reach, is_context_remaining_call, is_hallucination, known_builtin_tool_name,
+    merged_tool_definitions, resolve_tool_alias, AliasOutcome,
 };
 use catalog::{
     disposition_tool_denied_message, is_mcp_tool_name, run_command_creates_shell_git_commit,
@@ -1713,7 +1713,7 @@ fn render_confined_build_result(
 }
 
 /// The interpreter + argv for a repository-configured command string, per
-/// platform: the build check here, and a crew's or a shepherd's verify.
+/// platform: the build check here, and a shepherd's verification command.
 #[cfg(windows)]
 #[must_use]
 pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
@@ -1721,7 +1721,7 @@ pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
 }
 
 /// The interpreter + argv for a repository-configured command string, per
-/// platform: the build check here, and a crew's or a shepherd's verify.
+/// platform: the build check here, and a shepherd's verification command.
 #[cfg(not(windows))]
 #[must_use]
 pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
@@ -1815,28 +1815,6 @@ fn denial_context(
         ));
     }
     text
-}
-
-/// #479 (G4): the model-facing recovery coach when `crew`/`compose_roster` is
-/// reached while the crew/team surface is OFF — the DEFAULT, since the runner is
-/// only built when the operator sets `NEWT_TEAM`. Replaces the flat
-/// `unknown tool: … (no crew surface …)` dead-end (which left the model nowhere
-/// to go) with a model-actionable message in the #721 [`denial_recovery_hint`]
-/// style: it names the operator gesture that enables the surface (`NEWT_TEAM`)
-/// AND a real solo alternative (the always-available file/exec tools), so the
-/// reach is recoverable instead of a wall. The OCAP presence-gate is unchanged —
-/// crew stays `NEWT_TEAM`-gated; only the coaching is added.
-const CREW_OFF_RECOVERY_HINT: &str =
-    "the crew/team surface is not enabled this session (the operator launches it \
-     with NEWT_TEAM). Accomplish this yourself with the available tools \
-     (read_file/write_file/edit_file/run_command/...), or ask the operator to \
-     enable a crew.";
-
-/// The model-facing result for a `crew`/`compose_roster` dispatch when no
-/// `FlockRunner` was injected. One factored message + regression point carrying
-/// [`CREW_OFF_RECOVERY_HINT`], so the recoverable wording can never drift.
-fn crew_off_recovery_result(name: &str) -> String {
-    format!("'{name}' is unavailable: {CREW_OFF_RECOVERY_HINT}")
 }
 
 /// #721: the model-facing capability-denial message for an fs tool — the base
@@ -4013,7 +3991,6 @@ async fn execute_authorized_tool(
         mut permission_gate,
         exec_floor,
         git_tool,
-        crew_runner,
         scratchpad_store,
         code_search,
         where_is,
@@ -4834,7 +4811,7 @@ async fn execute_authorized_tool(
                     recall_source.is_some(),
                     memory_source.is_some(),
                     None, // Native Git is the default; the legacy adapter is internal.
-                    crew_runner.is_some(),
+
                     scratchpad_store.is_some(),
                     code_search.is_some(),
                     experience_store.is_some(),
@@ -4919,33 +4896,6 @@ async fn execute_authorized_tool(
                 out
             }
             None => "unknown tool: git (no git surface in this session)".to_string(),
-        },
-
-        // Agent-callable orchestration (#479): compose_roster proposes a crew
-        // roster from the live environment; crew dispatches a crew/team on a task
-        // and returns the diff + verify status for the overseer to review. Both
-        // route through the injected FlockRunner, which runs spawned crews under
-        // `meet`-attenuated caveats. Same presence-gating as `git` (the `/team`
-        // toggle) — without an injected impl the tools were never advertised.
-        "crew" if smart_harness.is_some() =>
-            {
-                invocation.expect("smart dispatch has a witness").host();
-                executed((
-                    "Error: frame isolation: crew execution is unavailable until its file operations enforce the session filesystem boundary; use the confined local tools".into(),
-                    crate::ExecOutcome::Unavailable,
-                ))
-            },
-        "compose_roster" | "crew" => match crew_runner {
-            Some(runner) => {
-                let out = match runner.dispatch(name, args, caveats).await {
-                    Ok(rendered) => rendered,
-                    Err(e) => format!("error: {e}"),
-                };
-                out
-            }
-            // #479 (G4): replace the flat dead-end with a recoverable coach —
-            // name the operator gesture (NEWT_TEAM) + a real solo alternative.
-            None => crew_off_recovery_result(name),
         },
 
         "run_command" => {

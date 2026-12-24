@@ -344,7 +344,7 @@ pub struct BackendConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<Engine>,
     /// The physical host this endpoint lives on, for same-host reasoning (the
-    /// vLLM-starves-ollama rule, crew spread). Unset = derived from the
+    /// vLLM-starves-ollama rule, model placement). Unset = derived from the
     /// endpoint URL's host part; set it only to group endpoints the URL
     /// doesn't reveal as co-located.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,7 +355,7 @@ pub struct BackendConfig {
     /// rule. Unset = the conservative default applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coexist: Option<bool>,
-    /// Host memory available for serving (GiB), for the crew fit-gate
+    /// Host memory available for serving (GiB), for model placement
     /// (Σ model `footprint_gib` ≤ `ram_gib`). Unset = unknown (fit-gate
     /// falls back to the conservative one-model law).
     #[serde(default, skip_serializing_if = "Option::is_none")]

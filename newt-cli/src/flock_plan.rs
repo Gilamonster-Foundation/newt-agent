@@ -161,8 +161,7 @@ fn plan_grounding_contradictions(
 }
 
 /// #812/#840: stamp every subtask's `context` as ground truth ∪ declaration,
-/// via the shared [`newt_core::scope_grounding::ground_scope`] — the same
-/// implementation team mode's `run_team` calls, so the two paths cannot drift.
+/// via the shared [`newt_core::scope_grounding::ground_scope`].
 fn ground_subtask_scopes(
     plan: &mut newt_core::plan::Plan,
     def_sites: &impl Fn(&str) -> Vec<String>,

@@ -56,7 +56,6 @@ pub(crate) use observed_report::tests::model_explanation;
 mod attribution;
 pub(crate) mod compress;
 mod context_recovery;
-mod crew_tool;
 mod flock_attest;
 use attribution::AttributionEpoch;
 #[allow(unused_imports)]
@@ -279,7 +278,6 @@ pub use content_spill::{
     session_output_cid, SessionSpillStore, SpillCid, SpillCidError, SpillProvenance, SpillRecordV1,
     SpillScope, SpillStore, MIN_SPILL_TAIL_CHARS,
 };
-pub use crew_tool::{compose_roster_tool_definition, crew_tool_definition};
 pub use cw_overflow::{parse_context_window_error, recover_context_window_400};
 pub use display::{
     fmt_duration, fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery,
@@ -896,12 +894,6 @@ pub struct ChatCtx<'a> {
     /// advertised — bit-for-bit today's behavior. The trait-injection seam, not
     /// a direct dep, because `newt-git` depends on `newt-core` (circular).
     pub git_tool: Option<&'a dyn GitTool>,
-    /// The injected crew/team orchestration capability (#479). `Some` ⇒ the
-    /// `compose_roster` + `crew` tools are advertised and dispatch through it
-    /// (`LocalCrewRunner` in `newt-cli`, injected by the `/team` toggle). `None`
-    /// ⇒ never advertised. Trait-injection seam like `git_tool` (newt-scheduler
-    /// depends on newt-core, so the dep can't be direct).
-    pub crew_runner: Option<&'a dyn FlockRunner>,
     /// Whether the selected context manager may rewrite already-recorded
     /// messages. `false` is the append-only strategy — see
     /// [`crate::ContextManager::rewrites_history`]. Defaults to `true`
@@ -1227,7 +1219,6 @@ async fn run_chat_turn(
         live_tool_output,
         completed_spill_renderer,
         git_tool,
-        crew_runner,
         devops_pane,
         herdr_panes,
         operating_mode_control,
@@ -1290,8 +1281,6 @@ async fn run_chat_turn(
     let advertise_scheduled = step_ledger.is_some();
     // Native Git is the default interface; the injected adapter remains internal.
     let advertise_git = false;
-    // The delegate hint names `crew`/`team`; advertise them only when the operator left `crew` visible (#2932).
-    let advertise_team = crew_runner.is_some() && exposure.operator_visible("crew");
     let advertise_operating_mode = operating_mode_control.is_some();
     let advertise_plan_mode = plan_mode_control.is_some();
     let advertise_plan_mode_active =
@@ -1433,7 +1422,6 @@ async fn run_chat_turn(
             recall: advertise_recall,
             memory_fetch: advertise_memory_fetch,
             git_read_scope: advertise_git.then_some(&caveats.fs_read),
-            team: advertise_team,
             scratchpad: advertise_scratchpad,
             code_search: advertise_code_search,
             experiential: advertise_experiential,
@@ -1711,20 +1699,12 @@ async fn run_chat_turn(
         if action_nudges && read_only_rounds >= read_only_nudge_after {
             let remaining = (workflow_grace_rounds == 0)
                 .then_some(current_tool_round_limit.saturating_sub(round + 1));
-            // Sustained read-only exploration on a task that classifies as a
-            // diagnose/fix workflow is exactly the shape `crew`/`team`
-            // delegation exists for — offer it here (only when sub-agent
-            // dispatch is actually available this session) instead of only
-            // ever telling the model to act inline.
-            let delegate_hint = workflow_steerer
-                .delegate_hint(&workflow_classifier_text(&messages, ""), advertise_team);
             messages.push(serde_json::json!({
                 "role": "user",
                 "content": read_only_action_nudge(
                     read_only_rounds,
                     remaining,
                     step_ledger,
-                    delegate_hint.as_deref(),
                     &exposure,
                 )
             }));
@@ -3491,12 +3471,6 @@ async fn run_chat_turn(
                             loop_added_tokens(
                                 NextSend::after(&workflow_runtime, read_only_rounds, action_nudges),
                                 step_ledger,
-                                workflow_steerer
-                                    .delegate_hint(
-                                        &workflow_classifier_text(&messages, ""),
-                                        advertise_team,
-                                    )
-                                    .as_deref(),
                                 &exposure,
                                 prompt_disposition,
                                 estimation,
@@ -3554,7 +3528,6 @@ async fn run_chat_turn(
                             .map(|g| &mut *g as &mut dyn PermissionGate),
                         exec_floor,
                         git_tool,
-                        crew_runner,
                         scratchpad_store,
                         code_search,
                         where_is,
@@ -3688,14 +3661,7 @@ async fn run_chat_turn(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(
-                &mut phantom_reaches,
-                name,
-                &args,
-                &result,
-                ok,
-                advertise_team,
-            );
+            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             // #867 Part A: ledger the verified paths this result surfaced
             // BEFORE the offload may spill the text out of the transcript.
             observed_paths.record(&result, &mut observed_resolver);
@@ -4783,7 +4749,6 @@ impl WorkflowRuntimeState {
         &mut self,
         hard_rounds_remaining: Option<usize>,
         step_ledger: Option<&dyn scheduled::StepLedger>,
-        delegate_hint: Option<&str>,
         exposure: &tools::ExposureSettings,
     ) -> Option<String> {
         if self.consecutive_read_only_rounds < self.initiative.read_only_nudge_after() {
@@ -4793,7 +4758,6 @@ impl WorkflowRuntimeState {
             self.consecutive_read_only_rounds,
             hard_rounds_remaining,
             step_ledger,
-            delegate_hint,
             exposure,
         );
         self.consecutive_read_only_rounds = 0;
@@ -5799,7 +5763,6 @@ impl NextSend {
 fn loop_added_tokens(
     next: NextSend,
     step_ledger: Option<&dyn scheduled::StepLedger>,
-    delegate_hint: Option<&str>,
     exposure: &tools::ExposureSettings,
     disposition: PromptDisposition,
     estimation: crate::tokens::TokenEstimation,
@@ -5807,15 +5770,9 @@ fn loop_added_tokens(
     let steer = next
         .steer
         .then(|| WorkflowRuntimeState::no_progress_steer(usize::MAX, disposition));
-    let nudge = next.nudge.then(|| {
-        read_only_action_nudge(
-            usize::MAX,
-            Some(usize::MAX),
-            step_ledger,
-            delegate_hint,
-            exposure,
-        )
-    });
+    let nudge = next
+        .nudge
+        .then(|| read_only_action_nudge(usize::MAX, Some(usize::MAX), step_ledger, exposure));
     let pointer = step_ledger
         .filter(|_| next.pointer)
         .and_then(|ledger| plan_reseat_pointer(ledger, exposure));
@@ -5836,7 +5793,6 @@ fn read_only_action_nudge(
     read_only_rounds: usize,
     hard_rounds_remaining: Option<usize>,
     step_ledger: Option<&dyn scheduled::StepLedger>,
-    delegate_hint: Option<&str>,
     exposure: &tools::ExposureSettings,
 ) -> String {
     // Steer toward the write tools only when the operator left them visible;
@@ -5859,9 +5815,6 @@ fn read_only_action_nudge(
     } else {
         ""
     };
-    let delegate_clause = delegate_hint
-        .map(|hint| format!(" {hint}"))
-        .unwrap_or_default();
     // A renewable allowance is not a final deadline. For a hard bound, name
     // only later rounds: this reminder precedes the current admitted round.
     let round_clause = hard_rounds_remaining
@@ -5879,7 +5832,7 @@ fn read_only_action_nudge(
          you have enough context, {act_clause}. {permission_recovery} \
          If you truly cannot proceed yet, state the \
          exact blocker.{edit_clause}\
-         {plan_clause}{delegate_clause}{round_clause}]"
+         {plan_clause}{round_clause}]"
         ),
         exposure,
     )
@@ -6588,7 +6541,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         run_allowance,
         live_tool_output,
         git_tool,
-        crew_runner,
         devops_pane,
         herdr_panes,
         operating_mode_control,
@@ -6680,8 +6632,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let advertise_scheduled = step_ledger.is_some();
     // Native Git is the default interface; the injected adapter remains internal.
     let advertise_git = false;
-    // The delegate hint names `crew`/`team`; advertise them only when the operator left `crew` visible (#2932).
-    let advertise_team = crew_runner.is_some() && exposure.operator_visible("crew");
     let advertise_operating_mode = operating_mode_control.is_some();
     let advertise_plan_mode = plan_mode_control.is_some();
     let advertise_plan_mode_active =
@@ -6809,7 +6759,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             recall: advertise_recall,
             memory_fetch: advertise_memory_fetch,
             git_read_scope: advertise_git.then_some(&caveats.fs_read),
-            team: advertise_team,
             scratchpad: advertise_scratchpad,
             code_search: advertise_code_search,
             experiential: advertise_experiential,
@@ -7053,7 +7002,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let remaining = (workflow_grace_rounds == 0)
                 .then_some(current_tool_round_limit.saturating_sub(round + 1));
             if let Some(nudge) =
-                workflow_runtime.action_forcing_nudge(remaining, step_ledger, None, &exposure)
+                workflow_runtime.action_forcing_nudge(remaining, step_ledger, &exposure)
             {
                 if debug {
                     print_debug(
@@ -8791,7 +8740,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                                         action_nudges,
                                     ),
                                     step_ledger,
-                                    None,
                                     &exposure,
                                     prompt_disposition,
                                     estimation,
@@ -8850,7 +8798,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             .map(|g| &mut *g as &mut dyn PermissionGate),
                         exec_floor,
                         git_tool,
-                        crew_runner,
                         scratchpad_store,
                         code_search,
                         where_is,
@@ -8992,14 +8939,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(
-                &mut phantom_reaches,
-                name,
-                &args,
-                &result,
-                ok,
-                advertise_team,
-            );
+            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             // #867 Part A: ledger verified paths (see the Ollama path).
             observed_paths.record(&result, &mut observed_resolver);
             smart_harness::push_tool_return(
@@ -9670,7 +9610,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         run_allowance,
         live_tool_output,
         git_tool,
-        crew_runner,
         devops_pane,
         herdr_panes,
         operating_mode_control,
@@ -9784,8 +9723,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let advertise_scheduled = step_ledger.is_some();
     // Native Git is the default interface; the injected adapter remains internal.
     let advertise_git = false;
-    // The delegate hint names `crew`/`team`; advertise them only when the operator left `crew` visible (#2932).
-    let advertise_team = crew_runner.is_some() && exposure.operator_visible("crew");
     let advertise_operating_mode = operating_mode_control.is_some();
     let advertise_plan_mode = plan_mode_control.is_some();
     let advertise_plan_mode_active =
@@ -9918,7 +9855,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             recall: advertise_recall,
             memory_fetch: advertise_memory_fetch,
             git_read_scope: advertise_git.then_some(&caveats.fs_read),
-            team: advertise_team,
             scratchpad: advertise_scratchpad,
             code_search: advertise_code_search,
             experiential: advertise_experiential,
@@ -10153,7 +10089,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let remaining = (workflow_grace_rounds == 0)
                 .then_some(current_tool_round_limit.saturating_sub(round + 1));
             if let Some(nudge) =
-                workflow_runtime.action_forcing_nudge(remaining, step_ledger, None, &exposure)
+                workflow_runtime.action_forcing_nudge(remaining, step_ledger, &exposure)
             {
                 if debug {
                     print_debug(
@@ -11818,7 +11754,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                                             action_nudges,
                                         ),
                                         step_ledger,
-                                        None,
                                         &exposure,
                                         prompt_disposition,
                                         estimation,
@@ -11873,7 +11808,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                             .map(|g| &mut *g as &mut dyn PermissionGate),
                         exec_floor,
                         git_tool,
-                        crew_runner,
                         scratchpad_store,
                         code_search,
                         where_is,
@@ -12012,14 +11946,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(
-                &mut phantom_reaches,
-                name,
-                &args,
-                &result,
-                ok,
-                advertise_team,
-            );
+            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             // #867 Part A: ledger verified paths (mirrors the OpenAI path).
             observed_paths.record(&result, &mut observed_resolver);
             // The tool result stays `role:"tool"` in the internal shape;
@@ -12573,7 +12500,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         run_allowance,
         live_tool_output,
         git_tool,
-        crew_runner,
         devops_pane,
         herdr_panes,
         operating_mode_control,
@@ -12641,8 +12567,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let advertise_scheduled = step_ledger.is_some();
     // Native Git is the default interface; the injected adapter remains internal.
     let advertise_git = false;
-    // The delegate hint names `crew`/`team`; advertise them only when the operator left `crew` visible (#2932).
-    let advertise_team = crew_runner.is_some() && exposure.operator_visible("crew");
     let advertise_operating_mode = operating_mode_control.is_some();
     let advertise_plan_mode = plan_mode_control.is_some();
     let advertise_plan_mode_active =
@@ -12751,7 +12675,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             recall: advertise_recall,
             memory_fetch: advertise_memory_fetch,
             git_read_scope: advertise_git.then_some(&caveats.fs_read),
-            team: advertise_team,
             scratchpad: advertise_scratchpad,
             code_search: advertise_code_search,
             experiential: advertise_experiential,
@@ -14012,7 +13935,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                                     ..NextSend::after(&workflow_runtime, 0, action_nudges)
                                 },
                                 step_ledger,
-                                None,
                                 &exposure,
                                 prompt_disposition,
                                 estimation,
@@ -14046,7 +13968,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                             .map(|g| &mut *g as &mut dyn PermissionGate),
                         exec_floor,
                         git_tool,
-                        crew_runner,
                         scratchpad_store,
                         code_search,
                         where_is,
@@ -14186,14 +14107,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(
-                &mut phantom_reaches,
-                name,
-                &args,
-                &result,
-                ok,
-                advertise_team,
-            );
+            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             observed_paths.record(&result, &mut observed_resolver);
             smart_harness::push_tool_return(
                 &mut input,
@@ -14948,7 +14862,6 @@ pub(crate) fn builtin_catalog_tokens(disposition: PromptDisposition) -> usize {
             false,
             false,
             None,
-            false,
             false,
             false,
             false,

@@ -21,6 +21,7 @@ mod mcp_probe_cli;
 mod net_guard_selfexec_cli;
 mod ocap_denials_cli;
 mod providers_cli;
+mod retired;
 mod stale_grant_startup;
 mod timer_cli;
 mod tunings_cli;

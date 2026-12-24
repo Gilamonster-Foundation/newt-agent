@@ -4,7 +4,7 @@
 //! unix-domain socket that could relay network for it.
 //!
 //! It probes the two AF_UNIX address forms against a confined child on the
-//! `ConstrainedExecutor` `NetGrant::DenyAll` route (build_check / crew share this
+//! `ConstrainedExecutor` `NetGrant::DenyAll` route (build_check / flock share this
 //! exact Landlock-fs + seccomp mechanism):
 //!
 //! * **pathname** unix socket OUTSIDE the workspace fence — governed by the

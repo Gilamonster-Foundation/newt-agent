@@ -368,7 +368,6 @@ mod native {
                     None,
                     None,
                     None,
-                    None,
                 )
                 .await;
                 if mode == "deny" {
@@ -722,7 +721,6 @@ mod native {
             None,
             None,
             None,
-            None,
         )
         .await;
 
@@ -796,7 +794,6 @@ mod native {
             None,
             None,
             Some(&git_tool),
-            None,
             None,
             None,
             None,

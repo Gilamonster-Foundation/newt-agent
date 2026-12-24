@@ -44,7 +44,7 @@ impl RunAllowance {
     /// racing this on a budget of one see exactly one success.
     ///
     /// Public (#2313 b3/b4): a helper-model call (summarizer) or a spawned
-    /// crew member is a real inference call against the same run, but it
+    /// flock member is a real inference call against the same run, but it
     /// dispatches through its own HTTP client outside
     /// [`super::attempt_capture::send`]'s wire-byte-keyed ledger recording.
     /// Exposing the bare reservation primitive lets those callers draw down

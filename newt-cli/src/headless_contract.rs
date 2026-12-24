@@ -1,7 +1,7 @@
 //! The observability-contract record `newt headless` emits (W0 #1511, epic
 //! #1506) — the wire format the EXTERNAL evaluator consumes.
 //!
-//! The contract (`gilamonster-bench/CONTRACT.md`, `contract_version: "2"`) is
+//! The contract (`contract_version: "3"`) is
 //! **data, deliberately re-declared per consumer**: this module is newt's
 //! emitter-side declaration, and the bench keeps its own consumer-side
 //! structs. Do NOT extract a shared `-contract` crate — that re-introduces
@@ -24,7 +24,11 @@ use newt_core::{BehaviorSignal, ErrorClass, ParseSignal, TurnEndReason};
 /// read-before-acting level it used to carry is the new
 /// `effective_config.initiative` (`patient` | `measured` | `decisive` |
 /// `eager`). A v1 row's `tenacity` is not comparable with a v2 row's.
-pub const CONTRACT_VERSION: &str = "2";
+///
+/// `"3"` (#3833) reports flock launcher availability in both the effective
+/// configuration and the feature receipt. The older runner had different
+/// capabilities. Partition comparisons by contract version.
+pub const CONTRACT_VERSION: &str = "3";
 
 /// Provenance: which family member emitted the record.
 pub const AGENT: &str = "newt-agent";
@@ -65,8 +69,6 @@ pub struct ContractInputs<'a> {
     /// The declaration and effort the Responses loop actually admitted.
     pub responses_capability: Option<&'a newt_core::model_card::ResponsesCapability>,
     pub reasoning_effort: Option<newt_core::model_card::ReasoningEffort>,
-    /// `on` / `off` — whether a real crew runner was installed for the turn.
-    pub crew: &'static str,
     /// `"on"` / `"off"` — whether OCAP enforcement was live for the run.
     pub ocap: &'static str,
     /// The max tool-rounds cap the driver actually used.
@@ -109,7 +111,7 @@ pub struct ContractInputs<'a> {
 /// they legitimately differ rather than drifting:
 ///
 /// * `outcome`, in the versioned contract record, answers **"was this a real
-///   attempt?"**. `gilamonster-bench/CONTRACT.md` is explicit: *"`completed` —
+///   attempt?"**. The contract specifies *"`completed` —
 ///   the agent drove the model to a terminal state. Pass/fail is the suite
 ///   verifier's call, not this field's."* The taxonomy's whole purpose is a
 ///   *Real attempt?* column; `transport_error` / `timeout` / `harness_error`
@@ -177,7 +179,7 @@ pub fn terminal(
 /// `contract/bench_outcome_values_v1.txt`. #2268 adds `context_exceeded` as an
 /// explicit extension that requires a matching bench consumer update.
 /// The bench's `Outcome` is a CLOSED serde enum with
-/// no `serde(other)` (`gilamonster-bench/src/contract.rs:20`), so an unknown
+/// no `serde(other)`, so an unknown
 /// value does not deserialize: the run does not score badly, it DROPS OUT of
 /// the matrix. #2215 emitted `round_cap` here and silently deleted rows.
 ///
@@ -191,7 +193,7 @@ pub fn terminal(
 ///
 /// **What this conflates, recorded so the next reader knows it was decided:**
 /// a wall-clock timeout and a round-cap grind become indistinguishable here.
-/// They want different fixes (more time vs. stop the grinding). v2 should split
+/// They want different fixes (more time vs. stop the grinding). A future revision could split
 /// them, ideally distinguishing a cap exit that leaves resumable state from one
 /// that leaves nothing, since only the second is unambiguously a failure. The
 /// true reason is not lost meanwhile — `status` and `end_reason` both carry it
@@ -611,7 +613,7 @@ pub fn attempt_line(
 pub enum Feature {
     Scratchpad,
     CodeSearch,
-    Crew,
+    Flock,
 }
 
 impl Feature {
@@ -619,7 +621,7 @@ impl Feature {
         match self {
             Self::Scratchpad => "scratchpad",
             Self::CodeSearch => "code_search",
-            Self::Crew => "crew",
+            Self::Flock => "flock",
         }
     }
 
@@ -627,7 +629,8 @@ impl Feature {
         match self {
             Self::Scratchpad => f.scratchpad,
             Self::CodeSearch => f.code_search,
-            Self::Crew => f.crew,
+            // A headless member can do work but has no member launcher.
+            Self::Flock => false,
         }
     }
 
@@ -638,10 +641,7 @@ impl Feature {
         match self {
             Self::Scratchpad => ("unavailable", "no --scratchpad-state was supplied"),
             Self::CodeSearch => ("unsupported", "headless builds no retrieval index"),
-            Self::Crew => (
-                "unavailable",
-                "crew is not enabled for this run (NEWT_TEAM)",
-            ),
+            Self::Flock => ("unsupported", "headless has no flock launcher"),
         }
     }
 }
@@ -705,7 +705,7 @@ pub fn feature_receipt(
     (!features.is_empty()).then(|| serde_json::json!({ "features": features }))
 }
 
-/// Build THE contract record — exactly the `contract_version: "2"` fields.
+/// Build THE contract record — exactly the `contract_version: "3"` fields.
 /// Optional fields go through [`conditional_stanza`].
 pub fn contract_record(i: &ContractInputs<'_>) -> serde_json::Value {
     let mut timing = serde_json::json!({ "wall_ms": i.wall_ms });
@@ -720,7 +720,7 @@ pub fn contract_record(i: &ContractInputs<'_>) -> serde_json::Value {
         "tenacity": i.tenacity,
         "initiative": i.initiative,
         "cognition": i.cognition,
-        "crew": i.crew,
+        "flock": "off",
         "ocap": i.ocap,
         "max_rounds": i.max_rounds,
     });
@@ -1186,7 +1186,7 @@ mod tests {
             assert!(
                 permitted.contains(&label),
                 "outcome_label({t:?}) emitted {label:?}, which \
-                 gilamonster-bench's closed `Outcome` enum cannot deserialize. \
+                 the evaluator's closed `Outcome` enum cannot deserialize. \
                  The run will not score badly — its row will VANISH from the \
                  matrix. Permitted: {permitted:?}. If the contract genuinely \
                  moved, update contract/bench_outcome_values_v1.txt against the \
@@ -1357,10 +1357,9 @@ mod tests {
                 "harness_error",
                 "context_exceeded"
             ],
-            "the declared gilamonster-bench `Outcome` set changed. That requires \
+            "the declared `Outcome` set changed. That requires \
              an explicit contract decision and a coordinated consumer update, \
-             not a way to make a test pass — re-read gilamonster-bench/src/\
-             contract.rs and confirm contract_version before editing this."
+             not a way to make a test pass — confirm contract_version before editing this."
         );
     }
 
@@ -1379,7 +1378,6 @@ mod tests {
             semantic_cognition: None,
             responses_capability: None,
             reasoning_effort: None,
-            crew: "off",
             ocap: "off",
             max_rounds: 40,
             wall_ms: 10_000,
@@ -1387,10 +1385,7 @@ mod tests {
             smart_harness: None,
             output_allowance: None,
             run_allowance: None,
-            features: Some(InstantiatedFeatures {
-                crew: true,
-                ..InstantiatedFeatures::default()
-            }),
+            features: Some(InstantiatedFeatures::default()),
             verification: None,
             scratchpad_seed: None,
             required: &[],
@@ -1569,7 +1564,7 @@ mod tests {
 
     // --- the record itself ---
 
-    /// The record round-trips as valid JSON with EXACTLY the contract-v2
+    /// The record round-trips as valid JSON with EXACTLY the contract-v3
     /// fields — no extras for the bench to trip on, none of ours missing.
     #[test]
     fn record_round_trips_with_exactly_the_contract_fields() {
@@ -1598,7 +1593,7 @@ mod tests {
             ],
             "exactly the contract fields (model_digest absent: not supplied)"
         );
-        assert_eq!(parsed["contract_version"], "2");
+        assert_eq!(parsed["contract_version"], "3");
         assert_eq!(parsed["agent"], "newt-agent");
         assert_eq!(
             parsed["agent_version"],
@@ -1613,7 +1608,7 @@ mod tests {
             serde_json::json!({
                 "context_window": 32768, "tenacity": "normal",
                 "initiative": "measured",
-                "cognition": "default", "crew": "off", "ocap": "off",
+                "cognition": "default", "flock": "off", "ocap": "off",
                 "max_rounds": 40
             })
         );
@@ -1629,7 +1624,7 @@ mod tests {
             serde_json::json!({"features": {
                 "scratchpad": {"state": "unavailable", "reason": "no --scratchpad-state was supplied"},
                 "code_search": {"state": "unsupported", "reason": "headless builds no retrieval index"},
-                "crew": {"state": "instantiated"},
+                "flock": {"state": "unsupported", "reason": "headless has no flock launcher"},
             }})
         );
     }
@@ -1659,16 +1654,13 @@ mod tests {
             "reason": "required, but the turn did not confirm it was instantiated",
             "required": true,
         });
-        let crew_only = InstantiatedFeatures {
-            crew: true,
-            ..InstantiatedFeatures::default()
-        };
-        let receipt =
-            feature_receipt(Some(crew_only), &[Feature::Crew, Feature::Scratchpad], None).unwrap();
-        assert_eq!(
-            receipt["features"]["crew"],
-            serde_json::json!({"state": "instantiated", "required": true})
-        );
+        let receipt = feature_receipt(
+            Some(InstantiatedFeatures::default()),
+            &[Feature::Scratchpad],
+            None,
+        )
+        .unwrap();
+        assert_eq!(receipt["features"]["flock"]["state"], "unsupported");
         assert_eq!(receipt["features"]["scratchpad"], requested);
         assert_eq!(receipt["features"]["code_search"]["state"], "unsupported");
 
@@ -1683,8 +1675,8 @@ mod tests {
     /// requirement the run supplies.
     #[test]
     fn admission_names_the_receipts_state_and_reason() {
-        let refused = admit_required(&[Feature::Crew, Feature::CodeSearch], |f| {
-            f == Feature::Crew
+        let refused = admit_required(&[Feature::Scratchpad, Feature::CodeSearch], |f| {
+            f == Feature::Scratchpad
         })
         .unwrap_err()
         .to_string();
@@ -1692,7 +1684,13 @@ mod tests {
             refused,
             "required feature `code_search` is unsupported: headless builds no retrieval index"
         );
-        assert!(admit_required(&[Feature::Crew], |f| f == Feature::Crew).is_ok());
+        assert!(admit_required(&[Feature::Scratchpad], |f| f == Feature::Scratchpad).is_ok());
+        assert_eq!(
+            admit_required(&[Feature::Flock], |_| false)
+                .unwrap_err()
+                .to_string(),
+            "required feature `flock` is unsupported: headless has no flock launcher",
+        );
     }
 
     /// The guard's twin: an optional stanza that collides with a field already
@@ -1712,7 +1710,7 @@ mod tests {
         inputs.smart_harness = Some(&manifest);
         let record = contract_record(&inputs);
         assert_eq!(record["effective_config"]["smart_harness"], manifest);
-        assert_eq!(record["contract_version"], "2");
+        assert_eq!(record["contract_version"], "3");
         assert!(permitted_outcomes().contains(&record["outcome"].as_str().unwrap()));
     }
 
@@ -1768,3 +1766,5 @@ mod tests {
 #[cfg(test)]
 #[path = "headless_contract_context_tests.rs"]
 mod context_tests;
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23

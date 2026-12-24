@@ -741,7 +741,7 @@ pub(crate) fn git_read_loop_form(command: &str, cwd: &str) -> SurfaceInteraction
 
 /// A question asked in free text ([`free_text_form`]) as transcript rows, for
 /// after its dialog has closed. Only that form writes the prefix, so a text
-/// field that a settings or crew form presents (also a `Prompt`) leaves no
+/// field that a settings form presents (also a `Prompt`) leaves no
 /// row: its label is the form's, not a question put to the operator.
 ///
 /// Not the canonical text `present_in` returns: that carries the key hint,

@@ -217,8 +217,8 @@ mod tests {
     #[test]
     fn parse_def_and_text() {
         assert_eq!(
-            parse_nav_command("/def run_crew").unwrap().unwrap(),
-            NavCommand::Def("run_crew".into())
+            parse_nav_command("/def run_plan").unwrap().unwrap(),
+            NavCommand::Def("run_plan".into())
         );
         assert_eq!(
             parse_nav_command("/text foo.*bar").unwrap().unwrap(),

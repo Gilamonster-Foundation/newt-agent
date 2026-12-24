@@ -90,7 +90,7 @@ pub fn recompute_sas(
 /// for a BESPOKE confirm builder beside the shared path, and this is the
 /// opposite: it delegates to `interaction_form::confirm` and adds only this
 /// ceremony's question. Taking a baseline row would record a builder that
-/// does not exist. (The same call D1b-2 made for `CrewForm::write_confirm`.)
+/// does not exist.
 #[must_use]
 pub fn confirm_question(words: &[&str; SAS_WORD_COUNT]) -> crate::InteractionDefinition {
     crate::interaction_form::confirm(

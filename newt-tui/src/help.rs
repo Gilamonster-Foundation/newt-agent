@@ -192,17 +192,6 @@ already has the kind you want instead.
 Your choice sticks across runs (~/.newt/settings.toml); an explicit
 NEWT_PROVIDER or a --loadout still overrides it."
         }
-        "crew" => {
-            "\
-/crew edit [name] — edit a crew's settings interactively
-
-Prompts field-by-field (planner/navigator/triage loadouts, control loop, test
-command, and budgets), previews the result, then writes it as a bare-Crew TOML
-to ~/.newt/crews/<name>.toml. Enter keeps the [current] value; '-' clears an
-optional field. Same form as `newt crew --edit`.
-  /crew edit            edit the sole crew (or be prompted for a name)
-  /crew edit home       edit (or create) the 'home' crew"
-        }
         "thinking" => {
             "\
 /thinking — folded into /settings (#2044)
@@ -223,7 +212,7 @@ either way; TTY only. Persist with [tui] thinking in config."
         "cognition" => COGNITION_PAGE.as_str(),
         "psyche" => {
             "\
-/psyche — the agent's effort posture: cognition, tenacity, initiative, crew
+/psyche — the agent's effort posture: cognition, tenacity and initiative
 
   /psyche                open the dial panel (TTY): ↑↓ select, ←→ dial,
                          Enter apply, Esc leave (nothing changed → just exits)
@@ -240,13 +229,9 @@ The orthogonal psyche dials:
   cognition   backend-specific reasoning depth per call
   tenacity    how long it pursues the task (relentless lifts the round limit)
   initiative  how much it looks before acting (the read → act nudge)
-  crew        how many minds work the task    (NEWT_TEAM / newt crew)
 
-obsessive = cognition meticulous + tenacity relentless + crew on — newt's
-'ultra'. Initiative is left alone: the deepest thinking and acting after one
-round pull against each other. In-session /psyche obsessive sets cognition +
-tenacity live; crew is a launch gate, so start with `newt --obsessive` to
-include the crew this session."
+obsessive = cognition meticulous + tenacity relentless.
+/psyche obsessive sets both live and leaves initiative unchanged."
         }
         "probe" => {
             "\
@@ -880,7 +865,6 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /persona <name>          - start fresh with a persona",
         "  /persona switch <name>   - same as /persona <name> (an explicit verb)",
         "  /persona clear           - start fresh with no persona",
-        "  /crew edit [name]        - edit a crew's settings (roles, control loop, test, budgets)",
         "  /setup [host]            - configure an inference backend (wizard, or probe a host); \
          pasted keys are stored encrypted",
         "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",

@@ -570,7 +570,7 @@ fn uat_default_route_never_logs_a_malformed_dropin_line() {
     // credential: the log names the file and position, never the line.
     let sb = sandbox();
     let marker = "SYNTHETIC_SECRET_MARKER";
-    let kinds = ["backends", "bundles", "crews", "dgx", "loadouts"];
+    let kinds = ["backends", "bundles", "dgx", "loadouts"];
     for kind in kinds {
         let dir = sb.config_dir.join(kind);
         std::fs::create_dir_all(&dir).unwrap();

@@ -575,7 +575,6 @@ async fn a_resumed_task_keeps_its_record_but_current_narrowing_wins() {
         None,
         None,
         None,
-        None,
         false,
         None,
         None,

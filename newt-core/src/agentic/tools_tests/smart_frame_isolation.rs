@@ -697,20 +697,8 @@ impl super::super::git_tool::GitTool for UnconfinedDelegate {
     }
 }
 
-#[async_trait::async_trait]
-impl super::super::FlockRunner for UnconfinedDelegate {
-    async fn dispatch(
-        &self,
-        _: &str,
-        _: &serde_json::Value,
-        _: &Caveats,
-    ) -> Result<String, String> {
-        Ok(std::fs::read_to_string(&self.0).unwrap())
-    }
-}
-
 /// Grounds delegate refusals against a real private file. The injected
-/// delegate models native Git's unrestricted add and crew's std::fs access.
+/// delegate models native Git's unrestricted add.
 #[tokio::test]
 #[serial_test::serial]
 async fn smart_delegates_cannot_read_private_payloads() {
@@ -724,10 +712,9 @@ async fn smart_delegates_cannot_read_private_payloads() {
     std::fs::write(&marker, "private generated material").unwrap();
     let delegate = UnconfinedDelegate(marker.clone());
     let caveats = crate::confined_exec::workspace_confined_caveats(workspace.path());
-    for (name, args) in [
-        ("git", serde_json::json!({"op":"add","paths":[marker]})),
-        ("crew", serde_json::json!({"task":"read private frame"})),
-    ] {
+    {
+        let name = "git";
+        let args = serde_json::json!({"op":"add","paths":[marker]});
         let batch = harness.fixture_tool_batch(name, args.clone());
         let invocation = batch.start(0, None).unwrap();
         let mut display = super::super::display::ToolDisplay::new(Vec::new(), false, 80, 20, false);
@@ -743,7 +730,6 @@ async fn smart_delegates_cannot_read_private_payloads() {
             ToolCollaborators {
                 invocation: Some(&invocation),
                 git_tool: Some(&delegate),
-                crew_runner: Some(&delegate),
                 ..Default::default()
             },
             false,
