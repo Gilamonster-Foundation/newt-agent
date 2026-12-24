@@ -165,10 +165,6 @@ bare-name system grants still resolve through the sandbox's trusted system
 directories. These grants do not add filesystem or network access, resolve
 arbitrary programs from ambient PATH, or make interpreter approval permanent.
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:06 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 02:02 EDT | Date: 2026-09-18
-
 ### One-shot native filesystem grants
 
 For a native command that needs filesystem access, declare the exact absolute
@@ -250,6 +246,9 @@ use the bundled layout and the choices offered by the harness.
 
 ### Shepherd mode and the sub-agent list
 
+These choices apply to chat. [CLI plans](../docs/guide/flock.md) always
+use shepherd when executed.
+
 `/flock shepherd on|off` decides who implements an approved plan. With `on`,
 approving a plan of more than one step hands each step to a coder and a
 reviewer sub-agent while the planner stays read-only. With `off`, the default,
@@ -297,13 +296,13 @@ with its backend: a seat never takes one from the session and the other from
 its setting, because the session can move to a backend that does not serve the
 seat's model. A backend the config does not define, or a model named with no
 backend, is refused when you set it, and members are not offered while a seat
-names one. At interactive plan approval, the rich TUI opens the crew
+names one. At interactive plan approval, the rich TUI opens the flock
 configuration menu when a seat cannot start. Each seat opens the same
 backend and model picker used by `/settings`. The menu shows errors for each
-affected seat and any shared crew error. Edits apply to this session. After
+affected seat and any shared flock error. Edits apply to this session. After
 both routes validate, return to the waiting plan and approve it explicitly.
-Esc keeps planning. Continuing without the crew opens a separate plan approval
-for the current session. Approved crew routes carry their backend and model to
+Esc keeps planning. Continuing without the flock opens a separate plan approval
+for the current session. Approved flock routes carry their backend and model to
 launch. A member refuses a changed destination before running the plan. Seats set to `session`
 follow the active backend and model, including choices made through `/backends`,
 `/model`, server adoption, the rich panel, the Codex `OPENAI_*` environment,
@@ -681,6 +680,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 22:51 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 19:26 EDT | Date: 2026-09-17
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
