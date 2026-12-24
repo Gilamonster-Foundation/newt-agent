@@ -1,5 +1,9 @@
 # Crew front door + minimal workflow TUI — making the multi-LLM machinery human-drivable
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 **Status:** Design (2026-06-18). Builds on merged work: `run_crew` + `BackendPool`
 + `Dispatcher` (newt-scheduler), the multi-attach session model (newt-core
 `session.rs`, #429), loadouts (newt-core `config/loadout.rs`), kits/profiles
@@ -263,3 +267,5 @@ configs (`newt trust`, direnv-style) — because config is read *unconfined at
 bootstrap*, so a committed `./.newt/` in a cloned repo is a trust boundary.
 Convention: commit `./.newt/*.toml`, gitignore `./.scratch/ (crew worktrees, caches, session plans)`,
 deletable caches in `~/.newt/{cache,tmp}/`.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
