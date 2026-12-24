@@ -1,6 +1,6 @@
 //! A PR describes the committed range, including work from a resumed run.
 
-use crate::crew::git;
+use crate::flock_workspace::git;
 use newt_core::agentic::shepherd::Check;
 use newt_core::worktree_adoption::ShepherdDraft;
 use std::collections::HashMap;

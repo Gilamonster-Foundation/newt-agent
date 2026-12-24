@@ -8,7 +8,7 @@ async fn cognition_capture_reaches_nested_core_reader_without_wire_controls() {
 
     struct ReadCognition(Arc<std::sync::Mutex<Vec<Option<Cognition>>>>);
     #[async_trait::async_trait]
-    impl CrewRunner for ReadCognition {
+    impl FlockRunner for ReadCognition {
         async fn dispatch(
             &self,
             _op: &str,

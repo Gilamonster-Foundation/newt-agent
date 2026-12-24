@@ -22,6 +22,7 @@ pub mod dgx_status;
 pub mod dgx_vllm;
 mod dock_cmd;
 mod doctor;
+pub mod flock_workspace;
 mod frame_cmd;
 mod headless;
 pub mod help_suite;
@@ -2025,7 +2026,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 altitude,
                 team_runner
                     .as_ref()
-                    .map(|r| r as &dyn newt_core::agentic::CrewRunner),
+                    .map(|r| r as &dyn newt_core::agentic::FlockRunner),
                 shepherd_host,
                 setup,
             )

@@ -56,8 +56,8 @@ pub(crate) use observed_report::tests::model_explanation;
 mod attribution;
 pub(crate) mod compress;
 mod context_recovery;
-mod crew_attest;
 mod crew_tool;
+mod flock_attest;
 use attribution::AttributionEpoch;
 #[allow(unused_imports)]
 use attribution::{
@@ -101,7 +101,7 @@ pub(crate) mod scheduled;
 /// of a versioned, session-scoped record. This is the sole spill/compaction store;
 /// the old reservation/allocator store was deleted at cutover.
 pub(crate) mod content_spill;
-/// Drive an overseer-authored plan through a `CrewRunner` (#628 P2 execute side).
+/// Drive an overseer-authored plan through a `FlockRunner` (#628 P2 execute side).
 pub(crate) mod plan_exec;
 // W0 (#1511, epic #1506): typed dispatch-error classification + per-round
 // tool-call parse signals — the structural inputs of the observability
@@ -279,8 +279,7 @@ pub use content_spill::{
     session_output_cid, SessionSpillStore, SpillCid, SpillCidError, SpillProvenance, SpillRecordV1,
     SpillScope, SpillStore, MIN_SPILL_TAIL_CHARS,
 };
-pub use crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
-pub use crew_tool::{compose_roster_tool_definition, crew_tool_definition, CrewRunner};
+pub use crew_tool::{compose_roster_tool_definition, crew_tool_definition};
 pub use cw_overflow::{parse_context_window_error, recover_context_window_400};
 pub use display::{
     fmt_duration, fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery,
@@ -295,6 +294,7 @@ pub use driver::{
 pub use experiential::{
     experience_block, ExperienceStore, SessionExperienceStore, EXPERIENCE_TOP_K,
 };
+pub use flock_attest::{flock_authz, flock_step_up_policy, FlockAuthz, Presence};
 pub use git_tool::{check_git_read_scope, git_tool_definition, GitTool};
 pub use markdown::{render_markdown, MarkdownStreamWriter, RenderOpts};
 pub use mcp::{
@@ -305,7 +305,7 @@ pub use observability::{
     classify_reqwest, error_class, round_parse_signal, BehaviorSignal, DispatchError, Enforcement,
     ErrorClass, OutputAllowance, ParseSignal, SolveObservation, ToolCallDialect,
 };
-pub use plan_exec::{run_plan, run_plan_with_reground, NoReground, PlanRun, Reground};
+pub use plan_exec::{run_plan, run_plan_with_reground, FlockRunner, NoReground, PlanRun, Reground};
 pub use prompt_intake::{
     discussion_request, AdjudicationCandidate, AdjudicationRefusal, AdjudicationVerdict, AtomicAsk,
     Clarification, ClarificationRejection, DecisionLock, DecisionSource, DecisionStatus,
@@ -901,7 +901,7 @@ pub struct ChatCtx<'a> {
     /// (`LocalCrewRunner` in `newt-cli`, injected by the `/team` toggle). `None`
     /// ⇒ never advertised. Trait-injection seam like `git_tool` (newt-scheduler
     /// depends on newt-core, so the dep can't be direct).
-    pub crew_runner: Option<&'a dyn CrewRunner>,
+    pub crew_runner: Option<&'a dyn FlockRunner>,
     /// Whether the selected context manager may rewrite already-recorded
     /// messages. `false` is the append-only strategy — see
     /// [`crate::ContextManager::rewrites_history`]. Defaults to `true`

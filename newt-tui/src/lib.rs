@@ -713,7 +713,7 @@ pub fn run_code(
     // #479 part 2: the crew/team runner, BUILT BY THE BINARY (newt-cli owns
     // newt-scheduler + the worktree) and injected down — newt-tui stays
     // scheduler-free. `None` ⇒ the `/team` tools are never advertised.
-    crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
     // #3370: what runs a shepherd member, built by the binary for the same
     // reason. `None` ⇒ an approved plan is never handed to members.
     shepherd_host: Option<ShepherdHost>,

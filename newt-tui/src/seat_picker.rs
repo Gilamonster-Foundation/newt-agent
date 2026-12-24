@@ -35,7 +35,7 @@ pub(crate) fn requested(tokens: &[&str]) -> Option<Field> {
     }
 }
 
-/// What the operator chose while a plan was waiting for crew approval.
+/// What the operator chose while a plan was waiting for flock approval.
 pub(crate) enum ApprovalRepair<T> {
     Ready(T),
     ThisSession,
@@ -66,7 +66,7 @@ pub(super) fn repair_loop<T>(
     loop {
         let SeatValidation {
             seats: [coder, reviewer],
-            crew,
+            flock,
         } = validate();
         let label = |seat, model: Result<SeatModel, String>| match model {
             Ok(model) => format!(
@@ -77,14 +77,14 @@ pub(super) fn repair_loop<T>(
         };
         let coder = label("coder", coder);
         let reviewer = label("reviewer", reviewer);
-        let (body, proceed) = match &crew {
-            Ok(_) => ("## Crew seats are configured".to_string(), "Return to plan approval"),
+        let (body, proceed) = match &flock {
+            Ok(_) => ("## Flock seats are configured".to_string(), "Return to plan approval"),
             Err(problem) => (
                 format!(
-                    "## Crew configuration needs attention\n\n{}\n\nImplementation in this session still requires plan approval.",
+                    "## Flock configuration needs attention\n\n{}\n\nImplementation in this session still requires plan approval.",
                     redact_seat_diagnostic(problem),
                 ),
-                "Continue without crew to plan approval",
+                "Continue without flock to plan approval",
             ),
         };
         let hint = if feedback.is_empty() {
@@ -100,7 +100,7 @@ pub(super) fn repair_loop<T>(
         let field = match crate::settings_form::ask_choice(ask, &menu).as_deref() {
             Some("1") => Field::ShepherdCoder,
             Some("2") => Field::ShepherdReviewer,
-            Some("3") => return crew.map_or(ApprovalRepair::ThisSession, ApprovalRepair::Ready),
+            Some("3") => return flock.map_or(ApprovalRepair::ThisSession, ApprovalRepair::Ready),
             _ => return ApprovalRepair::KeepPlanning,
         };
         feedback = redact_seat_diagnostic(&edit(field).join(" "));
@@ -341,8 +341,8 @@ mod tests {
         };
         let outcome = repair_loop(
             || SeatValidation {
-                crew: (configured.get() == [true, true])
-                    .then_some("validated crew routes")
+                flock: (configured.get() == [true, true])
+                    .then_some("validated flock routes")
                     .ok_or_else(|| "invalid seat".into()),
                 seats: configured.get().map(|valid| {
                     valid
@@ -356,7 +356,7 @@ mod tests {
                 match field {
                     Field::ShepherdCoder => now[0] = true,
                     Field::ShepherdReviewer => now[1] = true,
-                    _ => panic!("not a crew seat"),
+                    _ => panic!("not a flock seat"),
                 }
                 configured.set(now);
                 vec!["Seat updated".into()]
@@ -364,17 +364,17 @@ mod tests {
         );
         assert!(matches!(
             outcome,
-            ApprovalRepair::Ready("validated crew routes")
+            ApprovalRepair::Ready("validated flock routes")
         ));
         let prompts = prompts.into_inner();
         assert_eq!(prompts.len(), 3);
         assert!(prompts[0].markdown.contains("needs attention"));
         assert!(prompts[1].note.as_deref().unwrap().contains("Seat updated"));
-        assert!(prompts[2].markdown.contains("Crew seats are configured"));
+        assert!(prompts[2].markdown.contains("Flock seats are configured"));
     }
 
     #[test]
-    fn approval_repair_leaves_both_exit_paths_free_of_crew_routes() {
+    fn approval_repair_leaves_both_exit_paths_free_of_flock_routes() {
         for answer in [
             HumanQuestionOutcome::Cancelled,
             HumanQuestionOutcome::Answer("3".into()),
@@ -382,7 +382,7 @@ mod tests {
             let ask = |_: &SurfaceInteraction| answer.clone();
             let outcome = repair_loop(
                 || SeatValidation::<()> {
-                    crew: Err("invalid seat".into()),
+                    flock: Err("invalid seat".into()),
                     seats: [Err("coder route".into()), Err("reviewer route".into())],
                 },
                 &ask,
@@ -406,7 +406,7 @@ mod tests {
         };
         let result = repair_loop(
             || SeatValidation::<()> {
-                crew: Err("the crew session route collides with http://user:secret@local".into()),
+                flock: Err("the flock session route collides with http://user:secret@local".into()),
                 seats: [
                     Err("choose a named backend for the coder model".into()),
                     Err("reviewer backend requires auth_token=secret-value".into()),
@@ -418,7 +418,7 @@ mod tests {
         assert!(matches!(result, ApprovalRepair::KeepPlanning));
         let shown = prompt.into_inner();
         for wording in [
-            "crew session route collides",
+            "flock session route collides",
             "choose a named backend",
             "reviewer backend requires",
             "requires plan approval",

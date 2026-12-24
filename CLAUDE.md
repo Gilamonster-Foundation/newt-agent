@@ -372,7 +372,7 @@ Codex session working in this repo is a guest and signs as itself.
 
 | Harness | Attribution email |
 |---|---|
-| `newt-agent`, `newt-agent crew` — this repo's commit attribution | `309460085+newt-agent@users.noreply.github.com` (`agent_identity::DEFAULT_AGENT_EMAIL`) |
+| `newt-agent`, `newt-agent flock` — this repo's commit attribution | `309460085+newt-agent@users.noreply.github.com` (`agent_identity::DEFAULT_AGENT_EMAIL`) |
 | `Claude Code` | `noreply@anthropic.com` |
 | `Codex CLI` | `codex@openai.com` |
 | anything else | that harness's own documented trailer — if it documents none, ask rather than invent one |
@@ -391,14 +391,14 @@ Co-authored-by: Shawn Hartsock <33919+hartsock@users.noreply.github.com>
 Co-authored-by: GPT-5.6 Sol (v0.8.0 a3f9c21b4d5e) <309460085+newt-agent@users.noreply.github.com>
 Co-authored-by: Claude Opus 4.8 (Claude Code v2.1.239) <noreply@anthropic.com>
 Co-authored-by: GPT-5.3-Codex (Codex CLI v0.47.0) <codex@openai.com>
-Co-authored-by: Nemotron (crew v0.8.0 a3f9c21b4d5e) <309460085+newt-agent@users.noreply.github.com>
+Co-authored-by: Nemotron (flock v0.8.0 a3f9c21b4d5e) <309460085+newt-agent@users.noreply.github.com>
 ```
 
 The first and last lines say `(v0.8.0 a3f9c21b4d5e)` and
-`(crew v0.8.0 a3f9c21b4d5e)`, not `(newt-agent v0.8.0 …)` — **the harness
+`(flock v0.8.0 a3f9c21b4d5e)`, not `(newt-agent v0.8.0 …)` — **the harness
 name is omitted when the email already names it.** `<…+newt-agent@…>` identifies the harness, so repeating
 `newt-agent` in the qualifier is noise; what remains is only what the address
-does not already tell you, which for `newt-agent crew` is `crew`. A foreign
+does not already tell you, which for `newt-agent flock` is `flock`. A foreign
 harness keeps its full name, because its address does not spell it out.
 
 **The human operator gets a by-line too, read from git.** The models are
@@ -428,7 +428,7 @@ Rules:
   address the harness half collapses to the version, per the omission rule
   above.
 - **One trailer per contributing model/harness pair, unlimited count.** A
-  `/model`, `/backend`, loadout, crew, or delegation switch mid-session ADDS
+  `/model`, `/backend`, loadout, flock, or delegation switch mid-session ADDS
   a contributor; it never discards one already accumulated for the pending
   commit. The same model through two different harnesses (e.g. `Model A
   (newt-agent)` vs `Model A (Codex)`) is two distinct contributors.
@@ -617,3 +617,5 @@ crates inherit via `version.workspace = true`.
 - Never disable a clippy lint or skip a test to get green. If a
   lint or test is wrong, fix it in a separate PR with explicit
   authorization.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23

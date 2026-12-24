@@ -1,11 +1,11 @@
 use super::*;
 
 // #479: the agent-callable crew/compose_roster tools route through the
-// injected CrewRunner — same presence-gating + dispatch shape as `git`.
+// injected FlockRunner — same presence-gating + dispatch shape as `git`.
 struct StubCrew;
 
 #[async_trait::async_trait]
-impl crate::agentic::CrewRunner for StubCrew {
+impl crate::agentic::FlockRunner for StubCrew {
     async fn dispatch(
         &self,
         op: &str,
@@ -23,7 +23,7 @@ impl crate::agentic::CrewRunner for StubCrew {
 async fn run_crew_tool(
     name: &str,
     args: serde_json::Value,
-    crew: Option<&dyn crate::agentic::CrewRunner>,
+    crew: Option<&dyn crate::agentic::FlockRunner>,
 ) -> String {
     let ws = tempfile::TempDir::new().unwrap();
     execute_tool(
@@ -72,7 +72,7 @@ async fn crew_arm_dispatches_when_injected() {
     assert!(out.contains("proposed roster"), "got: {out}");
 }
 
-/// #479 (G4): with no `CrewRunner` injected (the OFF default), the dispatch
+/// #479 (G4): with no `FlockRunner` injected (the OFF default), the dispatch
 /// arm coaches recovery instead of the old flat `unknown tool` dead-end — it
 /// names the operator gesture (`NEWT_TEAM`) and a real solo alternative, and
 /// must NOT read as "unknown tool".

@@ -488,7 +488,7 @@ identity, and resolved backend details that drive this prompt.
   Read-only. Prints the exact trailer block, in commit order:
 
     every model that has contributed since the last commit (a /model,
-    /backend, loadout, or crew switch ADDS one — it never replaces one),
+    /backend, loadout, or flock switch ADDS one — it never replaces one),
     then the model driving this turn, then the human operator when a real
     email is known, then the Harness: provenance line.
 
@@ -496,7 +496,7 @@ identity, and resolved backend details that drive this prompt.
   harness signs its own address and never another's. Under newt's own
   address the account name is not repeated: the qualifier carries only
   what the address does not already say — `(v<version> <build>)`, or
-  `(crew v<version> <build>)` for a crew leaf. A foreign harness keeps its
+  `(flock v<version> <build>)` for a flock member. A foreign harness keeps its
   full name, e.g. `(Claude Code v2.1.239)`.
 
   The operator by-line comes from your git identity (user.name +

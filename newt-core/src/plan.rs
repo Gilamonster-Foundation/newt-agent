@@ -98,7 +98,7 @@ impl Plan {
     }
 
     /// Leaves — subtasks that no other subtask names as `parent`. A leaf is the
-    /// dispatch/execute unit (a leaf *is* a `CrewTask`); a non-leaf is a branch
+    /// dispatch/execute unit (a leaf *is* a `FlockTask`); a non-leaf is a branch
     /// (grouping / aggregation). In a flat, single-level plan *every* subtask is a
     /// leaf, so this degrades to "all subtasks" — the pre-tree behaviour, so
     /// existing flat plans are unaffected.
@@ -135,19 +135,19 @@ impl Plan {
         })
     }
 
-    /// The next leaf to **dispatch**, as `(id, CrewTask)` — [`next_ready_leaf`]
-    /// projected through [`Subtask::to_crew_task`]. This is the drive loop's read
-    /// step: dispatch the `CrewTask`, then [`mark`](Plan::mark) the `id`
+    /// The next leaf to **dispatch**, as `(id, FlockTask)` — [`next_ready_leaf`]
+    /// projected through [`Subtask::to_flock_task`]. This is the drive loop's read
+    /// step: dispatch the `FlockTask`, then [`mark`](Plan::mark) the `id`
     /// `Done`/`Failed` and call again. `None` when the plan is complete or stalled
     /// (every remaining leaf blocked by a non-`Done` dep). The `id` is returned
-    /// because the projected `CrewTask` deliberately drops it (it is the plan's
+    /// because the projected `FlockTask` deliberately drops it (it is the plan's
     /// bookkeeping, not the child's).
     ///
     /// [`next_ready_leaf`]: Plan::next_ready_leaf
     #[must_use]
-    pub fn next_dispatch(&self, parent: &Caveats) -> Option<(String, CrewTask)> {
+    pub fn next_dispatch(&self, parent: &Caveats) -> Option<(String, FlockTask)> {
         self.next_ready_leaf()
-            .map(|s| (s.id.clone(), s.to_crew_task(parent)))
+            .map(|s| (s.id.clone(), s.to_flock_task(parent)))
     }
 
     /// Record a leaf's outcome — set its [`status`](Subtask::status) and, when
@@ -361,7 +361,7 @@ pub struct Subtask {
     /// a flat `[[subtask]]` list expresses a task→sub-task **tree** (exactly as
     /// [`Subtask::deps`] expresses a DAG via id-pointers, not nesting). A subtask
     /// that no other subtask names as its `parent` is a **leaf** — the unit that
-    /// dispatches/executes (a leaf *is* a `CrewTask`); a subtask that *is* named
+    /// dispatches/executes (a leaf *is* a `FlockTask`); a subtask that *is* named
     /// is a **branch** (a grouping / aggregation node). Kept flat on purpose: a
     /// nested `Vec<Subtask>` would break the fragment handoff (one leaf slice =
     /// one dispatch). `None` is also fine in a fragment whose parent lives outside
@@ -370,7 +370,7 @@ pub struct Subtask {
     pub parent: Option<String>,
     /// #1030 tree node kind — this subtask's role in a Roadmap→Phase→Plan→Task
     /// tree. Defaults to [`NodeKind::Task`] so a legacy flat plan (every subtask
-    /// a work unit) is unchanged: the existing leaf/crew semantics read
+    /// a work unit) is unchanged: the existing leaf/flock semantics read
     /// `status`/`parent`/`deps`, never `kind`. A scalar — precedes the tables.
     #[serde(default)]
     pub kind: NodeKind,
@@ -396,13 +396,13 @@ pub struct Subtask {
     pub caveat_policy: CaveatPolicy,
 }
 
-/// A leaf [`Subtask`] projected into the unit a `CrewRunner` dispatches — the
-/// concrete realization of *"a leaf is a CrewTask"*. Produced by
-/// [`Subtask::to_crew_task`]; the runner adds placement (a `workspace_ref`) when
+/// A leaf [`Subtask`] projected into the unit a `FlockRunner` dispatches — the
+/// concrete realization of *"a leaf is a FlockTask"*. Produced by
+/// [`Subtask::to_flock_task`]; the runner adds placement (a `workspace_ref`) when
 /// it actually spawns the work, so it isn't carried here. No `id`/`deps`/`status`
 /// either — those are the plan's bookkeeping, not the child's concern.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrewTask {
+pub struct FlockTask {
     /// What the child agent is asked to do (the subtask's instruction).
     pub goal: String,
     /// The authority the child runs under — the parent's grant **met** with the
@@ -414,7 +414,7 @@ pub struct CrewTask {
     /// [`Subtask::context`]). Forwarded as `args["scope"]` and intersected
     /// into the effective writable set at apply; empty = unfenced.
     pub context: Vec<String>,
-    /// The optional verify command that gates this task — forwarded to the crew
+    /// The optional verify command that gates this task — forwarded to the flock
     /// op so the child's work is checked before it is accepted (the #332
     /// per-subtask gate). `None` = no per-task check.
     pub verify: Option<String>,
@@ -449,16 +449,16 @@ impl Subtask {
         }
     }
 
-    /// Project this subtask into the [`CrewTask`] the active topology's
-    /// `CrewRunner` dispatches — the same projection for every local or remote
+    /// Project this subtask into the [`FlockTask`] the active topology's
+    /// `FlockRunner` dispatches — the same projection for every local or remote
     /// runner, so a plan authored once lifts across runners unchanged.
     /// `caveats = parent.meet(self.caveat_policy.to_caveats())`: the
     /// plan *requests*, the parent *grants*, `meet` *enforces ⊑* (attenuation
     /// only). Intended for a **leaf** (see [`Plan::leaves`]); a branch is a
     /// grouping node, not a dispatch unit.
     #[must_use]
-    pub fn to_crew_task(&self, parent: &Caveats) -> CrewTask {
-        CrewTask {
+    pub fn to_flock_task(&self, parent: &Caveats) -> FlockTask {
+        FlockTask {
             goal: self.instruction.clone(),
             caveats: parent.meet(&self.caveat_policy.to_caveats()),
             context: self.context.clone(),
@@ -510,7 +510,7 @@ pub enum SubtaskStatus {
 ///
 /// Defaults to `Task` so a legacy flat plan (every subtask a work unit)
 /// deserializes unchanged — `kind` is additive working metadata the existing
-/// leaf/crew semantics (`status`/`parent`/`deps`) never read.
+/// leaf/flock semantics (`status`/`parent`/`deps`) never read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
@@ -896,7 +896,7 @@ deps = ["never_exists"]
     }
 
     #[test]
-    fn to_crew_task_projects_goal_context_and_attenuated_caveats() {
+    fn to_flock_task_projects_goal_context_and_attenuated_caveats() {
         // A leaf declaring fs_write=["src/"] only; the parent grants everything.
         let toml = r#"
 [[subtask]]
@@ -908,7 +908,7 @@ context = ["src/lib.rs"]
 fs_write = ["src/"]
 "#;
         let plan = Plan::from_toml_str(toml).unwrap();
-        let task = plan.subtasks[0].to_crew_task(&Caveats::top());
+        let task = plan.subtasks[0].to_flock_task(&Caveats::top());
         assert_eq!(task.goal, "write the module");
         assert_eq!(task.context, vec!["src/lib.rs".to_string()]);
         // The child gets exactly what it declared (parent=top allows all):
@@ -920,7 +920,7 @@ fs_write = ["src/"]
     }
 
     #[test]
-    fn to_crew_task_never_widens_past_the_parent() {
+    fn to_flock_task_never_widens_past_the_parent() {
         // The leaf REQUESTS fs_read=all, but the parent only GRANTS fs_read=["a/"];
         // meet clamps the request to the grant — attenuation, never amplify.
         let toml = r#"
@@ -936,7 +936,7 @@ fs_read = "all"
             fs_read: Scope::only(["a/".to_string()]),
             ..Caveats::top()
         };
-        let task = plan.subtasks[0].to_crew_task(&parent);
+        let task = plan.subtasks[0].to_flock_task(&parent);
         assert_eq!(task.caveats.fs_read, Scope::only(["a/".to_string()]));
     }
 
@@ -968,7 +968,7 @@ deps = ["b"]
         let mut plan = Plan::from_toml_str(toml).unwrap();
         let top = Caveats::top();
         // The drive loop a real executor runs: dispatch the next ready leaf,
-        // mark it Done, repeat. (Here the "dispatch" is a no-op; a CrewRunner
+        // mark it Done, repeat. (Here the "dispatch" is a no-op; a FlockRunner
         // would run inference. The state machine is what's under test.)
         let mut order = Vec::new();
         while let Some((id, task)) = plan.next_dispatch(&top) {
@@ -1020,7 +1020,7 @@ deps = ["a"]
     fn node_kind_defaults_to_task_on_a_legacy_plan() {
         // Adding `kind` must not perturb a pre-#1030 flat plan: every subtask
         // that omits `kind` deserializes as a Task work unit, so the existing
-        // crew/leaf semantics are byte-identical.
+        // flock/leaf semantics are byte-identical.
         let toml = r#"
 [[subtask]]
 id = "a"
@@ -1333,3 +1333,5 @@ parent = "pl"
         assert!(plan.next_uncaptured_task_under("absent").is_none());
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23

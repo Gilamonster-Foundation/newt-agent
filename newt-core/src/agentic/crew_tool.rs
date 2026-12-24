@@ -3,14 +3,14 @@
 //! `newt-scheduler` (the `run_crew`/`run_team`/`compose_roster` machinery) depends
 //! on `newt-core`, so `newt-core` can NOT depend on it (circular). The agent loop
 //! reaches the orchestrator through the same **trait-injection** seam as
-//! [`GitTool`](super::git_tool::GitTool): newt-core defines [`CrewRunner`],
+//! [`GitTool`](super::git_tool::GitTool): newt-core defines [`FlockRunner`](super::FlockRunner),
 //! `newt-cli` implements it (`LocalCrewRunner`, backed by `run_crew`/`run_team` +
 //! a `WorktreeWorkspace`), and the binary injects the impl into
 //! [`ChatCtx`](super::ChatCtx) per turn. The tools are advertised only when an
 //! impl is injected — the `/team` toggle (presence gate).
 //!
 //! **OCAP:** a model fielding a crew is the recursion / Confused-Deputy case. The
-//! [`CrewRunner`] impl runs every spawned crew under `caveats.meet(crew_clamp)`,
+//! [`FlockRunner`](super::FlockRunner) impl runs every spawned crew under `caveats.meet(crew_clamp)`,
 //! so a crew's authority can never **exceed** the session ceiling — it is `≤` the
 //! session on every axis (the overseer cannot escalate by dispatching a crew) and
 //! is further bounded by `crew_clamp`. The clamp is the operator's / per-subtask
@@ -19,37 +19,10 @@
 //! operator narrows it — #749 step 8). The `/team` toggle is the operator's on/off;
 //! the `meet` is the structural bound. See `docs/design/crew-swarm-overseer.md`.
 
-use async_trait::async_trait;
-use newt_policy::caveats::Caveats;
 use serde_json::Value;
 
-/// The injected crew/team capability. Object-safe and shareable (the loop holds
-/// `&dyn CrewRunner`; `Send + Sync` because the borrow lives across `.await`,
-/// exactly like [`GitTool`](super::git_tool::GitTool)).
-///
-/// `op` is one of `compose_roster` | `crew` | `team`; `args` is the tool-call
-/// argument object. The implementation **bounds** `caveats` by the meet with a
-/// crew clamp (`session ⊓ clamp`, so the crew runs at `≤ session`) and fails
-/// closed on the write / exec / attest gates, then returns either a rendered,
-/// model-readable result string (`Ok`) — a roster proposal, or a crew's diff +
-/// verify status for the overseer to review — or an error string the tool layer
-/// surfaces verbatim (`Err`).
-///
-/// This is the **universal crew primitive**: `LocalCrewRunner` (newt-cli) runs the
-/// crew here; a future `MeshCrewRunner` ships the task over agent-mesh; and a
-/// **wyvern resident** implements it server-side to receive crew/plan tasks
-/// (wyvern-agent#42). Same contract — `(op, args, caveats) → rendered result` —
-/// with `caveats` travelling (met with each hop's clamp, so authority is
-/// monotone-non-increasing across the wire — never amplified) so authority
-/// crosses the wire with the work. `async` because dispatch runs inference, not
-/// just local I/O.
-#[async_trait]
-pub trait CrewRunner: Send + Sync {
-    async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String>;
-}
-
 /// `compose_roster` — survey the live environment and **propose** a roster for the
-/// human to approve. Advertised only when a [`CrewRunner`] is injected.
+/// human to approve. Advertised only when a [`FlockRunner`](super::FlockRunner) is injected.
 pub fn compose_roster_tool_definition() -> Value {
     serde_json::json!({
         "type": "function",

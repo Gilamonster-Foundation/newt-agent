@@ -1,5 +1,5 @@
 # Tooling pack template (#880). Drop a copy into `~/.newt/tooling/<name>.toml` to
-# teach the crew a new toolchain — or reuse a built-in `name` (rust/python/go) to
+# teach the flock a new toolchain — or reuse a built-in `name` (rust/python/go) to
 # OVERRIDE it — with no recompile. A repo may match SEVERAL packs (each matching
 # toolchain's phase command runs) or NONE.
 #
@@ -11,7 +11,7 @@
 #   check  = "just check"
 #   clean  = "just clean"
 #
-# and override per-run with the `NEWT_CREW_NORMALIZE` env var (a command, or
+# and override per-run with the `NEWT_FLOCK_NORMALIZE` env var (a command, or
 # `none`/empty to disable the format phase).
 #
 # The MODEL reaches these phases directly in its tool loop via the `lifecycle`

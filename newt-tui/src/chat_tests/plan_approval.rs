@@ -1114,7 +1114,7 @@ fn repair_approval_route(
                         .ok_or_else(|| "choose coder backend".into()),
                     Ok(SeatModel::default()),
                 ],
-                crew: settled
+                flock: settled
                     .then(|| {
                         let route = |name: &str| newt_core::config::BackendOverride {
                             name: Some(name.into()),
@@ -1148,7 +1148,7 @@ fn repair_approval_route(
 }
 
 #[cfg(feature = "rich-tui")]
-fn awaiting_crew<'a>(
+fn awaiting_flock<'a>(
     states: &'a ConversationModeStates,
     parent: &'a newt_core::TurnPromptContext,
 ) -> PlanApprovalRequest<'a> {
@@ -1170,7 +1170,7 @@ fn awaiting_crew<'a>(
 
 #[cfg(feature = "rich-tui")]
 #[test]
-fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_approval() {
+fn cancelled_repair_preserves_the_presented_plan_and_stopped_flock_until_real_approval() {
     let states = ConversationModeStates::default();
     let parent = objective("extract parser");
     let shown = presented_plan(&states, &parent, "# approved candidate");
@@ -1182,7 +1182,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
     let mut gate = ScriptedGate::new([]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
-        awaiting_crew(&states, &parent),
+        awaiting_flock(&states, &parent),
         repair_approval_route([HumanQuestionOutcome::Cancelled], false),
         || panic!("cancellation cannot resolve a checkout"),
         || panic!("cancellation cannot derive acting authority"),
@@ -1195,7 +1195,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
     let mut gate = ScriptedGate::new([answer("n")]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
-        awaiting_crew(&states, &parent),
+        awaiting_flock(&states, &parent),
         repair_approval_route([answer("1"), answer("3")], true),
         || Ok(crate::shepherd_run::approved_test_checkout()),
         || panic!("validating repaired seats does not confer acting authority"),
@@ -1208,12 +1208,12 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
     let mut gate = ScriptedGate::new([answer("y")]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
-        awaiting_crew(&states, &parent),
+        awaiting_flock(&states, &parent),
         repair_approval_route([answer("1"), answer("3")], true),
         || Ok(crate::shepherd_run::approved_test_checkout()),
         newt_core::Caveats::top,
     );
-    let start = start.expect("explicitly approved crew");
+    let start = start.expect("explicitly approved flock");
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
     assert!(start.checks_approved);
     assert_eq!(start.base.as_deref(), Some("landed"));
@@ -1262,10 +1262,10 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
     let mut gate = ScriptedGate::new([HumanQuestionOutcome::Cancelled]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
-        awaiting_crew(&states, &parent),
+        awaiting_flock(&states, &parent),
         repair_approval_route([answer("3")], false),
-        || panic!("fallback cannot resolve a crew checkout"),
-        || panic!("fallback cannot launch a crew"),
+        || panic!("fallback cannot resolve a flock checkout"),
+        || panic!("fallback cannot launch a flock"),
     );
     assert_eq!(gate.asked.len(), 1);
     assert!(effects.queued.is_none() && start.is_none());
@@ -1275,10 +1275,10 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
     let mut gate = ScriptedGate::new([answer("y")]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
-        awaiting_crew(&states, &parent),
+        awaiting_flock(&states, &parent),
         repair_approval_route([answer("3")], false),
-        || panic!("solo approval cannot resolve a crew checkout"),
-        || panic!("solo approval cannot launch a crew"),
+        || panic!("solo approval cannot resolve a flock checkout"),
+        || panic!("solo approval cannot launch a flock"),
     );
     assert!(start.is_none() && states.stopped_run().is_none());
     assert!(!states.plan.is_plan_mode());
@@ -1330,17 +1330,17 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
 
 #[cfg(feature = "rich-tui")]
 #[test]
-fn full_auto_crew_keeps_its_standing_approval_without_a_human_check_receipt() {
+fn full_auto_flock_keeps_its_standing_approval_without_a_human_check_receipt() {
     let states = ConversationModeStates::default();
-    let parent = objective("automatic crew");
+    let parent = objective("automatic flock");
     presented_plan(&states, &parent, "# automatic plan");
-    let mut request = awaiting_crew(&states, &parent);
+    let mut request = awaiting_flock(&states, &parent);
     request.auto_approve = true;
     let mut gate = ScriptedGate::new([]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
         request,
-        PlanApprovalRoute::Crew(Box::new((
+        PlanApprovalRoute::Flock(Box::new((
             newt_core::agentic::shepherd::Roles::bundled(),
             Vec::new(),
             newt_core::agentic::shepherd::SeatRoutes::default(),
@@ -1350,23 +1350,23 @@ fn full_auto_crew_keeps_its_standing_approval_without_a_human_check_receipt() {
     );
     assert!(gate.asked.is_empty());
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
-    assert!(!start.expect("standing crew approval").checks_approved);
+    assert!(!start.expect("standing flock approval").checks_approved);
 }
 
 #[cfg(feature = "rich-tui")]
 #[test]
-fn repaired_seats_still_need_a_resolved_checkout_before_crew_approval() {
+fn repaired_seats_still_need_a_resolved_checkout_before_flock_approval() {
     let states = ConversationModeStates::default();
     let parent = objective("review the pull request");
     presented_plan(&states, &parent, "# investigate");
-    let request = awaiting_crew(&states, &parent);
+    let request = awaiting_flock(&states, &parent);
     let mut gate = ScriptedGate::new([]);
     let (effects, start) = finish_plan_approval(
         Some(&mut gate),
         request,
         repair_approval_route([answer("1"), answer("3")], true),
         || Err("the PR head is not available locally".into()),
-        || panic!("a crew without a resolved checkout cannot act"),
+        || panic!("a flock without a resolved checkout cannot act"),
     );
     assert!(start.is_none() && states.plan.is_plan_mode());
     assert!(gate.asked.is_empty());

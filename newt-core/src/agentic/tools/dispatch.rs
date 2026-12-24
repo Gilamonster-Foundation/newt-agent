@@ -3,7 +3,6 @@
 use crate::agentic;
 use crate::agentic::artifact_read::ArtifactReadContext;
 use crate::agentic::content_spill::SpillStore;
-use crate::agentic::crew_tool::CrewRunner;
 use crate::agentic::display::ToolDisplay;
 use crate::agentic::git_tool::GitTool;
 use crate::agentic::mcp::McpTools;
@@ -14,6 +13,7 @@ use crate::agentic::prompt_read::PromptReadContext;
 use crate::agentic::recall::RecallSource;
 use crate::agentic::tools::live_output::ToolSpinner;
 use crate::agentic::tools::{execute_tool_inner, shell, tool_presentation};
+use crate::agentic::FlockRunner;
 use newt_policy::permissions::PermissionGate;
 
 #[allow(clippy::too_many_arguments)]
@@ -72,7 +72,7 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) permission_gate: Option<&'gate mut dyn PermissionGate>,
     pub(crate) exec_floor: Option<&'a newt_policy::caveats::Scope<String>>,
     pub(crate) git_tool: Option<&'a dyn GitTool>,
-    pub(crate) crew_runner: Option<&'a dyn CrewRunner>,
+    pub(crate) crew_runner: Option<&'a dyn FlockRunner>,
     pub(crate) scratchpad_store: Option<&'a dyn agentic::scratchpad::ScratchpadStore>,
     pub(crate) code_search: Option<agentic::semantic::CodeSearch<'a>>,
     pub(crate) where_is: Option<&'a crate::where_is::WhereIsIndex>,
@@ -153,7 +153,7 @@ pub async fn execute_tool(
     permission_gate: Option<&mut dyn PermissionGate>,
     exec_floor: Option<&newt_policy::caveats::Scope<String>>,
     git_tool: Option<&dyn GitTool>,
-    crew_runner: Option<&dyn CrewRunner>,
+    crew_runner: Option<&dyn FlockRunner>,
     scratchpad_store: Option<&dyn agentic::scratchpad::ScratchpadStore>,
     code_search: Option<agentic::semantic::CodeSearch<'_>>,
     where_is: Option<&crate::where_is::WhereIsIndex>,
@@ -215,7 +215,7 @@ pub async fn execute_tool_with_offload(
     permission_gate: Option<&mut dyn PermissionGate>,
     exec_floor: Option<&newt_policy::caveats::Scope<String>>,
     git_tool: Option<&dyn GitTool>,
-    crew_runner: Option<&dyn CrewRunner>,
+    crew_runner: Option<&dyn FlockRunner>,
     scratchpad_store: Option<&dyn agentic::scratchpad::ScratchpadStore>,
     code_search: Option<agentic::semantic::CodeSearch<'_>>,
     where_is: Option<&crate::where_is::WhereIsIndex>,
@@ -284,7 +284,7 @@ pub async fn execute_tool_with_offload_and_prompt_and_artifacts(
     permission_gate: Option<&mut dyn PermissionGate>,
     exec_floor: Option<&newt_policy::caveats::Scope<String>>,
     git_tool: Option<&dyn GitTool>,
-    crew_runner: Option<&dyn CrewRunner>,
+    crew_runner: Option<&dyn FlockRunner>,
     scratchpad_store: Option<&dyn agentic::scratchpad::ScratchpadStore>,
     code_search: Option<agentic::semantic::CodeSearch<'_>>,
     where_is: Option<&crate::where_is::WhereIsIndex>,

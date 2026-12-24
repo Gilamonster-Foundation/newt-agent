@@ -1833,7 +1833,7 @@ const CREW_OFF_RECOVERY_HINT: &str =
      enable a crew.";
 
 /// The model-facing result for a `crew`/`compose_roster` dispatch when no
-/// `CrewRunner` was injected. One factored message + regression point carrying
+/// `FlockRunner` was injected. One factored message + regression point carrying
 /// [`CREW_OFF_RECOVERY_HINT`], so the recoverable wording can never drift.
 fn crew_off_recovery_result(name: &str) -> String {
     format!("'{name}' is unavailable: {CREW_OFF_RECOVERY_HINT}")
@@ -4924,7 +4924,7 @@ async fn execute_authorized_tool(
         // Agent-callable orchestration (#479): compose_roster proposes a crew
         // roster from the live environment; crew dispatches a crew/team on a task
         // and returns the diff + verify status for the overseer to review. Both
-        // route through the injected CrewRunner, which runs spawned crews under
+        // route through the injected FlockRunner, which runs spawned crews under
         // `meet`-attenuated caveats. Same presence-gating as `git` (the `/team`
         // toggle) — without an injected impl the tools were never advertised.
         "crew" if smart_harness.is_some() =>
