@@ -1,5 +1,9 @@
 # Radical slash cut: one cockpit, sixteen verbs, one table
 
+> **Update (#3584, #3833).** The old member form and slash command
+> were removed. The proposed move into Settings below is historical.
+> See [current member controls](../guide/flock.md#work-with-members-in-chat).
+
 **Status:** Proposed — awaiting operator approval or amendment
 **Supersedes:** the scope clause of `docs/decisions/harness_config_panel.md`; Q1, Q2 and Q3 of `docs/decisions/slash_command_target_set.md` (superseded text quoted in place, #1999 pattern)
 **Depends on:** #1994 (registry + form + receipts), #1999 (/rounds through the recorder), #1986/#1990 (RegionLease), #2003/#2004 (help-drift guard + PTY acceptance). Main at `bff1967c`.
@@ -622,3 +626,5 @@ Q4 `/spill`, Q6 deprecation-window length, Q7 event-journal sequencing, Q8 the
 truthing raise, Q9 `/cd`, Q10 the metadata-vs-content line. Recommendations
 stand as written; PR0 merges with them unanswered and PR1 does not start until
 Q8 is answered.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
