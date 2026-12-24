@@ -177,8 +177,8 @@ directory, not its entire parent. Creating, editing, inspecting, and staging
 worktree changes use these same grants. Broader linked-worktree commit coverage
 remains outside the native adapter's validated scope.
 
-Smart mode refuses crew execution and native `find` because those adapters do
-not retain protected filesystem access throughout their reads. Use
+Smart mode refuses native `find` because the adapter cannot retain protected
+filesystem access throughout its reads. Use
 `run_command` for searches and ordinary Git commands in the confined shell;
 Git configuration outside the workspace may need an explicit read grant.
 Supported native `git commit` commands use the harness attribution/signing
@@ -233,3 +233,5 @@ these reads. Once a request CID is known,
 the exact retained request bytes before writing any output. CLI replay uses
 the store's default 64 MiB per-record cap. For a session configured above that
 cap, use the Rust or Python session API with the same explicit configuration.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
