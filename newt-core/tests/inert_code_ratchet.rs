@@ -47,8 +47,8 @@ use common::{for_each_production_line, production_roots, workspace_root};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const KNOWN_INERT_UNITS: usize = 31;
-const KNOWN_SANCTIONS: usize = 16;
+const KNOWN_INERT_UNITS: usize = 29;
+const KNOWN_SANCTIONS: usize = 15;
 const KNOWN_SCRIPT_PARSE_FAILURES: usize = 1;
 const WORKFLOW_COMPILER: &str = r#"
 const fs = require('node:fs');
@@ -201,20 +201,6 @@ const DEBT: &[Unit] = &[
         ]
     ),
     unit!(
-        "X04",
-        Wire,
-        "dispatch strategy has no production consumer and FanOut measures candidates, not slots.",
-        [
-            site("newt-scheduler/src/lib.rs", "pub slots: usize"),
-            site("newt-scheduler/src/lib.rs", "pub enum DispatchStrategy"),
-            site("newt-scheduler/src/lib.rs", "pub fn strategy(&self"),
-            site(
-                "newt-scheduler/src/lib.rs",
-                "n => DispatchStrategy::FanOut(n)"
-            ),
-        ]
-    ),
-    unit!(
         "X05",
         Delete,
         "registry taxonomy variants have no production construction or match.",
@@ -317,20 +303,6 @@ const DEBT: &[Unit] = &[
                 "pub async fn apply_revert_retry",
                 "the live loop's increment-2a path; bumping to a real"
             ),
-        ]
-    ),
-    unit!(
-        "X22",
-        Delete,
-        "panel and voting API is a closed tested island with no production caller.",
-        [
-            site("newt-scheduler/src/panel.rs", "pub struct VoiceSpec"),
-            site("newt-scheduler/src/panel.rs", "pub struct PanelConfig"),
-            site("newt-scheduler/src/panel.rs", "pub struct Vote"),
-            site("newt-scheduler/src/panel.rs", "pub enum PanelStatus"),
-            site("newt-scheduler/src/panel.rs", "pub struct PanelOutcome"),
-            site("newt-scheduler/src/panel.rs", "pub trait Verify"),
-            site("newt-scheduler/src/panel.rs", "pub async fn run_panel"),
         ]
     ),
     unit!(
@@ -540,7 +512,7 @@ const DEBT: &[Unit] = &[
         "empty backend tiers are the default and match every requested tier.",
         [
             site(
-                "newt-scheduler/src/lib.rs",
+                "newt-cli/src/flock_plan/dispatch.rs",
                 "self.tiers.is_empty() || self.tiers.contains(&tier)"
             ),
             site(
@@ -645,16 +617,6 @@ const DEBT: &[Unit] = &[
 ];
 
 const SANCTIONS: &[Unit] = &[
-    unit!(
-        "A01",
-        Sanction,
-        "fixed-verification workspaces intentionally ignore per-subtask command changes.",
-        [explained(
-            "newt-scheduler/src/crew.rs",
-            "fn set_test_command(&mut self, _cmd: &str) {}",
-            "Default no-op, so a fixed-verification workspace (most mocks) is unaffected"
-        ),]
-    ),
     unit!(
         "A02",
         Sanction,
@@ -1273,7 +1235,7 @@ fn the_named_inventory_only_decreases() {
                 .filter(|unit| unit.resolution == Resolution::Document)
                 .count(),
         ),
-        (22, 8, 1),
+        (21, 7, 1),
         "the accepted WIRE/DELETE/DOCUMENT classification changed"
     );
     assert!(

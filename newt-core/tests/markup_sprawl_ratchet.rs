@@ -1711,8 +1711,8 @@ fn the_real_workspace_root_set_is_unchanged() {
     let roots = production_roots(&workspace_root());
     assert_eq!(
         roots.len(),
-        33,
-        "32 production members + newt-web; a change here rescopes every \
+        32,
+        "31 production members + newt-web. A change here rescopes every \
          law and every baseline. Moved 21 -> 22 by #1828 A2.0, which adds \
          the `newt-interaction` protocol crate; 22 -> 23 by the \
          `crates/newt-launch` launch-configuration crate; 23 -> 24 by \
@@ -1727,7 +1727,7 @@ fn the_real_workspace_root_set_is_unchanged() {
          extracted from newt-core (#3160); 32 -> 33 adds `newt-mcp-config`, the MCP \
          configuration crate extracted from newt-core. The temporary descriptor-guard copy is \
          removed in favor of the shared `agent-bridle-fdguard` leaf. All production laws also scan \
-         these new crates; their existing baselines do not increase"
+         these new crates. #3584 moves plan dispatch into the CLI and removes one crate (33 -> 32)."
     );
     for member in [
         "agent-harness",
@@ -1743,14 +1743,21 @@ fn the_real_workspace_root_set_is_unchanged() {
     let toolchain_lib = workspace_root().join("agent-toolchain/src/lib.rs");
     let carried_lib = workspace_root().join("crates/newt-carried-tools/src/lib.rs");
     let evidence_main = workspace_root().join("scripts/eval/rust-evidence/src/main.rs");
+    let dispatcher = workspace_root().join("newt-cli/src/flock_plan/dispatch.rs");
+    let mut scanned_dispatcher = false;
     let mut scanned_evidence = false;
     let mut scanned_carried = false;
     let mut scanned_toolchain = false;
     for_each_production_line(&roots, &no_extra_skips, &mut |path, _, _| {
+        scanned_dispatcher |= path == dispatcher;
         scanned_evidence |= path == evidence_main;
         scanned_toolchain |= path == toolchain_lib;
         scanned_carried |= path == carried_lib;
     });
+    assert!(
+        scanned_dispatcher,
+        "#3584: production laws must still scan plan dispatch after it moves into the CLI"
+    );
     assert!(
         scanned_evidence,
         "#2804: production laws must scan the Rust evidence helper"
@@ -2594,3 +2601,5 @@ fn every_category_has_a_detector_that_can_fire() {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:59 EST | Date: 2026-12-23

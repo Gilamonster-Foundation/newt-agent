@@ -1,12 +1,5 @@
-//! The canonical agent **plan**: one `serde` [`Plan`] / [`Subtask`] definition
-//! shared by the human-driven collaborative `/plan` surface (#334) and the
-//! swarm scheduler (Workstream C / the future `newt-scheduler`).
-//!
-//! The plain-text plan file is the single source of truth across tiers
-//! (newt/drake *author* → headless wyvern *executes*), so this struct is the
-//! **only** definition both sides deserialize. Landing it once prevents the
-//! "two plan shapes wearing one filename" drift flagged in #334: the `/plan`
-//! S3a author and the C1 scheduler consume the *same* `struct`, or they diverge.
+//! The canonical [`Plan`] and [`Subtask`] shared by plan authoring,
+//! file preview and execution through shepherd.
 //!
 //! Three properties are load-bearing and tested (§ `tests`):
 //!
@@ -1334,4 +1327,4 @@ parent = "pl"
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:33 EST | Date: 2026-12-23

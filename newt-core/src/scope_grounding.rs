@@ -1,10 +1,5 @@
-//! Shared def-site scope grounding (#812, #840): derive a subtask's file
-//! scope from the harness's OWN grounding — a `def_sites` grep closure the
-//! caller injects — rather than trusting a model's self-reported file list
-//! alone. `derive_subtask_scope`/[`ground_scope`] are the ONE implementation
-//! shared by flock mode's `plan::Subtask.context` (`newt-cli/src/flock_plan.rs`) and
-//! team mode's per-subtask fence (`newt-scheduler/src/team.rs`), ported here
-//! (not forked) so the two paths cannot drift out of sync.
+//! Derive the file scope for a plan step from repository definitions and
+//! declared paths. The caller supplies a definition search (#812, #840).
 //!
 //! Pure and git-free: `def_sites(symbol)` is injected as a closure, typically
 //! backed by `git grep` at the call site (see `newt-cli/src/flock_plan.rs`'s
@@ -161,9 +156,8 @@ pub fn derive_subtask_scope(
 /// never replacement — so a companion edit target grounding cannot see (a new
 /// test file, docs, a brand-new module) stays in the lane. Capped so the lane
 /// stays a lane; empty result fences nothing (meet-only downstream: the scope
-/// can only narrow the writable set, never widen authority). Shared by flock
-/// mode's `Plan.context` stamping and team mode's per-subtask fence — the ONE
-/// grounding implementation both paths call. (#812, #840)
+/// can only narrow writes). Plan authoring records the result in
+/// [`Subtask::context`](crate::plan::Subtask::context).
 pub fn ground_scope(
     instruction: &str,
     declared: &[String],
@@ -291,3 +285,5 @@ mod tests {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:33 EST | Date: 2026-12-23

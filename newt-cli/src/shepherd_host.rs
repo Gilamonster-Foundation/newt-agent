@@ -704,9 +704,8 @@ impl MemberHost for WorktreeHost {
     }
 
     fn open(&self, base_ref: &str) -> Result<String, String> {
-        let workspace =
-            WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref, "true".to_string())
-                .map_err(|error| error.to_string())?;
+        let workspace = WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref)
+            .map_err(|error| error.to_string())?;
         ignore_build_target(workspace.path()).map_err(|error| error.to_string())?;
         let handle = workspace.path().to_string_lossy().into_owned();
         self.workspaces().insert(handle.clone(), workspace);
@@ -1547,7 +1546,7 @@ mod tests {
         std::fs::write(repo.path().join("tests/é b.bin"), [0u8, 1, 2]).unwrap();
         git(repo.path(), &["add", "-A"]);
         git(repo.path(), &["commit", "-qm", "init"]);
-        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
+        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD").unwrap();
         std::fs::create_dir_all(step.path().join("fixtures")).unwrap();
         std::fs::rename(
             step.path().join("tests/feature_test.rs"),
@@ -1594,7 +1593,7 @@ mod tests {
         std::fs::write(repo.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
         git(repo.path(), &["add", "-A"]);
         git(repo.path(), &["commit", "-qm", "init"]);
-        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
+        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD").unwrap();
         ignore_build_target(step.path()).unwrap();
         std::fs::write(step.path().join("lib.rs"), "pub fn g() {}\n").unwrap();
         let (before, _) = step.snapshot().unwrap();

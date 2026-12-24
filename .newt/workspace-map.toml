@@ -20,8 +20,8 @@ entry = "newt-tui/src/lib.rs"
 
 [[crate]]
 name = "newt-cli"
-purpose = "the `newt` binary: clap surface, doctor, crew/plan CLI, dgx expert commands"
-paths = ["newt-cli/src/lib.rs", "newt-cli/src/doctor.rs", "newt-cli/src/dgx.rs", "newt-cli/src/crew.rs"]
+purpose = "the `newt` binary: clap surface, doctor, flock plans, dgx expert commands"
+paths = ["newt-cli/src/lib.rs", "newt-cli/src/doctor.rs", "newt-cli/src/dgx.rs", "newt-cli/src/flock_plan.rs", "newt-cli/src/flock_plan/dispatch.rs", "newt-cli/src/flock_workspace.rs"]
 entry = "newt-cli/src/main.rs"
 
 [[crate]]
@@ -29,12 +29,6 @@ name = "newt-inference"
 purpose = "inference backends: Ollama, OpenAI-compatible/vLLM, embedded candle"
 paths = ["newt-inference/src/"]
 entry = "newt-inference/src/lib.rs"
-
-[[crate]]
-name = "newt-scheduler"
-purpose = "crew engine: run_crew role loop, team decomposition, dispatch transport"
-paths = ["newt-scheduler/src/crew.rs", "newt-scheduler/src/team.rs", "newt-scheduler/src/dispatch.rs"]
-entry = "newt-scheduler/src/lib.rs"
 
 [[crate]]
 name = "newt-identity"

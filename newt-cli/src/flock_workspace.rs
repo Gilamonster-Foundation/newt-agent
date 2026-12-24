@@ -1,10 +1,8 @@
-//! Isolated Git worktrees, verification and repository references for flock plans.
+//! Git worktrees, project defaults and repository references for flock plans.
 
 use std::path::{Path, PathBuf};
 
 use newt_core::scope_grounding::definition_grep_pattern;
-use newt_policy::caveats::Scope;
-use newt_scheduler::{Edit, Workspace, WorkspaceFiles};
 
 /// Infer the verification command for a repo at `dir`, in priority order:
 /// a `justfile` → `just check`; a `Cargo.toml` → `cargo test`; a Python project
@@ -40,101 +38,6 @@ pub fn flock_normalize_commands(dir: &Path) -> Vec<String> {
         Err(_) => {
             newt_core::tooling::resolved_phase_commands(dir, newt_core::tooling::Phase::Format)
         }
-    }
-}
-
-/// Run a repo-configured build / test / format command **confined** inside the
-/// flock worktree (P4 / `p4-constrained-executor`). The command string comes from
-/// the repo's tooling config (`resolved_phase_commands`) or the operator's
-/// `--verify`, so it is attacker-influenced; it no longer runs as a raw `sh -c`.
-///
-/// Through [`ConstrainedExecutor`] the child starts env-EMPTY — only
-/// `PATH`/`HOME`/`TMPDIR`/`CARGO_TARGET_DIR` are granted, no credentials or
-/// authority switches (#8) — its writes are fenced to the worktree plus the flock
-/// build infrastructure (the shared `CARGO_TARGET_DIR` and the operator's Cargo
-/// cache; flock is an operator-run build context), its reads are the calibrated
-/// toolchain/cache set (not `~/.ssh` etc.), its **network is denied** so nothing
-/// exfiltrates (#9), and it **fails closed** off the kernel fence (#10). Returns
-/// `(success, exit code, combined stdout+stderr)` or an `Err` describing the
-/// refusal.
-pub(crate) fn run_confined_build(
-    worktree: &Path,
-    base: &Path,
-    cmd: &str,
-) -> Result<(bool, Option<i32>, String), String> {
-    use newt_core::confined_exec::{
-        build_tool_caveats_with_writes, ConstrainedExecutor, ExecOrigin, ExecRequest, NetGrant,
-    };
-    let target = flock_shared_target_dir(base);
-    let target_str = target.to_string_lossy().into_owned();
-    // Both directories exist before the fenced child starts. Cargo creates a
-    // missing target directory through a temporary sibling, which is outside
-    // the write roots granted below, so the first build in a repository
-    // failed with `Operation not permitted` on `<scratch>/flock-targetXXXXXX`.
-    // The temp directory sits inside the target for the same reason, and so
-    // that a build tool's temp files never land in the worktree, where the
-    // step's diff would pick them up and the landing would commit them.
-    let tmp = target.join("tmp");
-    if let Err(error) = std::fs::create_dir_all(&tmp) {
-        return Err(format!("creating {}: {error}", tmp.display()));
-    }
-    // Grant the shared flock target + the operator's Cargo cache as write roots so
-    // incremental builds and the `~/.cargo/.package-cache` lock work. Both are
-    // operator/build infrastructure, never repository-controlled paths.
-    let mut extra_writes = vec![target_str.clone()];
-    if let Some(cargo_home) = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
-    {
-        extra_writes.push(cargo_home.to_string_lossy().into_owned());
-    }
-    let mut caveats = build_tool_caveats_with_writes(worktree, &extra_writes);
-    // A build reads back what it writes into its target directory. An extra
-    // write root is not a read root (the Cargo cache must not be, it holds
-    // `credentials.toml`), and the shared target sits beside the worktree, not
-    // inside it, so without this rustc could not open its own metadata and
-    // cargo could not reopen its build lock.
-    if let newt_core::Scope::Only(reads) = &mut caveats.fs_read {
-        reads.insert(target_str.clone());
-    }
-
-    let (program, args) = newt_core::agentic::build_check_argv(cmd);
-
-    let mut req = ExecRequest::new(
-        ExecOrigin::AgentInfluenced,
-        program,
-        args,
-        worktree,
-        caveats,
-    )
-    // Seccomp egress floor on the flock build/test child: the `net: none` caveat
-    // already Landlock-denies TCP; `DenyAll` additionally closes UDP/DNS/raw, so
-    // a hostile repo's `build.rs`/test cannot exfiltrate. Pure hardening — the
-    // flock build already ran with no network (deps are pre-fetched under the
-    // shared CARGO_TARGET_DIR / cargo cache), so nothing legitimate regresses.
-    .with_build_git_reads(worktree)
-    .net_grant(NetGrant::DenyAll)
-    .env("CARGO_TARGET_DIR", &target_str)
-    .env("TMPDIR", tmp.to_string_lossy());
-    // Real HOME so cargo/tools find ~/.cargo (read via the calibrated set,
-    // written via the grant above); nothing else credential-bearing is granted.
-    if let Some(home) = std::env::var_os("HOME") {
-        req = req.env("HOME", home.to_string_lossy());
-    }
-    if let Ok(path) = std::env::var("PATH") {
-        req = req.env("PATH", path);
-    }
-    match ConstrainedExecutor::run(&req) {
-        Ok(out) => Ok((
-            out.success,
-            out.code,
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )),
-        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -208,12 +111,10 @@ pub(crate) fn def_sites_grep(repo_dir: &Path) -> impl Fn(&str) -> Vec<String> + 
     }
 }
 
-/// A [`Workspace`] backed by an **isolated git worktree** under
-/// `<base>/.scratch/worktrees/<id>/` (self-ignored, inside cwd so writes stay
-/// within the fs confinement). Edits land in the worktree, never the live tree;
-/// `run_test` shells the verification command there. `Drop` removes the worktree.
+/// Isolated Git checkout for one plan step. Git operations stay pinned to
+/// the new worktree's original index. Dropping the handle cleans it up
+/// unless the host explicitly keeps it.
 pub struct WorktreeWorkspace {
-    files: WorkspaceFiles,
     cleanup_on_drop: bool,
     /// The original repo (where `git worktree` commands run).
     base: PathBuf,
@@ -223,19 +124,13 @@ pub struct WorktreeWorkspace {
     /// both read once, right after git created it. See [`Self::git`].
     git_dir: String,
     base_commit: String,
-    /// The verification command (e.g. `just check`).
-    test_cmd: String,
 }
 
 impl WorktreeWorkspace {
     /// Create a detached worktree at `<base>/.scratch/worktrees/<id>` off
     /// `base_ref` (any git commit-ish — a sha, branch, or `HEAD`). `base` must be
     /// a git repo with at least one commit.
-    pub fn create(base: &Path, id: &str, base_ref: &str, test_cmd: String) -> anyhow::Result<Self> {
-        // #844: flock scratch (worktrees + the shared cargo target) lives under
-        // `.scratch/`, which `ensure_scratch` self-ignores (`.scratch/.gitignore`
-        // = `*`) so it is never committable — no more `.newt/flock-target` swept
-        // into a commit by `git add -A`.
+    pub fn create(base: &Path, id: &str, base_ref: &str) -> anyhow::Result<Self> {
         let scratch = newt_core::scratch::ensure_scratch(base)?;
         let worktree = scratch.join("worktrees").join(id);
         if let Some(parent) = worktree.parent() {
@@ -257,13 +152,11 @@ impl WorktreeWorkspace {
         let git_dir = git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
         let base_commit = git(&worktree, &["rev-parse", "HEAD"])?;
         Ok(Self {
-            files: WorkspaceFiles::open(&worktree)?,
             cleanup_on_drop: true,
             base: base.to_path_buf(),
             worktree,
             git_dir,
             base_commit,
-            test_cmd,
         })
     }
 
@@ -277,7 +170,7 @@ impl WorktreeWorkspace {
         rev: &str,
         branch: Option<&str>,
     ) -> anyhow::Result<PathBuf> {
-        let ws = Self::create(base, id, rev, "true".to_string())?;
+        let ws = Self::create(base, id, rev)?;
         if let Some(branch) = branch {
             // On failure `ws` drops, and its worktree goes with it.
             ws.git(&["checkout", "-q", branch])?;
@@ -382,53 +275,6 @@ impl WorktreeWorkspace {
             .unwrap_or_default()
     }
 
-    /// The flock's changes as a unified diff, for the overseer to review.
-    /// Empty string if nothing changed or git errs.
-    pub fn diff(&self) -> String {
-        self.snapshot().map(|(_, diff)| diff).unwrap_or_default()
-    }
-
-    /// #880: run the repo-convention formatter (or the `NEWT_FLOCK_NORMALIZE`
-    /// override) in the worktree before committing, so a model quirk (e.g. a
-    /// dropped trailing newline) doesn't bounce off the gate's `fmt --check`.
-    /// Best-effort: a missing/failing formatter warns and the commit still lands.
-    fn normalize(&self) {
-        // A polyglot repo can match several tooling packs → run every formatter.
-        // Each is repo-configured, so it runs CONFINED (P4, see `run_confined_build`).
-        for cmd in flock_normalize_commands(&self.worktree) {
-            match run_confined_build(&self.worktree, &self.base, &cmd) {
-                Ok((true, ..)) => {}
-                Ok((false, ..)) => eprintln!(
-                    "  flock normalize (`{cmd}`) failed — committing unformatted; the gate may flag it"
-                ),
-                Err(e) => eprintln!(
-                    "  flock normalize (`{cmd}`) could not run ({e}) — committing unformatted"
-                ),
-            }
-        }
-    }
-
-    /// **Land** the flock's work as a commit on a new `branch` in the SHARED object
-    /// store, so verified work persists (a reviewable, mergeable branch the base
-    /// repo sees) instead of being thrown away with the worktree. The worktree is a
-    /// linked `git worktree`, so the commit + branch ref live in the common `.git`
-    /// and survive `cleanup()`. Returns `(branch, short_sha)`; errs if nothing
-    /// changed. (Provenance: a content-addressed commit, authored by the agent
-    /// identity — the seam where agent-mesh signing later attests the flock member.)
-    pub fn commit_to_branch(
-        &self,
-        branch: &str,
-        author_name: &str,
-        author_email: &str,
-        message: &str,
-    ) -> anyhow::Result<(String, String)> {
-        // #880: normalize (format) the model's edits before staging, so a quirk
-        // like a dropped trailing newline doesn't bounce off the gate.
-        self.normalize();
-        let (tree, _) = self.snapshot()?;
-        self.commit_tree(&tree, branch, author_name, author_email, message)
-    }
-
     /// Land `tree`, a [`snapshot`](Self::snapshot) of this worktree, as a
     /// commit on a new `branch`. The commit is made from the tree's id and
     /// not from the directory: the index is set to `tree` first, and the
@@ -499,7 +345,7 @@ impl WorktreeWorkspace {
         if branches.is_empty() {
             anyhow::bail!("no leaf branches to consolidate");
         }
-        let ws = Self::create(base, id, base_ref, "true".to_string())?;
+        let ws = Self::create(base, id, base_ref)?;
         let branch = format!("flock/{id}");
         ws.git(&["checkout", "-q", "-b", &branch])?;
         for leaf in branches {
@@ -517,7 +363,7 @@ impl WorktreeWorkspace {
         Ok((branch, sha))
     }
 
-    /// Retain the checkout while releasing its held descriptors.
+    /// Retain the checkout after dropping the handle.
     pub(crate) fn keep(mut self) {
         self.cleanup_on_drop = false;
     }
@@ -542,53 +388,6 @@ impl Drop for WorktreeWorkspace {
             self.cleanup();
         }
     }
-}
-
-impl Workspace for WorktreeWorkspace {
-    fn files(&self) -> Vec<String> {
-        // Tracked files in the worktree (gitignore-respecting, no junk).
-        self.git(&["ls-files"])
-            .map(|o| {
-                o.lines()
-                    .map(str::to_string)
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn read(&self, scope: &Scope<String>, path: &str) -> Option<String> {
-        self.files.read(scope, path)
-    }
-
-    fn apply(&mut self, scope: &Scope<String>, edits: &[Edit]) -> Vec<String> {
-        self.files.apply(scope, edits)
-    }
-
-    fn run_test(&self) -> (bool, String) {
-        // The verify command (`just check` / `cargo test` / operator `--verify`)
-        // runs the repo's own code in a worktree that may hold hostile content, so
-        // it runs CONFINED (P4, see `run_confined_build`): env-empty, fs fenced to
-        // the worktree + flock build dirs, network denied, fail-closed off the
-        // kernel fence. `CARGO_TARGET_DIR` is a per-RUN shared target under the
-        // flock root so the sequential leaves build incrementally (#697).
-        match run_confined_build(&self.worktree, &self.base, &self.test_cmd) {
-            Ok((ok, _, out)) => (ok, out),
-            Err(e) => (false, format!("failed to run `{}`: {e}", self.test_cmd)),
-        }
-    }
-
-    fn set_test_command(&mut self, cmd: &str) {
-        self.test_cmd = cmd.to_string();
-    }
-}
-
-/// The per-run shared cargo target for flock leaf verifies (#697): one dir under
-/// the flock root that every (sequential, ephemeral) leaf reuses, so verifies build
-/// incrementally instead of each cold. `base` is absolute (the `--dir`/cwd root),
-/// so the path stays absolute and a leaf's own cwd never relativizes it.
-fn flock_shared_target_dir(base: &Path) -> PathBuf {
-    newt_core::scratch::scratch_root(base).join("flock-target")
 }
 
 /// GitHub issue/PR references in `goal`: `(owner, repo, kind, number)` for each
@@ -636,4 +435,4 @@ pub(crate) fn worktree_id() -> String {
 #[cfg(test)]
 pub(crate) mod tests;
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:33 EST | Date: 2026-12-23

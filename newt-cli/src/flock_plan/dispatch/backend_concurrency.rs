@@ -2,8 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use newt_core::BackendKind;
-use newt_scheduler::{ChatRequest, Dispatcher, LocalDispatcher, PoolBackend};
+use super::{tests::fixture, ChatRequest, Dispatcher, LocalDispatcher, PoolBackend};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -58,15 +57,14 @@ async fn mock_backend(
         })
         .mount(&server)
         .await;
-    let backend =
-        PoolBackend::new("one-endpoint", server.uri(), BackendKind::Ollama).with_slots(slots);
+    let backend = fixture("one-endpoint", &server.uri(), slots);
     (server, backend, arrived_rx)
 }
 
 fn spawn_dispatch(
     backend: PoolBackend,
     start: Arc<tokio::sync::Barrier>,
-) -> tokio::task::JoinHandle<anyhow::Result<newt_scheduler::ChatReply>> {
+) -> tokio::task::JoinHandle<anyhow::Result<newt_inference::ChatReply>> {
     tokio::spawn(async move {
         start.wait().await;
         LocalDispatcher
@@ -103,7 +101,9 @@ async fn held_response_backend(
 ) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (arrived_tx, arrived_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
@@ -151,8 +151,7 @@ async fn held_response_backend(
             result.unwrap();
         }
     });
-    let backend =
-        PoolBackend::new("held-endpoint", endpoint, BackendKind::Ollama).with_slots(slots);
+    let backend = fixture("held-endpoint", &endpoint, slots);
     (HeldResponseServer(server), backend, arrived_rx)
 }
 

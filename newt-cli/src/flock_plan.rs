@@ -1,9 +1,11 @@
 //! Author, preview and execute flock plans through shepherd members.
 
+mod dispatch;
+
+use self::dispatch::{BackendPool, Dispatcher, LocalDispatcher};
 use crate::flock_workspace::{def_sites_grep, git, github_refs, infer_test_command};
 use newt_core::scope_grounding::{definition_grep_pattern, grep_terms, ground_scope};
 use newt_core::Config;
-use newt_scheduler::{BackendPool, Dispatcher, LocalDispatcher, StaticSource};
 use std::path::{Path, PathBuf};
 
 /// Args for `newt plan <file>` — preview, or `--execute` an overseer-authored plan.
@@ -599,15 +601,15 @@ fn prune_non_actionable_subtasks_in(
 
 /// Decompose `goal` into a `plan::Plan` by asking `model` (the overseer seat).
 /// The model proposes the work; caveats stay default-deny.
-pub async fn author_plan(
-    pool: &newt_scheduler::BackendPool,
+async fn author_plan(
+    pool: &BackendPool,
     dispatcher: &dyn Dispatcher,
     model: &str,
     goal: &str,
     max_subtasks: usize,
     prune: Option<&newt_core::PlanPruneConfig>,
 ) -> anyhow::Result<newt_core::plan::Plan> {
-    let req = newt_scheduler::ChatRequest::new()
+    let req = newt_inference::ChatRequest::new()
         .system(PLAN_AUTHOR_SYSTEM)
         .user(format!("GOAL:\n{goal}\n\nAt most {max_subtasks} subtasks."));
     let reply = pool
@@ -616,7 +618,7 @@ pub async fn author_plan(
         .ok_or_else(|| {
             anyhow::anyhow!("no live model reachable to author the plan (model {model})")
         })?;
-    parse_authored_plan(&reply.result.content)
+    parse_authored_plan(&reply.content)
         .map(|mut plan| {
             // #801: deterministically drop the non-actionable (inspect /
             // terminal-gate) leaves a weaker planner pads the plan with, before any
@@ -631,7 +633,7 @@ pub async fn author_plan(
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "the model did not return a parseable JSON plan. Raw reply:\n{}",
-                reply.result.content
+                reply.content
             )
         })
 }
@@ -658,7 +660,7 @@ pub async fn author_plan_to_plan(
                 "no backend with a model configured to author a plan                  (add a [[backends]] with `model`, or run against an adopted backend)"
             )
         })?;
-    let pool = BackendPool::from_source(&StaticSource::from_configs(cfg.backends.iter()));
+    let pool = BackendPool::from_configs(&cfg.backends);
     let mut effective_goal = goal.to_string();
     // Phase 1a (#646): READ any GitHub issue/PR the goal references, via `gh` (a
     // harness-available tool), so the planner decomposes the ACTUAL document
