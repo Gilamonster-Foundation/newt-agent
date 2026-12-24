@@ -1,6 +1,6 @@
 # Nemotron Psyche × OCAP qualification matrix
 
-This harness runs a declared set of self-verifying tasks across Newt's four
+This harness runs a declared set of self-verifying tasks across Newt's three
 Psyche postures and both OCAP lanes. Its default `qualification` mode is a
 release-evidence collector: every requested cell runs, the complete report is
 rendered, and the process then fails closed if any result, contract record, or
@@ -193,10 +193,13 @@ locally reconstructed template. For example, after retaining `/props`, hash
 
 | Posture | How it is set | Effective intent |
 |---|---|---|
-| `baseline` | no override | cognition default, tenacity normal, initiative measured, no crew |
-| `tenacity` | `--tenacity relentless --initiative eager` | cognition default, relentless, eager, crew off |
-| `crew` | `NEWT_TEAM=1` | cognition default, normal, measured, crew on |
-| `obsessive` | `--obsessive` | meticulous + relentless + crew; initiative measured |
+| `baseline` | no override | default cognition, normal tenacity, measured initiative |
+| `tenacity` | `--tenacity relentless --initiative eager` | default cognition, relentless tenacity, eager initiative |
+| `obsessive` | `--obsessive` | meticulous cognition, relentless tenacity, measured initiative |
+
+Headless has no member launcher. All three postures report flock as off.
+The qualification matrix requires contract v3. Keep older four-posture
+measurements separate.
 
 `default` means Newt sends no cognition selection. The inference server retains
 its own default behavior, which may include reasoning for Nemotron. The
@@ -221,7 +224,7 @@ after one round.
 > not comparable for any task that wrote outside the workspace and `/tmp`; this
 > host-run matrix does not pass the broad roots.
 
-Defaults are all four postures, both OCAP modes, and all directories beneath
+Defaults are all three postures, both OCAP modes, and all directories beneath
 `tasks/`. Qualification requires that complete 4 × 2 axis. Subset `POSTURES` or
 `OCAP_MODES` are accepted only with `MODE=exploratory`. `TASKS_DIR` may point to
 another task set with the same layout; the runner canonicalizes it before task
@@ -237,19 +240,18 @@ required cell:
 
 - failed its task verifier or returned a nonzero solve code;
 - did not report `completed`;
-- lacked exactly one contract-v2 record;
+- lacked exactly one contract-v3 record;
 - did not point to its exact runner-owned event path
   `events/{posture}-{ocap}-{task}.jsonl`, or reused another cell's evidence;
 - reported a requested/effective model mismatch;
 - disagreed on digest, context window, max rounds, backend, or OCAP lane;
-- reported a tenacity other than `normal` for baseline/crew or `relentless`
+- reported a tenacity other than `normal` for baseline or `relentless`
   for tenacity/obsessive;
 - reported an initiative other than `eager` for tenacity or `measured` for
-  baseline/crew/obsessive;
-- reported cognition other than `default` for baseline/tenacity/crew or
+  baseline/obsessive;
+- reported cognition other than `default` for baseline/tenacity or
   `meticulous` for obsessive;
-- reported crew other than `off` for baseline/tenacity or `on` for
-  crew/obsessive; or
+- reported a missing or non-`off` flock value, or
 - lacked qualification provenance or either structurally validated preflight request.
 
 The validator is explicitly bound to the mode selected when the runner starts,
@@ -258,11 +260,9 @@ downgrade the gate. Every retained gate artifact must also be a regular file
 reached without traversing a symlink; the validator rejects symlinked leaves and
 parent directories.
 
-The additive contract-v1 posture fields are
-`effective_config.cognition = default|<level>` and
-`effective_config.crew = off|on`. They are emitted from the same resolved
-runtime snapshot that configures the headless driver; the runner does not
-infer them from its own command line.
+The validator reads `effective_config.cognition` and `effective_config.flock`
+from the contract record. These describe the resolved headless settings.
+A command line alone cannot establish what actually ran.
 
 It also fails if the Newt binary or any harness/task source file changes between
 the beginning and end of the matrix. The binary path, version output, SHA-256,
@@ -330,7 +330,7 @@ and effective-model mismatches. It is not qualification evidence.
 The validator includes a complete positive fixture and independent negative
 mutations for verification, solve, cell-count, contract, model, provenance,
 launch-manifest, server-probe, axis, posture-tenacity, binary/source-identity,
-posture-cognition/crew, canonical per-cell event ownership, retained evidence,
+posture, cognition and flock evidence, canonical per-cell event ownership, retained evidence,
 workspace-baseline, and preflight failures. Runner tests use a real loopback
 socket with fake inference/Newt executables, exercise bounded zero/one/two-POST
 preflight lifetimes, and verify that a failed model identity still produces a
@@ -341,3 +341,5 @@ python3 -m unittest discover -s bench/psyche-ab-matrix/tests -p 'test_*.py'
 bash -n bench/psyche-ab-matrix/run-matrix.sh
 shellcheck bench/psyche-ab-matrix/run-matrix.sh
 ```
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
