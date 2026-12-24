@@ -265,8 +265,12 @@ diff --git a/Cargo.toml b/Cargo.toml
     /// Run ratchet.sh with `args` and `env`; return the one `RATCHET` row, split
     /// on tabs. Removes the flock throwaway dir the row names.
     async fn ratchet_row(args: &[&str], env: &[(&str, &Path)]) -> Vec<String> {
+        ratchet_row_at(&repo_path("../scripts/eval/ratchet.sh"), args, env).await
+    }
+
+    async fn ratchet_row_at(script: &Path, args: &[&str], env: &[(&str, &Path)]) -> Vec<String> {
         let mut cmd = tokio::process::Command::new("bash");
-        cmd.arg(repo_path("../scripts/eval/ratchet.sh"))
+        cmd.arg(script)
             .args(["--task", "T0-fix-add"])
             .args(args)
             .env("NEWT_EVAL_BIN", env!("CARGO_BIN_EXE_newt-eval"))
@@ -369,6 +373,59 @@ diff --git a/Cargo.toml b/Cargo.toml
             key("tests_run"),
             key("timeout"),
         ]
+    }
+
+    /// #3584: a separately built evaluator used the case at its build path.
+    /// Give the two checkouts the same task name but distinct hidden specs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn both_modes_grade_the_case_beside_the_script() {
+        use std::fs;
+
+        let checkout = tempfile::Builder::new()
+            .prefix("active checkout ")
+            .tempdir()
+            .unwrap();
+        let scripts = checkout.path().join("scripts/eval");
+        let cases = checkout.path().join("newt-eval/cases");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(&cases).unwrap();
+        for name in ["ratchet.sh", "flock-result.sh"] {
+            fs::copy(repo_path("../scripts/eval").join(name), scripts.join(name)).unwrap();
+        }
+        fs_extra::dir::copy(repo_path("cases/T0-fix-add"), &cases, &Default::default()).unwrap();
+        let case = cases::TestCase::load_dir(cases.join("T0-fix-add")).unwrap();
+        let spec = case.case_dir.join("grade_spec.rs");
+        let text = fs::read_to_string(&spec).unwrap();
+        fs::write(&spec, format!("{text}\n// Active checkout\n")).unwrap();
+        let expected = newt_eval::pre_run(&case, &case.workspace_fixture())
+            .unwrap()
+            .spec_cid
+            .unwrap();
+
+        let script = scripts.join("ratchet.sh");
+        let diff = &case.mock_response.content;
+        let mock = mock_ollama(diff).await;
+        let uri = PathBuf::from(mock.uri());
+        let patch = checkout.path().join("fix.diff");
+        fs::write(&patch, diff).unwrap();
+        let stub = repo_path("tests/fixtures/stub-newt-plan.sh");
+        let single = [
+            ("NEWT_WORKER_BIN", worker_under_test().path.as_path()),
+            ("OLLAMA_HOST", uri.as_path()),
+        ];
+        let flock = [
+            ("NEWT_BIN", stub.as_path()),
+            ("STUB_FLOCK_DIFF", patch.as_path()),
+        ];
+        for (mode, env) in [("single", single), ("flock", flock)] {
+            let row =
+                ratchet_row_at(&script, &["--mode", mode, "--model", "mock-llama"], &env).await;
+            assert_eq!(
+                grade(&row)[..3],
+                ["PASS", "grade_spec", &expected],
+                "{row:?}"
+            );
+        }
     }
 
     /// #2317: single mode's behavioral grade is the withheld spec, not the
@@ -952,3 +1009,5 @@ fn worker_build_failure_is_fatal_and_the_binary_is_identified() {
         env!("CARGO_MANIFEST_DIR")
     );
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:53 EST | Date: 2026-12-23
