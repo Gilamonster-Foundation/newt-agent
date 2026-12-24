@@ -20,7 +20,7 @@ that is proven, once, for the algebra everything else composes from.
   commutative / associative / idempotent (up to authority-equivalence), with
   `Scope.all` as top.
 - **The confused-deputy bound** — `meet caller grant ⊑ caller`: a dispatched
-  delegation (crew / sub-agent / re-minted tool call) can act with *no more*
+  delegation (flock member / sub-agent / re-minted tool call) can act with *no more*
   authority than its caller. Since sub-agent = tool call, this is the theorem
   that certifies delegation-as-tool-calling never leaks authority.
 - **Composition** — `delegation_chain_bounded`: any chain of delegations stays
@@ -98,3 +98,5 @@ proven invariant fails the build — the "formal specifications engine" of #902.
    hand-model — the full "kept-in-sync" engine (see #902 for the toolchain).
 4. The toolchain / agentic-workflow surfaces (per-axis enforcement honesty; the
    dispatch topology as a non-amplifying router).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
