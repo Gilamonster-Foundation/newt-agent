@@ -13,7 +13,7 @@
 #
 # The real gate is documented in CLAUDE.md and `docs/ROADMAP.md`: `just
 # check` (fmt + clippy + test + coverage floor). Pin it here so every future
-# `newt lifecycle <phase>` / crew normalize-before-commit run in this repo
+# `newt lifecycle <phase>` / flock normalize-before-commit run in this repo
 # uses that gate instead of the misdetected pyo3 pack.
 #
 # `[lifecycle]` is control-plane config, so it is stripped when this checkout
@@ -26,3 +26,5 @@ lint = "just lint"
 test = "just test"
 check = "just check"
 clean = "just clean"
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

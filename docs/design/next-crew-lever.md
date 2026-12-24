@@ -1,5 +1,9 @@
 # The next crew lever: four proposals adversarially verified against the #814 autopsy
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 > Loop-side companion: [`next-loop-levers.md`](next-loop-levers.md) —
 > the single-agent loop's decision menu; this doc is the crew side.
 >
@@ -557,3 +561,5 @@ scripts/eval/sweep.sh \
   "candidate_dir": "scripts/eval/results/sweeps/2026-07-0X-decompose-extraction-convention-candidate",
   "expected_flip_cells": ["devstral-small-2:24b x 010-decompose-god-function crew", "qwen2.5-coder:32b x 010-decompose-god-function crew"]}
 ```
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

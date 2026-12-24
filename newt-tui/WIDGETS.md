@@ -55,7 +55,7 @@ The same keyboard handlers receive both kinds of input.
 | Clarification batch | [Clarification modal](src/clarification_modal.rs) keeps wrapped options, marks, answer and key hint together. | Select, mark, type or return to discussion. Scrolling leaves the draft intact. |
 | Script and Git loop review | [Interaction view](src/interaction_view.rs) and the read-only viewer | F4 inspects. Tab compares script and command. [Related files](src/approval_files.rs) uses a rooted file handle on supported systems. Closing the viewer returns to the pending decision. |
 | Transcript, completed output, line viewer | [Pager](src/transcript_pager.rs) projects read-only content with `Dialog` and NewtUI `Scrollbar` on each overflowing axis. | Scroll, search or unfold an entry. Closing returns control to the session. |
-| Workspace access, MCP registration and login, crew edits, seat selection and skills | [Workspaces](src/workspace_settings.rs), [MCP forms](src/mcp_auth_panel.rs), [crew](src/crew_form/mod.rs), [seats](src/seat_picker.rs) and [skills](src/skills_form.rs) supply questions to their caller. | Chat can present typed interactions through the window. Standalone or plain callers keep their text prompts. The caller owns review and write actions. |
+| Workspace access, MCP registration and login, seat selection and skills | [Workspaces](src/workspace_settings.rs), [MCP forms](src/mcp_auth_panel.rs), [seats](src/seat_picker.rs) and [skills](src/skills_form.rs) supply questions to their caller. | Chat can present typed interactions through the window. Standalone or plain callers keep their text prompts. The caller owns review and write actions. |
 
 ## Session widgets
 
@@ -84,7 +84,7 @@ individual spelling before adding a new shortcut.
 | Help, preferences and exit | `/help`, `/settings`, `/vi`, `/setup`, `/status`, `/workspace`, `/exit` |
 | Models and tuning | `/backends`, `/model`, `/probe`, `/psyche`, `/mode`, `/persona` |
 | Session and history | `/new`, `/restart`, `/resume`, `/rename`, `/tab`, `/cd`, `/context`, `/compress`, `/discuss`, `/transcript`, `/spill` |
-| Access and coordination | `/permissions`, `/ocap`, `/mcp`, `/flock`, `/crew`, `/dock`, `/herdr`, `/devops` |
+| Access and coordination | `/permissions`, `/ocap`, `/mcp`, `/flock`, `/dock`, `/herdr`, `/devops` |
 | Notes, navigation and planning | `/remember`, `/search`, `/nav`, `/roadmap` |
 
 The [first-run wizard](src/wizard.rs), [setup operator](src/setup/operator.rs),
@@ -101,3 +101,5 @@ Exercise the [permission fixture](src/interaction_view/terminal/decision_tests.r
 and [timeline disclosures](src/cockpit/session/actions_test/landmarks.rs).
 The [terminal tests](src/interaction_view_pty_test.rs) also check resize,
 suspension, restoration and return to the draft on a real pseudo-terminal.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

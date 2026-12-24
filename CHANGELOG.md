@@ -107,10 +107,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   member is asked to end before it is killed:
   it cancels its turn, which ends the tool processes it started, and one still
   running ten seconds later is killed with its process group. On a plain
-  terminal, Ctrl-C stops a `--shepherd` run through the same path, so its
+  terminal, Ctrl-C stops a CLI plan run through the same path, so its
   trials are still written.
-- `newt plan <file> --execute --shepherd` runs a plan file the same way from a
-  plain terminal: a coder and a reviewer member per leaf in place of a crew.
+- `newt plan <file> --execute` assigns a coder and reviewer to each leaf
+  when you run a plan from a terminal.
   A seat that names no backend runs the backend the command selects
   (`NEWT_PROVIDER`, `default_backend` or its `--backend-*` flags), on an
   exported `NEWT_DGX_MODEL` or that backend's own model. A selection
@@ -248,6 +248,31 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- **Shepherd runs CLI plans by default** (#3584, #3833).
+  [Migration guide](docs/guide/flock.md). `newt plan <file>` still previews.
+  Use `--execute` to approve a file and its checks. `--one-shot` on a file or
+  `--goal` uses `--locked-verify`, the configured check or a project check.
+  `--shepherd` remains a no-op for one release. Unchanged steps can pass.
+- **Member commands and permissions.** Replace `newt crew` with `newt plan`.
+  Use `/flock` in place of `/crew` and old `/team` guidance. Use
+  `/flock shepherd on` for approved multi-step chat plans. Remove `NEWT_TEAM`.
+  The `crew` and `compose_roster` tools have no model-callable replacements.
+  `--obsessive` and `/psyche obsessive` set cognition and tenacity only.
+- **Settings require manual migration.** Review restrictions before removing
+  `[crew]`, `[crews.<name>]`, `crews/*.toml` or persona `crew` flags.
+  Newt rejects these settings and points to member roles and permissions.
+  Replace `newt crew --edit` with the coder and reviewer controls in
+  `/settings`. Use `[tui]` for `shepherd_coder`, `shepherd_reviewer` and
+  `shepherd_check`. Rename `NEWT_CREW_NORMALIZE` to `NEWT_FLOCK_NORMALIZE`.
+- **Headless contract v3.** Read `effective_config.flock` and
+  `receipt.features.flock` in place of the v1/v2 `crew` fields.
+  `--require-feature flock` replaces `--require-feature crew` and stops
+  before inference because headless has no member launcher.
+- **Plan results and attribution.** Grade the final `flock/*` branch in
+  place of `crew/*`. Steps use `shepherd/*`. Evaluation mode `crew` becomes
+  `flock` and `/crew-autopsy` becomes `/flock-autopsy`. Member trailers use
+  `(flock v…)` in place of `(crew v…)`. The shared interface is
+  `FlockRunner` in place of `CrewRunner`. The `newt-scheduler` crate is retired.
 - **MCP servers start with model access Off in the RichTUI** (#3589). A
   registration without a saved grant connects, but its tools stay hidden from
   the model until you grant access: choose Session or Always in `/mcp auth`,
@@ -1687,4 +1712,4 @@ support per model family.
 - crates.io publish requires the agent-bridle **stub-shell** toggle (`just
   shell-stub`); `main`/release must not carry the brush git dep.
 
-Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:17 EST | Date: 2026-12-08
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

@@ -1,5 +1,9 @@
 # Improving the Crew: from a coin-flip to a ratchet
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 > Evidence: an autonomous DGX planner-strength sweep (2026-07-01) driving
 > `scripts/eval/ratchet.sh` crew mode against local models on a DGX host —
 > model **names** only, no host/endpoint appears here. n=1 per cell (see §6,
@@ -497,3 +501,5 @@ under adversarial review; it does not yet have its own n≥5 A/B verdict
 (§5's confirmation protocol) — that is the next step before merge,
 comparing a candidate-branch sweep against this baseline via `/ab-gate`
 (#807).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

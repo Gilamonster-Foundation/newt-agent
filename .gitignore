@@ -91,7 +91,7 @@ docs/research/*.pdf
 *.token
 ~/.newt/
 
-# Newt ephemeral scratch (#844): crew worktrees, the crew cargo target, and
+# Newt ephemeral scratch (#844): flock worktrees and
 # per-session plans all live under `.scratch/`, which `.newt/` no longer holds.
 # The harness ALSO writes a self-ignoring `.scratch/.gitignore` (`*`) whenever it
 # creates scratch (newt_core::scratch::ensure_scratch), so scratch is ignored
@@ -116,3 +116,5 @@ formal/.lake/
 formal/tla/states/
 
 !site/*.js
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

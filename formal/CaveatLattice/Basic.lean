@@ -163,7 +163,7 @@ theorem le_trans {a b c : Caveats} (h₁ : a ⊑ b) (h₂ : b ⊑ c) : a ⊑ c :
     caller's authority meet-attenuated by a grant `g`; the result is always `⊑`
     the caller. Since *sub-agent = tool call = bounded delegation*, this is the
     single theorem that certifies delegation-as-tool-calling never leaks
-    authority: whatever a dispatched crew / sub-agent / re-minted tool call
+    authority: whatever a flock member / sub-agent / re-minted tool call
     receives, it can act with no more than its caller. -/
 theorem confused_deputy_bound (caller grant : Caveats) : meet caller grant ⊑ caller :=
   meet_le_left caller grant
@@ -178,3 +178,5 @@ theorem delegation_chain_bounded (caller g₁ g₂ : Caveats) :
 end Caveats
 
 end Ocap
+
+-- Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

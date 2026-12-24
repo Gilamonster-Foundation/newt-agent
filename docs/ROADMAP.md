@@ -746,8 +746,6 @@ unchanged baseline caveats, asserts one approval, and retains its three-tool,
 zero-shell sequence. The symlink fixture checks each original line exactly
 once while allowing the TOML editor to keep a trailing comment at EOF.
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 01:24 EDT | Date: 2026-09-18
-
 ## Step 10.5 — Settings-led themes and responsive cockpit input
 
 **Branch:** `step-10.5-settings-thinking-input`
@@ -887,10 +885,6 @@ a harmless temporary executable outside trusted system directories.
 **Out of scope:** ambient PATH resolution, broader exec or filesystem presets,
 sticky interpreter approval, and changes to sandbox enforcement.
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:06 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 02:02 EDT | Date: 2026-09-18
-
 ---
 
 ## Step 10.11 — One-shot native filesystem declarations
@@ -933,8 +927,6 @@ its process-wide counter. Its policy and no-construction assertions remain.
 **Out of scope:** timezone parsing or normalization, OS timezone policy owned
 by Bridle, Windows AppContainer runtime proof (agent-bridle#387), and micro-VM
 timezone materialization (agent-bridle#388).
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 05:48 EDT | Date: 2026-09-18
 
 ---
 
@@ -1649,77 +1641,22 @@ slot behind the same `Engine` seam later.
 
 ---
 
-# Phase 23 — Crew / Team / Overseer (multi-LLM orchestration)
+# Phase 23 — Shepherd plans and flock members
 
-The **overseer stack**: a conversational model (the overseer) plans, composes a
-roster, dispatches crews per plan-step, reviews the returned diff, reports — the
-human approves the plan and the roster. All orchestration is pure over three
-injected seams (`Dispatcher` + `BackendPool` + `Workspace`), unit-testable with
-mocks. **Design of record: [`docs/design/crew-swarm-overseer.md`](design/crew-swarm-overseer.md).**
+[Operator guide and migration](guide/flock.md) · #3584 · #3833
 
-The keystone: **an agent is the one runtime, scoped** — a crew member (incl. a
-resident keysmith/herald) is a Newt/Wyvern *instance* (loadout + tools + caveats +
-role), not a program. Capability-as-identity: the caveat spec is both the grant and
-the containment.
-
-**Shipped (landed on `main`):**
-
-- **crew** (`newt-scheduler/src/crew.rs`, #425) — one task, roles divide labor
-  (planner/navigator/triage); honest `NeedsHumanReview`; CLI front door `newt crew`.
-- **panel** (`panel.rs`, #468) — same task to N decorrelated voices, verify-gate
-  each, accept by agreement (anti-groupthink).
-- **team** (`team.rs`, #474 + per-subtask verify #477) — a lead decomposes a goal,
-  a crew runs each subtask over a shared workspace, stops at first block; each
-  subtask installs its own `verify`. Live harness: `examples/team_live.rs` (#475).
-- **hosted dispatch** (#478) — `BackendKind::Openai` → `/v1/chat/completions` +
-  Bearer (`PoolBackend.api_key`); crews/teams run on a hosted LLM, not just Ollama.
-- **roster composer** (`roster.rs`, #480) — `compose_roster` surveys live models +
-  capability priors → proposes role→model (panel = strongest-per-distinct-family)
-  with a rationale, for human approval.
-- **agent-callable tools** (#479: surface #482 + impl #484) — the async
-  **`CrewRunner`** trait (the universal crew primitive); `compose_roster` + `crew`
-  tools behind the **`NEWT_TEAM`** toggle; `LocalCrewRunner` (newt-cli) runs them
-  over a `WorktreeWorkspace`, **fails closed** on a read-only session, returns the
-  diff for review. The **inversion**: newt-cli owns newt-scheduler + the worktree
-  and injects `&dyn CrewRunner` down into the scheduler-free newt-tui loop.
-
-**Authority convergence (knowledge#40 §7.5 · newt-agent#472 · agent-bridle#24).**
-The overseer's human gates — "approve the plan", "approve the roster" — *are* §7.5's
-`attest` decision surface `{allow, attest, deny}`. Approving a roster **grants a crew
-authority**: a policy mutation, and §7.5's keystone is exact — *attenuate freely, but
-amplifying (a standing `allow`) requires the human root via `attest`*. So the crew
-authority steps build **on the now-merged `attest` primitive** (`agent-bridle#24`:
-`Gate::evaluate → Allow | NeedsDischarge | Deny`), not ad-hoc env vars. And `attest`
-(signed human acts) shares #472's **root-of-trust bootstrap** with the provenance
-plane (#490, signed agent acts) — built once.
-
-**Remaining local steps:**
-
-- **23.1** ✅ **done (#494)** — per-member caveat threading: `run_crew`/`run_team`
-  take `&Caveats` and enforce them at the apply step (a member's out-of-`fs_write`
-  edits are **refused** — attenuation, never amplify — and fed to triage). Caveats
-  travel with the work (the seam for the bridle `Gate` + the remote `CrewTask`).
-  *Next within 23.1:* route the shortfall through the Gate's `NeedsDischarge` (folds
-  into 23.2's `attest` reframe) rather than the current honest refusal.
-- **23.2** *(reframed)* Enabling the crew/team tools **enlarges authority** — a
-  standing `allow`, which §7.5 says must be a **live human gesture**, not the
-  `NEWT_TEAM` env var (kept only as a dev escape). So the `/team` enable + the
-  roster-approval become **`attest` decisions** through `agent-bridle#24`'s `Gate`.
-  - **23.2a** ✅ **done (#508)** — the `crew_attest` decision surface in newt-core:
-    `crew_step_up_policy()` + `crew_authz(policy, op, resource, established) →
-    {Allow, NeedsAttest(Presence)}`, wrapping the now-reachable `step_up` primitive.
-  - **23.2b** ✅ **done** — `LocalCrewRunner` consults `crew_authz` on the live
-    dispatch path: a `crew`/`team` op is held for an attest when the established
-    presence is insufficient. The `/team`/`NEWT_TEAM` enable maps to `Presence::Prompt`
-    (structure now), so today it *allows*; a `Passkey`-required op surfaces
-    `NeedsAttest` — the real teeth arrive with **BOOT** (#472).
-  - *Remaining:* `[team]` config + `[crews.*]` selection; real passkey enforcement
-    (BOOT). Until BOOT, this is honest structure, not enforcement.
-- **23.3** ✅ **done (#489)** — verified crew work lands as a `crew/<id>` commit on a
-  branch in the shared object store (the overseer merges with the embedded `git`
-  tool); unverified work is discarded. No file-copy.
-- **23.4** Empirical role priors from the rig (#80) feed `compose_roster` (heuristic
-  name-based priors today). Independent — anytime.
+- Preview a plan file locally. Run reviewed plans with `--execute` and
+  autonomous plans with `--one-shot`. Both use shepherd. Each step has a
+  coder, a reviewer and a separate Git worktree. Passing an unchanged
+  step needs no commit (#800).
+- Manage durable members with `/flock`. In chat, `/flock shepherd on`
+  hands approved multi-step plans to the member roles.
+- The shared plan executor uses `FlockRunner`. The CLI owns worktrees,
+  plan authoring and model failover. The old scheduler and its tools are
+  retired. [The original design](design/crew-swarm-overseer.md) remains
+  available as history.
+- The headless v3 receipt reports member launch capability. A headless
+  worker reports `off` and cannot launch another member.
 
 **BOOT — root-of-trust bootstrap (shared prerequisite, `newt-agent#472`).** A passkey
 **seals** the software ed25519 `UserKey` (GitHub anchors identity only). Built **once**;
@@ -1755,16 +1692,12 @@ red-team **prerequisite fixes** + the real WebAuthn/CTAP2 verifier + the server-
 > `CARGO_TARGET_DIR=/home/hartsock/.cache/newt-cargo-target` (local 936G disk) so the
 > pre-push gate doesn't hit the quota wall. Then §11.3 ceremony → §11.4 `pre-receive` → genesis.
 
-**Follow-on (after BOOT + teeth):**
+**Follow-on after BOOT**
 
-- **Provenance plane (#490)** — sign config / commands / prompts; the seam is 23.3's
-  content-addressed `commit_to_branch` → sign it with the mesh key.
-- **`MeshCrewRunner` (#488, remote)** — a resident Newt/Wyvern *parked* on a project
-  receives `CrewTask{goal, caveats, workspace_ref}` over agent-mesh and returns
-  `CrewResult{diff, status, ledger}`; caveats attenuate per hop (`meet`, never widen)
-  so recursion is safe by construction. A `CrewRunner` swap, not a rewrite; remote
-  *amplify* needs `attest`, the push-back rides the `pre-receive` teeth. Transport =
-  the SSH-CA / iroh dual plane. (wyvern-agent#42.)
+- Provenance (#490) covers configuration, commands and prompts. The host
+  commits the reviewed Git tree through `WorktreeWorkspace::commit_tree`.
+- Remote execution (#488) remains separate from local shepherd work. It
+  needs an authority decision and a way to verify the returned result.
 
 ---
 
@@ -1778,9 +1711,7 @@ context-budget TUI indicators, and adds a named-strategy selector seam that
 **#546** plugs into. **Umbrella: #559** (decomposition by Beaver). The
 `progressive`/`distributed` managers and the retrievable-card store are **owned by
 #546** — this phase owns only the reliability (Part 1), the indicators (Part 2),
-and the `standard` selector seam (Part 3). *(Numbered 24.x: #559's comment
-proposed 23.x assuming 22.x was the top, but Phase 23 is Crew/Team/Overseer —
-this is the next free cluster.)* **Design: #559.**
+and the `standard` selector seam (Part 3). **Design: #559.**
 
 **Reliability (Part 1)**
 
@@ -2445,26 +2376,4 @@ phase when it's ready to schedule.
 - **Bookkeeping:** as each step lands, tick it in this file or in the linked
   GitHub Project board (TBD when remote exists).
 
-Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 17:30 EDT | Date: 2026-09-15
-
-Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 11:30 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:52 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 18:19 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 18:41 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 21:03 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 22:51 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 23:19 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 15:24 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 19:26 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 21:43 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:47 EDT | Date: 2026-09-17
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

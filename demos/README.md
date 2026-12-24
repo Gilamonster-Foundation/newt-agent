@@ -78,7 +78,7 @@ display name.
 Use newly named disposable personas in this save walkthrough. After saving,
 reload the file and check the persona's prose, tool list, skills, and caveats
 as well as the full projected posture. `:w` and `:wq` snapshot personality,
-cognition, initiative, backend, and crew, including inherited values and existing
+cognition, initiative and backend, including inherited values and existing
 session overrides even when those rows were untouched (initiative only when
 chosen, never a model-family default). The saver preserves
 other parsed metadata and prose, not the original TOML comments or formatting.
@@ -144,3 +144,5 @@ Each workflow must show its cancellation or refusal path as well as applying a
 change. Assert rendered landmarks and saved state before accepting an artifact.
 Keep credentials, personal paths, private network details, and real user
 conversation content out of both recordings and fixture files.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

@@ -5,6 +5,16 @@ issue (#548), and how we isolate the effect of features landed on `main`. This i
 the durable "how", separate from any one run's numbers (those live in
 `EXPERIMENT.md` + `results/{A,B,C}-*.md`).
 
+## Current runs
+
+Use [flock mode](RATCHET.md#run-modes) for new measurements. A one-shot
+plan runs shepherd. Record the plan author, coder and reviewer models,
+the acceptance check and the final commit. Compare completed runs with
+the same grader. If no step needs a change, grade the starting commit.
+
+The original #548 experiments below predate this change. Keep their
+recorded roles and results separate from the new measurements.
+
 ## 1. What we are measuring
 
 The **North-Star evaluator** for newt-agent: can the agent, given only the issue
@@ -32,7 +42,7 @@ help output:
 Output: one JSON line on stdout (collected into the data sets) + a human report on
 stderr; exit 0 on PASS.
 
-**Why behavioral, not `just check`.** The crew's per-leaf gate is `just check`
+**Why measure behavior?** The original experiment used `just check` per leaf
 (build + unit tests) — necessary but **not sufficient**. Run A produced a
 `dgx_help.rs` module that compiled and "passed" but was an **orphan** (never
 `mod`-declared, never wired into `help_lines`): green gate, no feature. A pure
@@ -61,7 +71,7 @@ variable is the codebase the autonomous loop runs against. Each run:
 
 ### Held constant across runs
 Prompt; `--max-leaves 12`; a warm shared `CARGO_TARGET_DIR` (so per-leaf build
-time is comparable, not cold-vs-warm). In Exp. 1 the whole crew is held constant;
+time is comparable, not cold-vs-warm). In Exp. 1 the original roles were fixed;
 in Exp. 2 the planner (`nemotron-3-nano:30b`) + triage are held constant and only
 the navigator changes. Home-network specifics (hostnames, GPUs) are intentionally
 **not** in any committed file — they live in the operator's local config only;
@@ -71,7 +81,7 @@ run records name *models* (`qwen3.6:27b`, `gpt-4.1`) as identities, not hosts.
 Two sub-experiments, one fixed grader. C is the shared cell (it's the last
 codebase cell *and* the baseline executor cell).
 
-**Exp. 1 — codebase as variable** (crew constant):
+**Exp. 1 — codebase as variable** (roles fixed):
 | run | commit | feature increment under test |
 |---|---|---|
 | **A** | `68c9b2c` | baseline |
@@ -98,7 +108,7 @@ increment); **C↔D**, **C↔E** (one executor swap).
 
 ## 5. Stochasticity & validity (read before drawing conclusions)
 
-The planner and crew are LLM-driven and non-deterministic. With **one trial per
+The planner and members can produce different answers on repeated runs. With **one trial per
 cell**, *process* differences between runs (leaf counts; which files got touched;
 orphan-module vs README-gut vs no-op) are **within run-to-run noise** and must
 **not** be attributed to the feature increment. What *is* robust:
@@ -137,7 +147,7 @@ harness, not something one trial each can support.
 # one autonomous run against a throwaway checkout pinned to <sha>
 git clone . <throwaway> && git -C <throwaway> checkout <sha>
 CARGO_TARGET_DIR=<warm-target> \
-  newt plan --goal "<#548 url> … implement it" --one-shot --dir <throwaway> --max-leaves 12
+  newt plan --goal "<#548 url> … implement it" --one-shot --dir <throwaway> --max-leaves 12 --locked-verify "just check"
 
 # regenerate the charts from the recorded run data
 source ~/venv/bin/activate && python scripts/eval/charts.py
@@ -146,3 +156,5 @@ source ~/venv/bin/activate && python scripts/eval/charts.py
 Artifacts: `EXPERIMENT.md` (numbers + charts + learnings), `results/{A,B,C}-*.md`
 (raw per-run records), `results/chart-*.png`, `charts.py` (chart source),
 `grade-548.sh` (the instrument).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

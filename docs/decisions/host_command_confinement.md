@@ -9,7 +9,7 @@ paths vs. delegated; the honest built-vs-target accounting this depends on),
 `docs/decisions/agentic_object_capability_security.md`, agent-bridle ADR 0001
 (the three enforcement layers L1/L2/L3) + ADR 0002 (the hard invariants, esp. I9
 `sandbox_kind` honesty, I10 Landlock, I13 amplify-needs-attest), the step-up /
-passkey work (agent-bridle `step_up` `Gate`; newt-core `crew_attest` #479; BOOT
+passkey work (agent-bridle `step_up` `Gate`; newt-core `flock_attest` #3833; BOOT
 #472), reubeno/brush#1184 + agent-bridle#20 (the brush `CommandInterceptor`).
 
 > **Amended 2026-12-18 by
@@ -147,8 +147,8 @@ The right policy layer **on the fence** is the existing **step-up decision
 surface**, not an ad-hoc list. It is two-dimensional:
 
 - **Decision:** `{allow, attest, deny}` — agent-bridle's `Gate`/`step_up`
-  primitive (agent-bridle#24). newt-core's `crew_attest` (#479) applies it to crew
-  dispatch: `crew_authz → {Allow, NeedsAttest(Presence)}` (a held op surfaces
+  primitive (agent-bridle#24). newt-core's `flock_attest` (#3833) applies it to flock
+  dispatch: `flock_authz → {Allow, NeedsAttest(Presence)}` (a held op surfaces
   `NeedsAttest`; `deny` is the Gate-level verdict).
 - **× Presence strength:** `{none, presence-prompt, passkey/biometric}` — so an
   `attest` ("prompt") can range from a soft confirm to a **required hardware
@@ -161,7 +161,7 @@ applied **after** the fence has already bounded the blast radius — so a
 mis-approved or laundered command is still contained. The matcher keys on the
 parsed op/resource (structural), not a raw command-name string.
 
-**Honest status:** the decision *surface* is built (`crew_attest` #479; the
+**Honest status:** the decision *surface* is built (`flock_attest` #3833; the
 `Presence` shape exists). **Real passkey/biometric *enforcement* awaits BOOT
 (#472)** — today `Presence::Prompt` soft-allows and `Passkey` surfaces
 `NeedsAttest` without hardware teeth. Structure, not yet enforcement; marked so
@@ -180,3 +180,5 @@ per the honesty rule.
    shell ergonomics. Default to **structured argv**, not a shell.
 4. **Honesty:** every claim here is true with `verify_b1() == Absent`, the stub
    shell, and `--yolo` on the table. Built is built; target is target.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

@@ -11,7 +11,7 @@
 #
 # A template that lays down the marker files a tooling pack detects (e.g.
 # Cargo.toml + pyproject.toml for the `pyo3` pack) round-trips: the scaffolded
-# project's lifecycle phases (`newt lifecycle check`, the crew, …) resolve out of
+# project's lifecycle phases (`newt lifecycle check`, flock formatting) resolve out of
 # the box.
 
 # The merge / drop-in key.
@@ -46,3 +46,5 @@ zig-cache/
 zig-out/
 .scratch/
 """
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

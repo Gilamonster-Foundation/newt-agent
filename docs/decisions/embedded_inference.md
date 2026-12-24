@@ -61,7 +61,7 @@ follows that:
 `EmbeddedBackend` is a plain `impl InferenceBackend` and `kind = "embedded"` is a
 first-class `BackendKind`. A `[[backends]] kind="embedded"` entry carries a local
 GGUF via **`model_path`** (the in-process engine has no `endpoint`) and is
-selectable *anywhere a backend is* — the crew/team pool dispatch builds it (behind
+selectable *anywhere a backend is* — the CLI plan author builds it (behind
 the `embedded` feature), not just the summarizer. The primitive is intentionally
 small and wrappable: a future project can compose `EmbeddedBackend` under an
 OpenAI/Ollama shim or something not-yet-imagined, and we'll expose it via PyO3 for
@@ -120,3 +120,5 @@ summarizer picks, the 3B entries the upper bound. (Remote backends —
 
 Replacing the **primary** model (a 27B/256k-context DGX workload doesn't fit in
 16 GB). This is the summarizer / small-auxiliary path only.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

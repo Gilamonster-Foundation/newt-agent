@@ -1,5 +1,9 @@
 # Crew vs. dynamic workflows: runner-agnostic orchestration + the floor/ceiling rule
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 **Status:** research / positioning note (Shawn Hartsock, 2026-06-22)
 
 **Related (external):** [`2605.18747-code-as-agent-harness.md`](./2605.18747-code-as-agent-harness.md)
@@ -103,3 +107,5 @@ it time-shares resident crew on a finite GPU fleet — the floor never needs it.
 we develop Phase 22, cross-link `/mode` (#554) here as the topology selector, and
 keep the orchestration logic **runner-agnostic**, so a plan written for the local
 floor lifts to the distributed ceiling unchanged.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

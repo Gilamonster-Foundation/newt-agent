@@ -101,7 +101,7 @@ are coherent** — some are mutually exclusive by construction:
   advisory) — *or* full-bash / yolo.
 - **Human gate:** supervised-free (a human gesture still gates high-consequence
   acts) — *or* autonomous (no human in the loop).
-- **Topology:** single — *or* crew — *or* mesh — *or* remote.
+- **Topology:** single — *or* flock — *or* mesh — *or* remote.
 
 The interactive permission UX (`allow once / session / permanently deny …`) is a
 **human-present** posture. A background worker has *no human to prompt* — so that
@@ -138,7 +138,7 @@ Everything in flight is a piece of this:
   lets a confined worker's network boundary be *legible* rather than an opaque
   failure — a precondition for handing it a bounded net grant.
 - **wyvern** (the headless, TUI-less, brush-locked flight tier) and the
-  **crew / mesh** runners are earlier gestures at the same idea: agents that are
+  **flock / mesh** runners are earlier gestures at the same idea: agents that are
   not the amphibious human-facing session, but confined workers dispatched into
   a bounded box.
 
@@ -181,3 +181,5 @@ Build agents by giving away exactly enough authority, to exactly the cheapest
 capable layer, inside a box the kernel enforces — and spend expensive cognition
 only where nothing cheaper can stand in. The container is the design; the tool is
 the payoff; the priced token is, at last, the ruler we measure it with.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

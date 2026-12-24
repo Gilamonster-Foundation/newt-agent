@@ -35,6 +35,7 @@ binary does; this file is not.
 | Why Newt exists | [`docs/vision.md`](./docs/vision.md) |
 | The invariants it keeps | [`docs/design-laws.md`](./docs/design-laws.md) |
 | Setup and backends | [`docs/guide/setup.md`](./docs/guide/setup.md) |
+| Plan execution and member migration | [Shepherd and flock](./docs/guide/flock.md) |
 | Confinement and `--full-access` | [`docs/guide/full-access.md`](./docs/guide/full-access.md) |
 | Saved workspace directories and permissions | [`docs/guide/workspace-settings.md`](./docs/guide/workspace-settings.md) |
 | Resume a saved conversation and read its transcript | [Conversation preview](./newt-tui/README.md#pick-up-a-saved-conversation) |
@@ -48,3 +49,5 @@ binary does; this file is not.
 ## License
 
 Apache-2.0. See [LICENSE](./LICENSE).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

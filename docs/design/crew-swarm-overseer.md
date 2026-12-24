@@ -1,5 +1,9 @@
 # Crew, swarm, and the overseer — the agent-as-instance architecture
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 > Status: design of record for the orchestration stack. Implementation tracked
 > across PRs #425 (crew), #468 (panel), #474/#477 (team), #478 (hosted dispatch),
 > #480 (roster composer), and **#479** (the agent-callable tools — in progress).
@@ -139,3 +143,5 @@ Shipped: crew, panel, team (+ per-subtask verify), hosted dispatch, roster compo
 trait in `newt-core`, mirroring `git_tool.rs`; the `with_team` toggle; the impl in
 `newt-cli` under attenuated caveats) — built remote-ready and caveat-carrying from
 the start. Empirical role priors arrive from the rig (#80) and feed the composer.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23

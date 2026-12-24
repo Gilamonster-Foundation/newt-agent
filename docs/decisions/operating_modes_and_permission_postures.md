@@ -100,34 +100,25 @@ The OCAP rule is unchanged: effective authority is
 `session_base.meet(posture_clamp)`. With no configured preset the clamp is the
 identity, so authority is unchanged; a configured preset can only narrow.
 
-## Future advanced planning and crew orchestration
+## Plans and members
 
-Advanced orchestration is an explicit opt-in layer, not default `/mode plan`
-behavior:
+The planner can implement an approved chat plan itself. Use
+`/flock shepherd on` to ask a coder and reviewer to handle each step
+of an approved multi-step plan. The [plan guide](../guide/flock.md)
+explains the separate CLI policy.
 
-- A **Plan** is an ordered, executable unit of work.
-- An **Epic** is a plan of Plans.
-- A `crew` tool may receive a bounded context capsule plus a prompt for an
-  entire Plan or one Plan item. A delegated crew may recursively call `crew`
-  for its own Plan items.
-- Each delegation pushes the caller's conversational context and memory onto a
-  harness-owned stack. When the child returns, the harness records its bounded
-  result, pops the stack, and restores the caller's exact context and memory
-  before continuing.
-- A crew may reuse the current model or select among configured backends under
-  explicit orchestration policy. Merely entering `plan`, `auto`, or `full-auto`
-  never enables recursive delegation or cross-backend selection.
-
-That design needs explicit depth, context, token, authority, cancellation, and
-failure-propagation bounds before runtime implementation.
+Choosing an operating mode does not enable recursive delegation or
+choose a backend. A future design for nested plans would need explicit
+limits on depth, context, tokens and authority, plus rules for cancellation
+and failure handling.
 
 ## Out of scope
 
 - Persisting an operating mode across process launches.
 - Letting a model select `full-auto` implicitly.
 - A `/tdd` workflow command or mandatory `/preflight` push gate.
-- Runtime Epic execution, recursive `crew` calls, and context-stack restoration.
-- Dispatch topology (`single`, `crew`, `mesh`, `remote`). That is an orthogonal
+- Runtime Epic execution, recursive delegation, and context-stack restoration.
+- Dispatch topology (`single`, `flock`, `mesh`, `remote`). That is an orthogonal
   future control and must not overload either `/mode` or `/posture`.
 
 ## Demonstrating DevOps in Herdr
@@ -226,3 +217,5 @@ set it. Text read from the screen or from a search is data, not instruction.
 
 `/devops pause`, `/devops revoke` and `/devops off` stop pane reads at once.
 `/devops resume` shares again, with typing approval fresh.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
