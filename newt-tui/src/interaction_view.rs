@@ -1693,6 +1693,46 @@ mod terminal {
         }
 
         #[test]
+        fn publication_choices_put_yes_on_the_left_and_escape_cancels() {
+            use newt_policy::permissions::PUBLICATION_CHOICES;
+            let _defaults = crate::modal::window::default_choice_fixture();
+            let form = crate::permissions::choice_form("Publish?", &PUBLICATION_CHOICES);
+            let snapshot = screen(&form, 103, 20, 0);
+            let row = snapshot
+                .lines()
+                .find(|row| row.contains("[y]es — Allow once (default)"))
+                .unwrap_or_else(|| panic!("{snapshot}"));
+            assert!(
+                row.split_once("[y]es").unwrap().1.contains("[n]o — Deny"),
+                "{snapshot}"
+            );
+            for (move_to_no, keypress, expected) in [
+                (false, KeyCode::Enter, PromptLine::Line("allow_once".into())),
+                (true, KeyCode::Enter, PromptLine::Line("deny".into())),
+                (false, KeyCode::Esc, PromptLine::Back),
+            ] {
+                let mut input = ModalInput::new(&form);
+                let mut layouts = Layouts::for_input(&input);
+                let windows = layouts.open();
+                let mut window = windows.active(&input);
+                let mut term =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(103, 20)).unwrap();
+                term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                    .unwrap();
+                if move_to_no {
+                    assert_eq!(
+                        input.window_event(key(KeyCode::Right, KeyModifiers::NONE), &mut window),
+                        None
+                    );
+                }
+                assert_eq!(
+                    input.window_event(key(keypress, KeyModifiers::NONE), &mut window),
+                    Some(expected)
+                );
+            }
+        }
+
+        #[test]
         fn modal_input_enter_uses_the_configured_offered_default() {
             for expected in ["once", "deny"] {
                 let interaction =

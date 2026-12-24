@@ -671,12 +671,34 @@ pub(crate) fn choice_form(
     question: &str,
     options: &[newt_policy::permissions::ChoiceSpec],
 ) -> SurfaceInteraction {
+    terminal_choice_form(question, options, PromptChoice::AllowOnce)
+}
+
+fn terminal_choice_form(
+    question: &str,
+    options: &[newt_policy::permissions::ChoiceSpec],
+    preference: PromptChoice,
+) -> SurfaceInteraction {
+    // A publication uses the ordinary terminal permission preference. Leave
+    // the order and initial selection of unrelated questions alone.
+    let publication = options == newt_policy::permissions::PUBLICATION_CHOICES;
+    let default = if publication && preference != PromptChoice::AllowOnce {
+        options
+            .iter()
+            .find(|option| option.id == PromptChoice::Deny.as_str())
+    } else {
+        options.first()
+    };
     let choices: Vec<ChoiceOption> = options
         .iter()
         .map(|option| ChoiceOption {
             id: OptionId::new(option.id).expect(WIRE_NAMES_ARE_OPTION_IDS),
             role: option.role,
-            label: option.label.to_string(),
+            label: if publication && Some(option) == default {
+                format!("{} (default)", option.label)
+            } else {
+                option.label.to_string()
+            },
             key: option.key.to_string(),
             aliases: Vec::new(),
         })
@@ -697,9 +719,9 @@ pub(crate) fn choice_form(
         ..InteractionDefinition::new(kind, question.to_string(), controls)
     };
     let interaction = SurfaceInteraction::blocking(definition);
-    match options.first() {
-        Some(first) => interaction
-            .with_default_option(OptionId::new(first.id).expect(WIRE_NAMES_ARE_OPTION_IDS)),
+    match default {
+        Some(option) => interaction
+            .with_default_option(OptionId::new(option.id).expect(WIRE_NAMES_ARE_OPTION_IDS)),
         None => interaction,
     }
 }
@@ -2314,7 +2336,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         // Same seam as `ask_question`: the session builds the form, whichever
         // surface owns the terminal renders and reads it, and the control
         // side effects stay here.
-        match ask_from_choices(self.ask_surface, question, options) {
+        let form = terminal_choice_form(question, options, self.state.terminal_default());
+        match ask_from_choices(self.ask_surface, &form) {
             HumanQuestionOutcome::Cancelled => {
                 self.apply_control(PromptChoice::Back);
                 HumanQuestionOutcome::Cancelled
@@ -2338,15 +2361,12 @@ fn ask_free_text(ask_surface: AskSurface<'_>, question: &str) -> HumanQuestionOu
     )
 }
 
-/// Ask for one of `options`. A blank submission is the default option, never
-/// an empty answer.
+/// Resolve an explicit blank submission to the displayed default.
 fn ask_from_choices(
     ask_surface: AskSurface<'_>,
-    question: &str,
-    options: &[newt_policy::permissions::ChoiceSpec],
+    interaction: &SurfaceInteraction,
 ) -> HumanQuestionOutcome {
-    let interaction = choice_form(question, options);
-    match present(ask_surface, &interaction) {
+    match present(ask_surface, interaction) {
         HumanQuestionOutcome::Answer(answer) => {
             // Rich menus submit an option id. Plain terminals submit the
             // typed key. Preserve unrecognized text for callers that take
@@ -2397,7 +2417,7 @@ impl newt_policy::PermissionGate for QuestionGate<'_> {
         question: &str,
         options: &[newt_policy::permissions::ChoiceSpec],
     ) -> HumanQuestionOutcome {
-        ask_from_choices(Some(self.0), question, options)
+        ask_from_choices(Some(self.0), &choice_form(question, options))
     }
 }
 

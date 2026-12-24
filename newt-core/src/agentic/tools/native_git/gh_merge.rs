@@ -4,7 +4,7 @@ use crate::agentic::PublicationRefusal;
 use crate::git_staging::{self as staging, MergeReceipt, Outcome};
 use crate::worktree_adoption::WorktreeSession;
 use crate::{ExecOutcome, TurnEndReason};
-use newt_policy::permissions::{ChoiceSpec, HumanQuestionOutcome};
+use newt_policy::permissions::{HumanQuestionOutcome, PUBLICATION_CHOICES};
 use serde_json::Value;
 
 const SYNTAX: &str = "expected standalone gh pr merge <number> with no flags";
@@ -136,23 +136,9 @@ tokio::task_local! {
 }
 
 pub(super) fn confirm(gate: &mut dyn PermissionGate, question: &str) -> bool {
-    use newt_interaction::SemanticRole;
-    // Blank submission defaults to the first choice, never to approval.
-    let options = [
-        ChoiceSpec {
-            id: "deny",
-            label: "no — Deny (default)",
-            key: "n",
-            role: SemanticRole::Deny,
-        },
-        ChoiceSpec {
-            id: "allow_once",
-            label: "yes — Allow once",
-            key: "y",
-            role: SemanticRole::Allow,
-        },
-    ];
-    matches!(gate.ask_choice(question, &options), HumanQuestionOutcome::Answer(id) if id == "allow_once")
+    // Only the surface can turn a deliberate Enter into an offered choice.
+    // A missing operator, dismissal or unrecognized answer still declines.
+    matches!(gate.ask_choice(question, &PUBLICATION_CHOICES), HumanQuestionOutcome::Answer(id) if id == "allow_once")
 }
 
 struct Pull<'a> {

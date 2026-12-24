@@ -602,7 +602,10 @@ interactive terminal does not approve a request. The setting grants no
 authority by itself and is saved as `[tui.permissions].prompt_default`.
 When that setting is absent, MCP connection prompts retain the older
 `mcp_net_prompt_default` preference. Ordinary executable and filesystem
-permission prompts use Allow once.
+permission prompts use Allow once. Interactive GitHub publication previews
+put **yes — Allow once** on the left and **no — Deny** on the right. They
+follow the same approval default. Each push, remote branch deletion and
+pull request still requires its own confirmation, even with network access.
 
 Permanent promotion shows every current session allow and asks **Are you sure?**
 with cancellation selected. Only that reviewed snapshot is saved; once-only
