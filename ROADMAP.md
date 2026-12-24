@@ -65,7 +65,7 @@ From `docs/design/hermes-audit-2026-07.md`, ADOPT tier, post-critique.
 | memory_fetch spill-loop check — **possible live bug, do first** | #1064 | Either failing test + exemption, or documented unrepresentable |
 | Guard canary self-tests + merge-base CI check | #1065 | Canaries attack the OCAP floor; weakening a guard = red test |
 | Loop/store hygiene: cooldown persistence, FTS repair ladder, `_turn_exit_reason`, flush-before-destructive | #1066 | Four small commits, one PR |
-| Footprint Ladder decision doc | #1067 | data file → steer TOML → crew role → MCP → core tool last |
+| Footprint Ladder decision doc | #1067 | data file → steer TOML → member role → MCP → core tool last |
 | NOTES.md write hygiene + negative-space taxonomy | #1068 | Pattern reused by #1076 in Phase 4 |
 | Recall bookends + automation-session tagging prerequisite | #1069 | Demotion (not exclusion) waits on tagging |
 | Summarizer hang / over-aggressive trigger fix | #979 | **Blocker for #1070**; pairs with #1019 (exit-time compression) |
@@ -202,7 +202,9 @@ client drives a remote Newt session black-box on a clean remote POSIX host).
 - Soft-archive tri-state (only if #1073's marker-handles proves
   insufficient, with the June security riders).
 - Scheduler/cron wake gate, mesh delivery-mirroring (parked by decision).
-- Background self-review as crew job (maintainer-discretion, behind a sweep).
+- Background self-review as a member task (maintainer-discretion, behind a sweep).
 - Hermes CONSIDER backlog not listed above (steer channel #952, recovery
   ladder, always-stream, context breakdown, skill-index gating, …) — lives
   in `docs/design/hermes-audit-2026-07.md` CONSIDER section.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
