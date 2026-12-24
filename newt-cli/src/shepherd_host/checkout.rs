@@ -156,8 +156,7 @@ mod tests {
         assert_eq!(repo, child);
         assert_eq!(base, pr_head);
         let member =
-            WorktreeWorkspace::create(dunce::simplified(&repo), "placement", &base, "true".into())
-                .unwrap();
+            WorktreeWorkspace::create(dunce::simplified(&repo), "placement", &base).unwrap();
         assert_eq!(git(member.path(), &["rev-parse", "HEAD"]).unwrap(), pr_head);
         let session = newt_core::worktree_adoption::WorktreeSession::default();
         session.record_shepherd_worktree(member.path(), "task", &repo);
