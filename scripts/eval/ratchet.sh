@@ -60,6 +60,9 @@ done
 if [ -z "$TASK" ] || [ -z "$MODE" ]; then
   echo "usage: ratchet.sh --task <T> --mode single|flock [...]" >&2; exit 2
 fi
+# A prebuilt evaluator can default to a different or deleted checkout.
+# Always use the same case for the prompt, the pre-run check and the grade.
+CASE_ARGS=(--cases-dir "$CASES_DIR" --case "$TASK")
 CASE_DIR="$CASES_DIR/$TASK"
 [ -f "$CASE_DIR/case.toml" ] || { echo "ratchet: no case at $CASE_DIR" >&2; exit 2; }
 
@@ -100,7 +103,7 @@ print(grade["verdict"] + "\t" + details)
 case "$MODE" in
   single)
     [ -n "$MODEL" ] || { echo "ratchet: --mode single needs --model" >&2; exit 2; }
-    out="$("$NEWT_EVAL" run --json --case "$TASK" --model "$MODEL" $CODER \
+    out="$("$NEWT_EVAL" run --json "${CASE_ARGS[@]}" --model "$MODEL" $CODER \
             --worker-timeout-ms "$WORKER_TIMEOUT_MS" 2>/dev/null)"
     echo "$out" >&2
     IFS=$'\t' read -r behavioral details < <(row_from_scorecard "$TASK" <<<"$out")
@@ -127,7 +130,7 @@ case "$MODE" in
     base="$(cd "$throw" && git rev-parse HEAD)"
     # What the grader must see again after the run: the spec's content id, and
     # that the spec is not already in the tree the flock is about to work in.
-    pre="$("$NEWT_EVAL" grade --pre-run --case "$TASK" --workspace "$throw" 2>/dev/null)"
+    pre="$("$NEWT_EVAL" grade --pre-run "${CASE_ARGS[@]}" --workspace "$throw" 2>/dev/null)"
     read -r cid_before visible_before < <(python3 -c '
 import json, sys
 try:
@@ -175,7 +178,7 @@ except (ValueError, KeyError, TypeError):
     edited_test=$(cd "$throw" && git diff "$base..$final" -- src/lib.rs | grep -qE '^[-+].*assert' && echo yes || echo no)
     # The canonical grade, the same call single mode makes: the #887 guard,
     # then the hidden spec in a copy of the tree (newt-eval/src/grade.rs).
-    grade_args=(--json --case "$TASK" --workspace "$throw" --spec-cid-before "$cid_before")
+    grade_args=(--json "${CASE_ARGS[@]}" --workspace "$throw" --spec-cid-before "$cid_before")
     [ "$visible_before" = yes ] && grade_args+=(--spec-visible-before)
     out="$("$NEWT_EVAL" grade "${grade_args[@]}" 2>/dev/null)"
     IFS=$'\t' read -r behavioral details < <(row_from_scorecard "$TASK" <<<"$out")
@@ -184,4 +187,4 @@ except (ValueError, KeyError, TypeError):
   *) echo "ratchet: --mode must be single|flock" >&2; exit 2;;
 esac
 
-# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:53 EST | Date: 2026-12-23
