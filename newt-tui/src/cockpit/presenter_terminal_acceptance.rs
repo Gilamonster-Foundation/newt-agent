@@ -1975,7 +1975,8 @@ fn acceptance_case() {
         let modal_delta = &while_modal[before_modal_round..];
         // The pure cleanup test pins this sequence; here the real terminal
         // must receive it before the dialog is painted.
-        let erase = modal_cleanup_bytes(expected_reservation.start).expect("modal erase bytes");
+        let erase = modal_cleanup_bytes(expected_reservation.start, cockpit.screen.rows)
+            .expect("modal erase bytes");
         let erase = String::from_utf8(erase).expect("erase bytes are UTF-8");
         let erased_at = modal_delta.find(&erase).unwrap_or_else(|| {
             panic!("the modal must erase the covered composer before painting its box: {modal_delta:?}")

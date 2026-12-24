@@ -359,6 +359,10 @@ pub(crate) fn rich_prompts_case() {
         folded.contains("reply underneath") && !folded.contains("| four"),
         "{folded}"
     );
+    assert!(
+        !p.screen.scrollback.reading(),
+        "folding returns to live output"
+    );
     let history = (1..=50)
         .map(|n| format!("history {n:02}\r\n"))
         .collect::<String>();
@@ -369,6 +373,32 @@ pub(crate) fn rich_prompts_case() {
         "a live scrollbar leaked onto the primary screen"
     );
     assert!(!p.screen.scrollback.reading());
+    // Framed history must work without mouse capture. A real Page Up
+    // starts navigation without stealing Up or Home from the editor.
+    p.capture_mouse(false).unwrap();
+    paint(&mut p);
+    keys(&mut p, b"\x1b[5~");
+    paint(&mut p);
+    assert!(p.screen.scrollback.reading());
+    let page = p.screen.scrollback.page[0].3;
+    keys(&mut p, b"\x1b[5~");
+    paint(&mut p);
+    let older = p.screen.scrollback.page[0].3;
+    assert!(older < page);
+    let before = tty.painted().len();
+    p.show(b"history 51\r\n").unwrap();
+    paint(&mut p);
+    resize(&mut p, 64, 20);
+    assert_eq!(p.screen.scrollback.page[0].3, older);
+    resize(&mut p, 80, 24);
+    assert_eq!(p.screen.scrollback.page[0].3, older);
+    assert!(!tty.painted()[before..].contains("\x1b[?1049l"));
+    keys(&mut p, b"\x1b[F");
+    paint(&mut p);
+    assert!(!p.screen.scrollback.reading());
+    assert_eq!(p.editor.draft(), "next own my draft");
+    p.capture_mouse(true).unwrap();
+    paint(&mut p);
     let tail = p.screen.tail.clone();
     let first = tty.painted().len();
     keys(&mut p, b"\x1b[<64;15;11M");
@@ -398,7 +428,7 @@ pub(crate) fn rich_prompts_case() {
         .last()
         .unwrap()
         .1
-        .starts_with(b"history 50"));
+        .starts_with(b"history 51"));
     assert_eq!(p.editor.draft(), "next own my draft");
     assert_eq!(p.screen.tail, tail);
     assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
@@ -408,6 +438,7 @@ pub(crate) fn rich_prompts_case() {
     // never reached Newt. Exercise real reports without a multiplexer.
     p.session.as_mut().unwrap().signal(Signal::Configure {
         sticky: false,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,

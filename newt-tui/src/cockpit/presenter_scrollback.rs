@@ -1,6 +1,5 @@
-//! A bounded reader with an optional fixed header. The primary screen
-//! keeps receiving normal terminal output. Only the reader's temporary
-//! screen can repaint rows that have already left the live viewport.
+//! Framed history and the temporary Docked reader share one bounded
+//! window. Only the reader may repaint rows already in native history.
 
 use super::*;
 use crate::cockpit::{folds::Window, session::Disclosure};
@@ -24,14 +23,20 @@ pub(super) struct Scrollback {
     // Distances above the last child output. No terminal bytes are saved.
     pub(super) prior_targets: Vec<(u16, u64)>,
     pub(super) active: bool,
+    // Suffix of the existing tail still due to the primary terminal.
+    pub(super) pending: usize,
     // None follows live output. An explicit offset holds the reader still.
     offset: Option<usize>,
     end: usize,
     bar: Option<Scrollbar>,
     grabbed: Option<Scrollbar>,
+    // Stable occurrence and display column within its original line.
     anchor: Option<(u64, usize)>,
     stale: bool,
     expanded: Option<u64>,
+    // Opening a prompt at the live end creates a temporary offset. Only
+    // navigation turns it into a reading position that survives folding.
+    expanded_from_live: bool,
     pub(super) targets: Vec<(u16, u64)>,
     pub(super) page: Vec<(u16, Row, bool, u64)>,
 }
@@ -42,19 +47,25 @@ impl Scrollback {
     }
 
     pub(super) fn resize(&mut self) {
-        self.stale = true;
+        self.invalidate();
         self.grabbed = None;
         self.bar = None;
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.stale = true;
     }
 
     pub(super) fn close(&mut self) {
         self.offset = None;
         self.expanded = None;
+        self.expanded_from_live = false;
         self.anchor = None;
         self.stale = true;
     }
 
     fn seek(&mut self, next: usize) {
+        self.expanded_from_live = false;
         self.anchor = None;
         self.stale = true;
         if next >= self.end && self.expanded.is_none() {
@@ -219,64 +230,79 @@ impl<W: Write> Screen<W> {
     /// Only controls emitted by the session can open a prompt. Preserve
     /// occurrence and wrapped row together while output arrives or reflows.
     fn read_page(&mut self, start: u16, width: usize) {
+        let height = usize::from(self.top - start);
         let base = self.tail_base - self.scrollback.older.len() as u64;
-        let mut lines = Vec::new();
-        let mut targets = Vec::new();
+        let anchor = self.scrollback.anchor;
+        let mut requested = anchor.map(|_| 0).or(self.scrollback.offset);
+        let mut total = 0usize;
+        let mut lines = VecDeque::new();
+        // Keep at most one page, even if a narrow pane wraps a long reply
+        // into thousands of lines. Until the anchor passes, keep a rolling
+        // suffix so the last page can still be filled after a resize.
+        let mut emit = |position, bytes, continues, target| {
+            if anchor.is_some_and(|at| position <= at) {
+                requested = Some(total);
+            }
+            if height > 0 && requested.is_none_or(|first| total < first.saturating_add(height)) {
+                if lines.len() == height {
+                    lines.pop_front();
+                }
+                lines.push_back((position, bytes, continues, target));
+            }
+            total += 1;
+        };
+        if base > 0 {
+            let note = clip_to_width(b"Earlier rows expired - F8 transcript", width);
+            emit((base - 1, 0), note, false, false);
+        }
         for (i, row) in self.scrollback.older.iter().chain(&self.tail).enumerate() {
             let at = base + i as u64;
-            if let Some(entry) = self.entry(at) {
-                if self.scrollback.expanded == Some(at) {
-                    if let Disclosure::Prompt(prompt) = entry {
-                        let rest = prompt
-                            .remaining(width.saturating_sub(5).max(1))
-                            .unwrap_or_else(|| Arc::from(["[prompt expired]".to_owned()]));
-                        let len = rest.len();
-                        let body = Window::prompt(rest, len).rows(width, false);
-                        lines.extend(
-                            body.into_iter()
-                                .enumerate()
-                                .map(|(n, bytes)| ((at, n), bytes, false)),
-                        );
-                        targets.push((lines.len() - 1, at));
-                        continue;
-                    }
+            let entry = self.entry(at);
+            if let Some(Disclosure::Prompt(prompt)) =
+                entry.filter(|_| self.scrollback.expanded == Some(at))
+            {
+                let rest = prompt
+                    .remaining(width.saturating_sub(5).max(1))
+                    .unwrap_or_else(|| Arc::from(["[prompt expired]".to_owned()]));
+                let len = rest.len();
+                let body = Window::prompt(rest, len).rows(width, false);
+                let last = body.len() - 1;
+                for (n, bytes) in body.into_iter().enumerate() {
+                    emit((at, n), bytes, false, n == last);
                 }
-                targets.push((lines.len(), at));
+                continue;
             }
-            lines.extend(
-                wrap_row(row, width)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, bytes)| ((at, n), bytes, n > 0)),
-            );
+            crate::cockpit::ansi::visit_wrapped_row(row, width, |column, bytes| {
+                emit(
+                    (at, column),
+                    bytes,
+                    column > 0,
+                    column == 0 && entry.is_some(),
+                );
+            });
         }
-        let height = usize::from(self.top - start);
-        let end = lines.len().saturating_sub(height);
+        let end = total.saturating_sub(height);
         let r = &mut self.scrollback;
         r.end = end;
-        let mut offset = r.offset.unwrap_or(end).min(end);
-        if let Some(anchor) = r.anchor {
-            offset = lines
-                .partition_point(|(pos, _, _)| *pos <= anchor)
-                .saturating_sub(1)
-                .min(end);
-        }
-        if offset == end && r.expanded.is_none() {
+        let offset = requested.unwrap_or(end).min(end);
+        if offset == end && r.expanded.is_none() && anchor.is_none() {
             r.offset = None;
-            r.anchor = None;
         } else if r.reading() {
             r.offset = Some(offset);
-            r.anchor = lines.get(offset).map(|line| line.0);
+            // Reflow can move the anchor inside its line. Keep its exact
+            // column so repeatedly resizing does not drift toward the start.
+            if r.anchor.is_none_or(|(at, _)| at < base) {
+                r.anchor = lines.front().map(|line| line.0);
+            }
         }
-        r.targets = targets
-            .into_iter()
-            .filter(|(i, _)| (offset..offset + height).contains(i))
-            .map(|(i, at)| (start + (i - offset) as u16, at))
-            .collect();
-        r.page = (start..self.top)
-            .zip(lines.into_iter().skip(offset))
-            .map(|(y, ((at, _), row, continues))| (y, row, continues, at))
-            .collect();
+        r.targets.clear();
+        r.page.clear();
+        for (y, ((at, _), row, continues, target)) in (start..self.top).zip(lines) {
+            if target {
+                r.targets.push((y, at));
+            }
+            r.page.push((y, row, continues, at));
+        }
         r.bar = Scrollbar::new(
             Axis::Vertical,
             newtui::layout::Rect {
@@ -340,8 +366,13 @@ impl<W: Write> Screen<W> {
             entry @ (Disclosure::Initialization | Disclosure::Decision(_)) => Some(entry.clone()),
             Disclosure::Prompt(_) => {
                 let r = &mut self.scrollback;
+                if r.expanded == Some(at) && r.expanded_from_live {
+                    r.close();
+                    return None;
+                }
                 r.expanded = (r.expanded != Some(at)).then_some(at);
                 if r.offset.is_none() {
+                    r.expanded_from_live = true;
                     // A short quote should still fit above the last reply.
                     // A long one should start at its preview, not its end.
                     let lead = r.page.iter().position(|p| p.0 == row).unwrap_or(0);
@@ -360,7 +391,7 @@ impl Presenter {
     pub(super) fn use_reader(&mut self, editor: u16, status: u16) -> io::Result<bool> {
         let screen = &mut self.screen;
         let initial = screen.tail_base == 0 && screen.tail.is_empty() && screen.covered.is_empty();
-        let active = self.mouse.is_some()
+        let active = !self.mouse_handed_back
             && !self.chat_inactive
             && self.closing.is_none()
             && screen.cols >= 4
@@ -373,12 +404,11 @@ impl Presenter {
                 !s.starting()
                     && !s.inspecting()
                     && height > 0
+                    && (self.mouse.is_some() || s.pinned())
                     && (screen.scrollback.reading()
                         || (s.top_rows() != 0
-                            && (initial
-                                || (s.pinned()
-                                    && self.turn.is_none()
-                                    && screen.overflows(height)))))
+                            && ((initial && self.mouse.is_some())
+                                || (s.pinned() && screen.overflows(height)))))
             });
         // Before the first turn the entire area above the editor is
         // transient, even with a scrolling banner. A vertical shrink can
@@ -406,7 +436,8 @@ impl Presenter {
         };
         if self.chat_inactive
             || self.closing.is_some()
-            || self.mouse.is_none()
+            || self.mouse_handed_back
+            || (self.mouse.is_none() && (!session.pinned() || matches!(event, Event::Mouse(_))))
             || session.starting()
             || session.inspecting()
         {
@@ -466,7 +497,14 @@ impl Presenter {
                     return Ok(false);
                 }
             }
-            Event::Key(key) if reading && key.kind == KeyEventKind::Press => {
+            Event::Key(key)
+                if key.kind == KeyEventKind::Press
+                    && (reading
+                        || (session.pinned()
+                            && self.screen.scrollback.active
+                            && key.code == KeyCode::PageUp
+                            && key.modifiers.is_empty())) =>
+            {
                 let page = self
                     .screen
                     .scrollback

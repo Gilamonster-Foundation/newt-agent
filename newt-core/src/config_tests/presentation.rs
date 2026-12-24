@@ -144,6 +144,17 @@ fn live_session_defaults_to_docked_and_can_pin_the_banner() {
     assert!(TuiConfig::default().scroll_banner);
     let framed: TuiConfig = toml::from_str("scroll_banner = false").unwrap();
     assert!(!framed.scroll_banner);
+    assert_eq!(framed.header_size, HeaderSize::Full);
+    for (name, size) in [
+        ("full", HeaderSize::Full),
+        ("compact", HeaderSize::Compact),
+        ("one-line", HeaderSize::OneLine),
+    ] {
+        let cfg: TuiConfig = toml::from_str(&format!("header_size = {name:?}")).unwrap();
+        assert_eq!(cfg.header_size, size);
+        assert!(cfg.scroll_banner, "a size alone must not opt into Framed");
+    }
+    assert!(toml::from_str::<TuiConfig>("header_size = 'bogus'").is_err());
     assert_eq!(defaults.spill_window_percent, 40);
     let scroll: TuiConfig =
         toml::from_str("scroll_banner = true\nspill_window_percent = 60").unwrap();

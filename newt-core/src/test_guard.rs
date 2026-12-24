@@ -86,6 +86,8 @@ const ENV_KEYS: &[&str] = &[
     // the fourth) had been absent since the fields landed.
     "NEWT_DIALOG_LAYOUT",
     "NEWT_DIALOG_STYLE",
+    "NEWT_TUI_PRESENTATION",
+    "NEWT_HEADER_SIZE",
     "NEWT_EDIT_MODE",
     "NEWT_THINKING",
     "NEWT_NUDGE",

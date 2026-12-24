@@ -70,6 +70,37 @@ impl Banner {
 }
 
 impl<W: Write> Screen<W> {
+    /// When the entire body belongs to Newt we can restore the banner
+    /// and layout padding as well. Otherwise leave older shell rows alone.
+    pub(super) fn review_start(&self) -> u16 {
+        let body = self
+            .top
+            .saturating_sub(self.banner.height())
+            .saturating_sub(self.padding);
+        let owned = visible_tail(&self.tail, self.cols, body).count() as u16;
+        if owned == body {
+            0
+        } else {
+            self.top - owned
+        }
+    }
+
+    /// Keep the latest rows above the question. Never copy earlier native
+    /// scrollback into the space occupied by a header or layout padding.
+    pub(super) fn paint_review_history(&mut self, from: u16, end: u16) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        erase_block(&mut bytes, from, self.rows)?;
+        let header = self.banner.height();
+        if from == 0 && end >= header {
+            self.banner.paint(&mut bytes, header)?;
+        }
+        let body = self.top.saturating_sub(header).saturating_sub(self.padding);
+        let first = from.max(header).max(end.saturating_sub(body));
+        bytes.extend(reveal_region(&self.tail, self.cols, first..end, 0)?);
+        self.tty.write_all(&bytes)?;
+        self.tty.flush()
+    }
+
     /// Discard only known layout rows. Native history may already hold
     /// part of a conversation and has no way to take a blank line back.
     /// Callers that have lifted the header pass zero for `start`.

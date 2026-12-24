@@ -410,7 +410,7 @@ struct ModalReservation {
     /// Releasing moves the block back here, so the next transcript insert fills the rows
     /// the panel covered instead of leaving them blank in scrollback.
     transcript_end: u16,
-    /// First row owned by a resized review. Restore history from here
+    /// First row the review may repaint. Restore history from here
     /// on close, leaving any shell output above Newt untouched.
     redraw_from: Option<u16>,
 }
@@ -456,26 +456,22 @@ fn reclaimed_top(reservation: &ModalReservation, block_h: u16, screen_rows: u16)
 /// and clear the modal's own rows.
 fn modal_reserve_bytes(top: u16, screen_rows: u16, plan: &ModalReservation) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    queue!(
-        buf,
-        crossterm::cursor::Hide,
-        MoveTo(0, top),
-        Clear(ClearType::FromCursorDown)
-    )?;
+    queue!(buf, crossterm::cursor::Hide)?;
+    erase_block(&mut buf, top, screen_rows)?;
     let covered_transcript = top.saturating_sub(plan.start);
     if covered_transcript > 0 {
         queue!(buf, MoveTo(0, screen_rows.saturating_sub(1)))?;
         buf.extend(std::iter::repeat_n(b'\n', covered_transcript as usize));
     }
-    queue!(buf, MoveTo(0, plan.start), Clear(ClearType::FromCursorDown))?;
+    erase_block(&mut buf, plan.start, screen_rows)?;
     Ok(buf)
 }
 
 /// Clear the window's whole reservation, including rows above the editor's
 /// fixed viewport, while retaining the transcript above it.
-fn modal_cleanup_bytes(start: u16) -> io::Result<Vec<u8>> {
+fn modal_cleanup_bytes(start: u16, rows: u16) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    queue!(buf, MoveTo(0, start), Clear(ClearType::FromCursorDown))?;
+    erase_block(&mut buf, start, rows)?;
     Ok(buf)
 }
 
@@ -547,23 +543,24 @@ impl<W: Write> Screen<W> {
         #[cfg(feature = "live-spill")]
         self.make_room(requested.min(self.rows))?;
         self.moved_cursor()?;
-        let plan = plan_modal_reservation(self.top, self.rows, requested);
+        let mut plan = plan_modal_reservation(self.top, self.rows, requested);
         self.tty.hold()?;
-        let buf = self.reserve_under_banner(&plan)?;
-        self.tty.write_all(&buf)?;
-        self.tty.flush()?;
+        // On a bottom-anchored screen, scrolling to open a question makes
+        // the displaced rows irretrievable without duplicating native history.
+        // Borrow our own rows just as a resized review does. A foreground
+        // command or pre-session shell output still needs real scrolling.
+        let from = self.review_start();
+        if self.anchor_footer && plan.start < self.top && plan.start >= from {
+            plan.transcript_end = self.top;
+            plan.redraw_from = Some(from);
+            self.paint_review_history(from, plan.start)?;
+        } else {
+            let buf = self.reserve_under_banner(&plan)?;
+            self.tty.write_all(&buf)?;
+            self.tty.flush()?;
+        }
         self.term.clear()?;
         Ok(plan)
-    }
-
-    /// Dragging and zooming temporarily change how much history we can see.
-    /// Keep the opening reservation so repeated drags never feed the same
-    /// lines into scrollback, and closing restores the original transcript.
-    fn paint_review_history(&mut self, from: u16, end: u16) -> io::Result<()> {
-        let mut bytes = modal_cleanup_bytes(from)?;
-        bytes.extend(reveal_bytes(&self.tail, self.cols, end, 0)?);
-        self.tty.write_all(&bytes)?;
-        self.tty.flush()
     }
 
     /// Park the cursor on a blocking window's top row. Not [`Self::moved_cursor`]: an inline
@@ -586,7 +583,7 @@ impl<W: Write> Screen<W> {
             self.paint_review_history(from, reservation.transcript_end)?;
         } else {
             self.tty
-                .write_all(&modal_cleanup_bytes(reservation.start)?)?;
+                .write_all(&modal_cleanup_bytes(reservation.start, self.rows)?)?;
             self.tty.flush()?;
         }
         if self.anchor_footer {
@@ -659,6 +656,20 @@ impl<W: Write> Screen<W> {
     /// re-seats the block viewport at its new top. All arithmetic, no queries —
     /// see the module docs.
     fn insert_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
+        // Keep a reader on its current page while output arrives. These
+        // rows already have their final occurrence IDs. Publish them once
+        // when returning to the primary screen, or before any can expire.
+        #[cfg(feature = "live-spill")]
+        if self.inspection.is_some()
+            && self.scrollback.active
+            && self.scrollback.pending + rows.len() <= TAIL_ROWS
+        {
+            self.scrollback.pending += rows.len();
+            self.tail.extend(rows);
+            self.trim_tail();
+            self.scrollback.invalidate();
+            return Ok(());
+        }
         self.primary()?;
         self.uncover()?;
         self.write_rows(rows)
@@ -1248,7 +1259,17 @@ fn visible_tail(tail: &VecDeque<Row>, cols: u16, top: u16) -> impl Iterator<Item
 /// already on screen, so rows this screen did not write (the shell's, before the
 /// session) are never painted over. The repainted rows are in scrollback as well.
 fn reveal_bytes(tail: &VecDeque<Row>, cols: u16, top: u16, shown: u16) -> io::Result<Vec<u8>> {
-    let phys: Vec<Row> = visible_tail(tail, cols, top).collect();
+    reveal_region(tail, cols, 0..top, shown)
+}
+
+fn reveal_region(
+    tail: &VecDeque<Row>,
+    cols: u16,
+    region: std::ops::Range<u16>,
+    shown: u16,
+) -> io::Result<Vec<u8>> {
+    let top = region.end;
+    let phys: Vec<Row> = visible_tail(tail, cols, top.saturating_sub(region.start)).collect();
     let mut buf = Vec::new();
     if phys.len() <= usize::from(shown) {
         return Ok(buf);
@@ -2526,7 +2547,7 @@ impl Presenter {
             r.transcript_end - owned as u16
         });
         let start = self.screen.rows.saturating_sub(requested);
-        if from > 0 && start < r.transcript_end {
+        if start < from {
             // Lifting the transcript would cover pre-session shell output.
             // Preserve it in scrollback through the ordinary reservation.
             self.screen.release_modal(r)?;
@@ -2549,7 +2570,9 @@ impl Presenter {
         let (cols, height) = self.screen.terminal_size()?;
         self.capture.resize(cols, height);
         let from = rows.reservation.as_ref().map_or(0, |r| r.start);
-        self.screen.tty.write_all(&modal_cleanup_bytes(from)?)?;
+        self.screen
+            .tty
+            .write_all(&modal_cleanup_bytes(from, height)?)?;
         self.screen.tty.flush()
     }
 
@@ -2598,7 +2621,7 @@ impl Presenter {
             return self.resize_to(cols, rows, measured);
         };
         // A narrower inline dialog may have expanded above its old top.
-        self.screen.tty.write_all(&modal_cleanup_bytes(0)?)?;
+        self.screen.tty.write_all(&modal_cleanup_bytes(0, rows)?)?;
         self.screen.tty.flush()?;
         // Reclaim before the resize re-anchors the block (it rebuilds the viewport).
         self.screen.reclaim_modal_rows(reservation);
@@ -4345,8 +4368,9 @@ mod tests {
         for r in reservation.start..rows {
             stream.push_str(&format!("\x1b[{};1HPANEL", r + 1));
         }
-        stream
-            .push_str(&String::from_utf8(modal_cleanup_bytes(reservation.start).unwrap()).unwrap());
+        stream.push_str(
+            &String::from_utf8(modal_cleanup_bytes(reservation.start, rows).unwrap()).unwrap(),
+        );
         let new_top = reclaimed_top(&reservation, block_h, rows);
         let (insert, _) = render_insert(new_top, block_h, rows, &[b"NEXT".to_vec()]).unwrap();
         stream.push_str(&String::from_utf8(insert).unwrap());
@@ -4406,8 +4430,47 @@ mod tests {
     }
 
     #[test]
+    fn full_height_modal_cleanup_does_not_archive_the_dialog() {
+        let mut expected = Vec::new();
+        erase_block(&mut expected, 0, 24).unwrap();
+        assert_eq!(modal_cleanup_bytes(0, 24).unwrap(), expected);
+    }
+
+    /// Ground full_height_modal_cleanup_does_not_archive_the_dialog in
+    /// tmux when a shell still owns part of the primary screen.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_full_height_modal_leaves_only_shell_output_in_native_history() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut s = screen_on((term.tty(), term.tty()), 80, 24, 21, 3, &[], (0, 22));
+        s.anchor_footer = true;
+        term.write("\x1b[1;1Hshell-marker");
+        let panel = s.reserve_modal_rows(24).unwrap();
+        execute!(
+            s.tty,
+            MoveTo(0, 0),
+            crossterm::style::Print("transient-modal")
+        )
+        .unwrap();
+        assert_eq!(
+            term.screen(|r| r[0] == "transient-modal")[0],
+            "transient-modal"
+        );
+        s.release_modal(&panel).unwrap();
+        s.tty.release().unwrap();
+        term.write("\x1b[22;1Hafter-modal");
+        let saved = term.history(|r| r.iter().any(|l| l == "after-modal"));
+        assert!(saved.iter().any(|l| l == "after-modal"));
+        assert_eq!(saved.iter().filter(|l| *l == "shell-marker").count(), 1);
+        assert!(!saved.iter().any(|l| l == "transient-modal"), "{saved:?}");
+    }
+
+    #[test]
     fn modal_cleanup_clears_outside_the_fixed_chat_viewport() {
-        let cleanup = modal_cleanup_bytes(6).expect("cleanup bytes");
+        let cleanup = modal_cleanup_bytes(6, 24).expect("cleanup bytes");
         let mut expected = Vec::new();
         queue!(expected, MoveTo(0, 6), Clear(ClearType::FromCursorDown)).expect("expected bytes");
         assert_eq!(cleanup, expected);

@@ -65,6 +65,7 @@ pub(crate) enum Signal {
     Plan(plan::Reader),
     Configure {
         sticky: bool,
+        header: newt_core::config::HeaderSize,
         percent: u8,
         preview: u16,
         color: ColorMode,
@@ -125,6 +126,7 @@ impl Preamble {
 
 pub(super) struct Session {
     brand: banner::Brand,
+    header: newt_core::config::HeaderSize,
     ui: Runtime,
     focus_keys: Keymap<KeyCode, &'static str>,
     layout_path: Option<std::path::PathBuf>,
@@ -152,6 +154,7 @@ impl Session {
         focus_keys.bind(KeyCode::F(8), TRANSCRIPT);
         Self {
             brand: banner::Brand::load(),
+            header: Default::default(),
             ui: Runtime::new(layout::BUILTIN.clone(), PROMPT),
             focus_keys,
             layout_path: None,
@@ -179,11 +182,13 @@ impl Session {
             Signal::Plan(read) => self.plan.read = Some(read),
             Signal::Configure {
                 sticky,
+                header,
                 percent,
                 preview,
                 color,
             } => {
                 self.color = color;
+                self.header = header;
                 self.configure(sticky, percent, preview);
             }
             Signal::Finish(phase) => {
@@ -371,7 +376,7 @@ impl Session {
         let banner = if self.reading_history() && !initialization {
             1
         } else {
-            self.brand.height(cols, rows)
+            self.brand.height(cols, rows, self.header)
         };
         let pinned = self.pinned();
         let metrics = &mut self.inputs.metrics;

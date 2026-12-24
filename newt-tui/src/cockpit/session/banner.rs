@@ -2,7 +2,7 @@
 use super::{plain_cells, Phase, Session, HISTORY, PLAN};
 use crate::brand;
 use crate::cockpit::ansi::artwork_row;
-use newt_core::ColorMode;
+use newt_core::{config::HeaderSize, ColorMode};
 use newtui::interface::{Control, Pin};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -44,10 +44,10 @@ impl Brand {
         }
     }
 
-    pub(super) fn height(&self, cols: u16, rows: u16) -> usize {
-        if cols >= 56 && rows >= 21 && !self.logo.is_empty() {
+    pub(super) fn height(&self, cols: u16, rows: u16, size: HeaderSize) -> usize {
+        if size == HeaderSize::Full && cols >= 56 && rows >= 21 && !self.logo.is_empty() {
             usize::from(LOGO_ROWS)
-        } else if cols >= 30 && rows >= 10 {
+        } else if size != HeaderSize::OneLine && cols >= 30 && rows >= 10 {
             3
         } else {
             1

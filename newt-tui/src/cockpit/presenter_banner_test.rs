@@ -4,6 +4,93 @@ use super::super::tests::{
 };
 use super::*;
 
+/// Closing two successive approvals over a full table must not trade any
+/// visible rows for layout padding or archive another copy of the table.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn inline_approval_restores_the_visible_transcript() {
+    let (mut screen, log) = screen_with_block(103, 57, 54, 3, &[], (0, 55));
+    screen.anchor_footer = true;
+    screen
+        .tail
+        .extend((0..80).map(|i| format!("T{i:02}").into_bytes()));
+    for rows in [23, 39, 57] {
+        let panel = screen.reserve_modal_rows(rows).unwrap();
+        screen.release_modal(&panel).unwrap();
+        screen.tty.release().unwrap();
+        assert_eq!(screen.padding, 0, "closing a {rows}-row question");
+        assert_eq!(screen.top, 54);
+        assert_eq!(screen.tail.len(), 80);
+    }
+    let output = log.text();
+    assert!(!output.contains('\n'), "a modal archived transcript rows");
+    assert!(output.contains("T26") && output.contains("T79"));
+    assert!(!output.contains("T25"), "duplicated native history");
+}
+
+/// A previous shell owns the rows above this short suffix. A small
+/// approval fits, but a tall one has to leave those bytes to the terminal.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn inline_approval_borrows_only_the_suffix_newt_owns() {
+    let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 22));
+    s.anchor_footer = true;
+    s.tail
+        .extend((0..6).map(|i| format!("T{i:02}").into_bytes()));
+    let panel = s.reserve_modal_rows(8).unwrap();
+    assert_eq!(panel.redraw_from, Some(15));
+    s.release_modal(&panel).unwrap();
+    s.tty.release().unwrap();
+    assert!(!log.text().contains('\n'));
+    let panel = s.reserve_modal_rows(15).unwrap();
+    assert!(panel.redraw_from.is_none());
+    s.release_modal(&panel).unwrap();
+    s.tty.release().unwrap();
+    assert!(log.text().contains('\n'));
+}
+
+/// Ground inline_approval_restores_the_visible_transcript in tmux's
+/// primary screen and scrollback. The gap was visible only at the live end.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+#[ignore = "real tmux terminal; weekly/release real-resource tier"]
+fn a_real_terminal_keeps_table_rows_together_after_inline_approvals() {
+    let Some(term) = RealTerminal::open() else {
+        return;
+    };
+    let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 21, 3, &[], (0, 22));
+    screen.anchor_footer = true;
+    let mut expected: Vec<_> = (0..40).map(|i| format!("T{i:02}")).collect();
+    screen
+        .insert_rows(expected.iter().map(|s| s.as_bytes().to_vec()).collect())
+        .unwrap();
+    for height in [13, 22, 24] {
+        let panel = screen.reserve_modal_rows(height).unwrap();
+        execute!(
+            screen.tty,
+            MoveTo(0, panel.start),
+            crossterm::style::Print("approval")
+        )
+        .unwrap();
+        let during = term.screen(|r| r[usize::from(panel.start)] == "approval");
+        if panel.start > 0 {
+            assert_eq!(
+                during[usize::from(panel.start - 1)],
+                *expected.last().unwrap()
+            );
+        }
+        screen.release_modal(&panel).unwrap();
+        screen.tty.release().unwrap();
+        let next = format!("T{height} done");
+        screen.insert_rows(vec![next.as_bytes().to_vec()]).unwrap();
+        expected.push(next);
+        let shown = term.screen(|r| r[20] == *expected.last().unwrap());
+        assert_eq!(&shown[..21], &expected[expected.len() - 21..]);
+        let history = term.history(|_| true);
+        assert_eq!(transcript_rows(&history), expected);
+    }
+}
+
 /// Restoring a pinned header after writing one row into the space it
 /// vacated overwrote the first transcript line instead of scrolling it.
 #[test]
@@ -13,6 +100,7 @@ fn header_reclaims_padding_before_scrolling_the_next_row() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,
@@ -47,6 +135,7 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -100,6 +189,7 @@ fn a_real_terminal_commits_initialization_without_layout_padding() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -203,6 +293,7 @@ fn a_real_terminal_pins_or_releases_the_header_without_losing_replies() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -343,6 +434,7 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: false,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,

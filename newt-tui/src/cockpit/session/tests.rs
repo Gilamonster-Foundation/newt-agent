@@ -120,6 +120,7 @@ fn narrow_banner_uses_the_measured_body_and_keeps_input_at_the_bottom() {
         let mut s = Session::new(true);
         s.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: ColorMode::Mono,

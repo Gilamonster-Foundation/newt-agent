@@ -238,6 +238,14 @@ impl<W: Write> Screen<W> {
         let Some(saved) = self.inspection.take() else {
             return Ok(());
         };
+        #[cfg(feature = "live-spill")]
+        let pending = {
+            let count = std::mem::take(&mut self.scrollback.pending);
+            self.tail
+                .split_off(self.tail.len() - count)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
         let (cols, rows) = (self.cols, self.rows);
         drop(saved.guard);
         #[cfg(feature = "live-spill")]
@@ -264,7 +272,12 @@ impl<W: Write> Screen<W> {
         } else if saved.parked > 0 {
             self.restore_footer(saved.top - saved.parked)?;
         }
-        self.rebuild_term()
+        self.rebuild_term()?;
+        #[cfg(feature = "live-spill")]
+        if !pending.is_empty() {
+            self.write_rows(pending)?;
+        }
+        Ok(())
     }
 
     pub(super) fn primary_cursor(&mut self) -> Option<(u16, u16)> {

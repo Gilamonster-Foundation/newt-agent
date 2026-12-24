@@ -3099,15 +3099,28 @@ fn session_body(
         Err(e) => anyhow::bail!("config resolution failed: {e:#}; no session was started"),
     };
     #[cfg(all(unix, feature = "rich-tui"))]
-    {
-        let tui = resolve_tui(&cfg).unwrap_or_default();
-        startup(crate::cockpit::session::Signal::Configure {
-            sticky: !tui.scroll_banner,
-            percent: tui.spill_window_percent,
-            preview: tui.prompt_preview_rows,
-            color: crate::color::resolve_color_mode(&|key| std::env::var(key).ok(), tui.color),
-        });
-    }
+    let mut last_frame = None;
+    #[cfg(all(unix, feature = "rich-tui"))]
+    let mut configure_frame = |cfg: &newt_core::Config| {
+        let tui = resolve_tui(cfg).unwrap_or_default();
+        let (sticky, header) = crate::settings_form::frame_preferences(&tui);
+        let percent = tui.spill_window_percent;
+        let preview = tui.prompt_preview_rows;
+        let color = crate::color::resolve_color_mode(&|key| std::env::var(key).ok(), tui.color);
+        let frame = (sticky, header, percent, preview, color);
+        if last_frame != Some(frame) {
+            startup(crate::cockpit::session::Signal::Configure {
+                sticky,
+                header,
+                percent,
+                preview,
+                color,
+            });
+            last_frame = Some(frame);
+        }
+    };
+    #[cfg(all(unix, feature = "rich-tui"))]
+    configure_frame(&cfg);
     // The active profile is resolved just below, AFTER the model is known — a
     // `--bundle`/inferred bundle picks its profile from the model id.
 
@@ -9397,6 +9410,8 @@ fn session_body(
                                 }
                             }
                             reresolve(&mut cfg, color, verbose);
+                            #[cfg(all(unix, feature = "rich-tui"))]
+                            configure_frame(&cfg);
                             // Ordinary Apply returns before the typed slash-command
                             // refresh. Update the live route and editor here too.
                             let _ = refresh_backend(
@@ -10126,6 +10141,8 @@ fn session_body(
                     // Permissions can only NARROW within a session; a widening
                     // request is clamped (restart to widen — see SessionCapability).
                     reresolve(&mut cfg, color, verbose);
+                    #[cfg(all(unix, feature = "rich-tui"))]
+                    configure_frame(&cfg);
                     refresh_prompt_override!();
                     // Ephemeral is a session-wide decision (17.7): a config
                     // refresh never re-grows a store handle mid-session.

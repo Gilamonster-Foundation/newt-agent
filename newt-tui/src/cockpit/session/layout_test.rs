@@ -115,6 +115,7 @@ fn explicit_file_supplies_layout_while_the_host_owns_readiness_and_color() {
     s.load_layout(&path).unwrap();
     s.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 21,
         preview: 9,
         color: ColorMode::Mono,
@@ -273,6 +274,41 @@ fn a_live_layout_can_pin_or_release_the_session_header() {
         assert_eq!(s.top_rows(), height);
         assert_eq!(s.pinned(), height != 0);
         assert_eq!(s.ui.focused(), Some(PROMPT));
+    }
+}
+
+/// A manual maximum may step down under pressure, then recover.
+#[test]
+fn framed_header_size_limits_and_restores_the_live_view() {
+    use newt_core::config::HeaderSize::{Compact, Full, OneLine};
+    let mut s = Session::new(false);
+    s.transition(Phase::Ready);
+    s.finished_lines();
+    for (header, desired) in [(Full, 8), (Compact, 3), (OneLine, 1), (Full, 8)] {
+        s.signal(Signal::Configure {
+            sticky: true,
+            header,
+            percent: 40,
+            preview: 3,
+            color: ColorMode::Mono,
+        });
+        for (cols, rows, expected) in [
+            (103, 57, desired),
+            (42, 16, desired.min(3)),
+            (22, 9, 1),
+            (15, 6, 0),
+            (103, 57, desired),
+        ] {
+            s.measure(cols, rows, 3);
+            assert_eq!(s.top_rows(), expected, "{header:?} at {cols}x{rows}");
+            let lines = s.banner_lines("local", true);
+            assert_eq!(lines.len(), usize::from(expected));
+            if expected > 0 {
+                assert!(lines
+                    .iter()
+                    .any(|line| line.to_string().contains("working")));
+            }
+        }
     }
 }
 
