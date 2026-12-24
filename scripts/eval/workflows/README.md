@@ -1,7 +1,7 @@
 # Eval analysis workflows — canonical templates
 
 The `*.workflow.js` files here are the **canonical, committed form** of the
-crew-eval analysis suite (issue #805). They are Claude Code dynamic-workflow
+flock evaluation suite (issue #805). They are Claude Code dynamic-workflow
 scripts, but they live *here* — not in `.claude/` — so that a fresh machine
 reconstitutes them from the repo alone:
 
@@ -10,7 +10,7 @@ scripts/eval/workflows/install.sh          # -> <repo>/.claude/workflows/ (gener
 scripts/eval/workflows/install.sh --user   # -> ~/.claude/workflows/ (all projects)
 ```
 
-After install they run as `/sweep-analyze`, `/ab-gate`, `/crew-autopsy`,
+After install they run as `/sweep-analyze`, `/ab-gate`, `/flock-autopsy`,
 `/propose-verify`, `/grade-spec-author`. Claude Code is **one renderer** of
 this methodology, not a dependency: everything load-bearing below is data +
 method you can execute by hand, in CI, or from a future newt-native
@@ -52,12 +52,10 @@ fail-stop; nothing-to-land; end-state-verify-on-intermediate-leaf;
 worker-ignores-scope; worker-spurious-edits; planner-over-decomposition;
 grading-integrity — plus `ops-noise` (excluded from denominators) and `other`.
 
-**The inertness oracle** (what killed five plausible fixes in #802 §4a): the
-ratchet grades the `crew/* | tail -1` tree against the hidden spec;
-`plan_rc`/exit codes are diagnostics. A proposal that only changes reporting
-moves zero cells. Every `/propose-verify` verifier is calibrated with the five
-rejections (fail-soft exit codes, plan_rc flip, per-leaf compile-gate,
-single-vs-crew router, run.complete flip) and must set `inert_on_grade`.
+**Check the proposed effect against the grader.** The current ratchet
+accepts a completed result at the recorded `flock/*` commit, or the baseline
+when no step changed it. Earlier proposals assumed a different rule. Inspect
+the effect on completion and the graded files before setting `inert_on_grade`.
 
 **Adversarial verification as the default shape:** find → try-to-refute →
 only-confirmed-survives. Classifications below a confidence floor get a
@@ -67,7 +65,7 @@ deterministic replay corpus; proposals must survive an inertness check.
 ## The improvement loop
 
 ```
-sweep.sh (detached, n>=5)  ->  /sweep-analyze  ->  /crew-autopsy  ->  /propose-verify
+sweep.sh (detached, n>=5)  ->  /sweep-analyze  ->  /flock-autopsy  ->  /propose-verify
                                                                             |
    /grade-spec-author (whenever a rung is PASS?gameable)                    v
                                                               implement lever (branch)
@@ -84,3 +82,5 @@ Inherited from `RATCHET.md`: model **names** only; no hosts, IPs, usernames,
 or `$HOME` paths in these templates or in anything they write under
 `results/` / `docs/`. Endpoints live in the operator's local `~/.newt`
 config and are passed as runtime environment only.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
