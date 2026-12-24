@@ -44,6 +44,15 @@ pub(crate) fn rich_startup_case() {
     presenter
         .handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
         .unwrap();
+    presenter
+        .handle_request(SurfaceRequest::Resume(crate::resume_preview::Notice::new(
+            "Resumed fixture".into(),
+            &[newt_core::ConversationTurn::new(
+                "last request",
+                "last reply",
+            )],
+        )))
+        .unwrap();
     assert!(presenter.session.as_ref().unwrap().inspecting());
     assert!(presenter.editor.draft().is_empty());
     assert_eq!(presenter.queued.len(), 0);
@@ -76,6 +85,10 @@ pub(crate) fn rich_startup_case() {
         assert!(presenter.session.as_ref().unwrap().inspecting());
     }
     tty.type_bytes(b"\x1b");
+    assert!(
+        !tty.painted().contains("last request"),
+        "an inspector still owns the screen"
+    );
     presenter.poll_keys().unwrap();
     assert!(!presenter.session.as_ref().unwrap().inspecting());
     presenter.draw().unwrap();
@@ -91,8 +104,28 @@ pub(crate) fn rich_startup_case() {
     tty.type_bytes(b"accepted");
     presenter.poll_keys().unwrap();
     assert_eq!(presenter.editor.draft(), "accepted");
+    assert!(tty.wait_for_painted_after(0, "/transcript", Duration::from_secs(2)));
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    presenter
+        .handle_request(SurfaceRequest::ReadLine {
+            prompt: String::new(),
+            reply,
+        })
+        .unwrap();
+    tty.type_bytes(b"\x1b[19~");
+    presenter.poll_keys().unwrap();
+    assert!(matches!(read.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "/transcript"));
+    assert_eq!(presenter.editor.draft(), "accepted");
     presenter.show(b"next event\r\nanother\r\n").unwrap();
     let tail = &presenter.screen.tail;
+    for expected in ["last request", "last reply", "F8 full transcript"] {
+        assert_eq!(
+            tail.iter()
+                .filter(|row| String::from_utf8_lossy(row).contains(expected))
+                .count(),
+            1
+        );
+    }
     assert_eq!(
         tail.iter()
             .filter(|row| row.as_slice() == "▶ Initialization · Session ready".as_bytes())

@@ -2,6 +2,32 @@ use super::*;
 fn claim(ledger: &VerificationLedger) -> String {
     ledger.annotate_push_claim("Pushed: origin/topic is live.".into())
 }
+
+#[test]
+fn remote_delete_revokes_only_the_matching_branch_observation() {
+    use crate::git_staging::Outcome;
+    let mut ledger = VerificationLedger::default();
+    ledger.record_push_outcome(&Outcome::Pushed {
+        oid: "abc".into(),
+        owner: "org".into(),
+        name: "repo".into(),
+        branch: "topic".into(),
+    });
+    for branch in ["other", "topic"] {
+        ledger.record_push_outcome(&Outcome::RemoteDeleted {
+            oid: "abc".into(),
+            owner: "Org".into(),
+            name: "Repo".into(),
+            branch: branch.into(),
+        });
+        assert_eq!(
+            ledger
+                .annotate_push_claim("Pushed topic".into())
+                .contains("#2769"),
+            branch == "topic"
+        );
+    }
+}
 /// #2769: missing and failed pushes cannot support the closing summary.
 #[test]
 fn push_2769_missing_failed_and_wrong_branch_warn() {

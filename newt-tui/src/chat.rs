@@ -3086,6 +3086,8 @@ fn session_body(
             }
         }
     };
+    #[cfg(all(unix, feature = "rich-tui"))]
+    let resume_ui = to_ui.clone();
     // The session's only route to the terminal.
     let mut surface: Box<dyn InputSurface> =
         Box::new(crate::session_worker::RemoteSurface::new(to_ui));
@@ -4359,7 +4361,32 @@ fn session_body(
     // #1668: whether this session ADOPTED an existing conversation at startup —
     // the precondition for applying that conversation's preference pin, which
     // happens after the claim guard below (review finding 6).
-    let mut resumed_at_start = false;
+    // Keep saved text out of piped sessions and off the screen until the
+    // conversation claim succeeds. The cockpit owns its inline transcript.
+    let show_resume = |notice: crate::resume_preview::Notice| {
+        if !interactive {
+            print_newt(&notice.banner, color, verbose);
+            return;
+        }
+        #[cfg(all(unix, feature = "rich-tui"))]
+        if terminal_owns_turn {
+            let _ = resume_ui.send(crate::session_worker::SurfaceRequest::Resume(notice));
+            return;
+        }
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+        let cols = cols.saturating_sub(if verbose { 8 } else { 3 });
+        print_newt(
+            &notice.lines(cols.into(), rows.into(), None).join("\n"),
+            color,
+            verbose,
+        );
+    };
+    let show_conversation = |result: anyhow::Result<crate::ConversationReply>| match result {
+        Ok(crate::ConversationReply::Restored(notice)) => show_resume(notice),
+        Ok(crate::ConversationReply::Text(msg)) => print_newt(&msg, color, verbose),
+        Err(e) => print_newt(&format!("error: {e}"), color, verbose),
+    };
+    let mut startup_notice = None;
     if let Some(store) = conversation_store.as_ref() {
         let mut resume_ctx = ConversationCommandContext {
             cfg: &cfg,
@@ -4377,14 +4404,10 @@ fn session_body(
             mode_states: &conversation_mode_states,
             sink: Some(&*report_sink),
         };
-        resumed_at_start = match &session_start {
+        startup_notice = match &session_start {
             // NEWT_CONVERSATION_ID: an explicit override — errors are hard
             // (silently starting fresh would betray the operator's ask).
-            SessionStart::ResumeExact(id) => {
-                let banner = resume_exact_conversation(&mut resume_ctx, id)?;
-                print_newt(&banner, color, verbose);
-                true
-            }
+            SessionStart::ResumeExact(id) => Some(resume_exact_conversation(&mut resume_ctx, id)?),
             // #1671 `--resume <name>`: the SAME consolidated resolver in-chat
             // `/resume <thing>` uses — id/prefix then title — then the SAME one
             // restore path as above. Errors stay hard, like every explicit
@@ -4409,9 +4432,7 @@ fn session_body(
                          run newt and /resume to browse"
                     ),
                 };
-                let banner = resume_exact_conversation(&mut resume_ctx, &id)?;
-                print_newt(&banner, color, verbose);
-                true
+                Some(resume_exact_conversation(&mut resume_ctx, &id)?)
             }
             // [conversations] resume = true: latest by §6 activity tick.
             // Failure here degrades to a fresh conversation with a warning
@@ -4419,25 +4440,21 @@ fn session_body(
             SessionStart::ResumeLatest => {
                 if should_auto_resume(&session_start, session_opted_fresh) {
                     match auto_resume_latest(&mut resume_ctx) {
-                        Ok(Some(banner)) => {
-                            print_newt(&banner, color, verbose);
-                            true
-                        }
-                        Ok(None) => false, // no conversations yet — fresh, silent
+                        Ok(notice) => notice,
                         Err(e) => {
                             print_newt(
                                 &format!("warning: auto-resume failed ({e}) — starting fresh"),
                                 color,
                                 verbose,
                             );
-                            false
+                            None
                         }
                     }
                 } else {
-                    false
+                    None
                 }
             }
-            SessionStart::Ephemeral | SessionStart::Fresh => false,
+            SessionStart::Ephemeral | SessionStart::Fresh => None,
         };
         if let Some(parent) = active_prompt_context.as_ref() {
             if let Some(pending) =
@@ -4457,6 +4474,7 @@ fn session_body(
     // #1668 (review finding 6): whether the claim was REFUSED — the session
     // then runs a fresh replacement conversation, so the held conversation's
     // preference pin must be neither applied nor captured.
+    let resumed_at_start = startup_notice.is_some();
     let mut claim_refused = false;
     if let Some(store) = conversation_store.as_ref() {
         match store.claim(&active_conversation_id) {
@@ -4467,6 +4485,7 @@ fn session_body(
                     "cannot adopt a conversation held by another session"
                 );
                 claim_refused = true;
+                startup_notice = None;
                 print_newt(
                     &format!(
                         "that conversation is open in another newt (pid {pid} on {host}) — \
@@ -4930,6 +4949,11 @@ fn session_body(
     startup(crate::cockpit::session::Signal::Finish(
         crate::cockpit::session::Phase::Ready,
     ));
+    // Send the preview after Finish. PTY output before that message is
+    // intentionally collected in the collapsed Initialization entry.
+    if let Some(notice) = startup_notice {
+        show_resume(notice);
+    }
     'session: loop {
         if mcp.login_work_ready() {
             manage_mcp!(crate::mcp_manager::finish_logins);
@@ -8206,17 +8230,10 @@ fn session_body(
                                             &prompt,
                                         );
                                         if answered {
-                                            match handle_conversation_command(
+                                            show_conversation(handle_conversation_command(
                                                 &format!("/conversation delete {id}"),
                                                 &mut conversation_ctx,
-                                            ) {
-                                                Ok(msg) => print_newt(&msg, color, verbose),
-                                                Err(e) => print_newt(
-                                                    &format!("error: {e}"),
-                                                    color,
-                                                    verbose,
-                                                ),
-                                            }
+                                            ));
                                         } else {
                                             print_newt(
                                                 "delete cancelled — nothing was removed",
@@ -8226,15 +8243,10 @@ fn session_body(
                                         }
                                     }
                                     Ok(crate::ConversationOpPlan::Run) => {
-                                        match handle_conversation_command(
+                                        show_conversation(handle_conversation_command(
                                             task,
                                             &mut conversation_ctx,
-                                        ) {
-                                            Ok(msg) => print_newt(&msg, color, verbose),
-                                            Err(e) => {
-                                                print_newt(&format!("error: {e}"), color, verbose);
-                                            }
-                                        }
+                                        ));
                                     }
                                     Err(e) => print_newt(&format!("error: {e}"), color, verbose),
                                 }
@@ -8590,7 +8602,7 @@ fn session_body(
                                                             },
                                                             None => None,
                                                         };
-                                                        print_newt(&banner, color, verbose);
+                                                        show_resume(banner);
                                                         if let Some(pending) =
                                                             pending_clarification.as_ref()
                                                         {
@@ -8833,7 +8845,7 @@ fn session_body(
                                                                     },
                                                                     None => None,
                                                                 };
-                                                                print_newt(&banner, color, verbose);
+                                                                show_resume(banner);
                                                                 if let Some(pending) =
                                                                     pending_clarification.as_ref()
                                                                 {

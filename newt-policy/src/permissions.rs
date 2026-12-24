@@ -515,6 +515,13 @@ pub trait PermissionGate {
         false
     }
 
+    /// Interactive sessions review each push and PR separately from grants
+    /// for network access and local builds. Headless hosts keep their existing
+    /// capability policy. Wrappers must forward this and the choice prompt.
+    fn requires_publication_review(&self) -> bool {
+        false
+    }
+
     /// Approve the exact fence of one harness-owned `cargo fetch --locked`.
     /// Unlike a host grant, this can explicitly authorize unrestricted egress
     /// on platforms without a host boundary. Never persist/reuse the approval

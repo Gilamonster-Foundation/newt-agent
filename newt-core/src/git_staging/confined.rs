@@ -48,8 +48,7 @@ impl HeldRoots {
     }
 }
 
-/// Run the checked git under the existing push-copy policy: `fs_read`/`fs_write`
-/// as given, with the platform network limitation documented below. It is
+/// Run the checked Git with the specified filesystem roots and no network. It is
 /// minted under the `AgentInfluenced` KERNEL floor, and the sandbox kind the
 /// executor ACTUALLY applied is checked afterwards: an advisory
 /// (`SandboxKind::None`) run refuses even if it succeeded.
@@ -89,34 +88,16 @@ fn confined_git_request(
     fs_write: Scope<String>,
     held: Vec<agent_bridle::HeldReadRoot>,
 ) -> crate::confined_exec::ExecRequest {
-    // The historical push-copy policy, preserved here. Fetch copies additionally
-    // require NetGrant::DenyAll through fetch_copy_request; they must never rely
-    // on this local-source assumption.
-    // macOS Seatbelt is advisory for both net AND exec in this path: the
-    // kernel profile it receives does not prevent the confined copy from
-    // spawning arbitrary children or opening network sockets.  Net is safe
-    // here because the confined fetch reads only a LOCAL workspace — no
-    // network is used — so Scope::All for net causes no real exposure.
-    // Exec is a different story: Seatbelt does NOT kernel-enforce a restricted
-    // exec scope for the copy (it is advisory, unlike Landlock on Linux).
-    // TODO(#2661): bind the exec axis to the trusted git binary + exec-path
-    // via a Landlock EXECUTE rule or an equivalent macOS mechanism; until
-    // that issue lands, the confined copy on macOS has unrestricted exec.
-    // Linux keeps net: none() (enforced by Landlock + seccomp via net-guard).
-    // macOS net=Scope::All follow-up: TODO(#2662) — enforce net:none on macOS.
-    // See docs/security/ocap-deviations.md §mach-xpc-ambient-deputy.
-    #[cfg(target_os = "macos")]
-    let net_scope = Scope::All;
-    #[cfg(not(target_os = "macos"))]
-    let net_scope = Scope::none();
+    // Local object copies never need the network, even when the session
+    // has approved a remote. Child execution remains unrestricted (#2661).
     let caveats = Caveats {
         fs_read,
         fs_write,
         exec: Scope::All,
-        net: net_scope,
+        net: Scope::none(),
         ..session.clone()
     };
-    crate::confined_exec::ExecRequest::new(
+    let request = crate::confined_exec::ExecRequest::new(
         crate::confined_exec::ExecOrigin::AgentInfluenced,
         tools.git.to_string_lossy().into_owned(),
         args.iter().copied(),
@@ -124,7 +105,8 @@ fn confined_git_request(
         caveats,
     )
     .envs(tools.env.iter().cloned())
-    .held_read_roots(held)
+    .held_read_roots(held);
+    fetch_copy_request(request)
 }
 
 fn execute_confined_git(
@@ -280,10 +262,10 @@ pub fn confined_git(
     held: &HeldRoots,
 ) -> Result<crate::confined_exec::ConfinedOutput, Refusal> {
     let request = confined_beside_staging(tools, staging, args, fs_write, session, held, || {})?;
-    Ok(execute_confined_git(fetch_copy_request(request))?)
+    Ok(execute_confined_git(request)?)
 }
 
-/// The fetch copy's network floor, independent of the push-copy policy.
+/// Both directions use a local Git fetch. Only the separate host client may dial.
 pub(crate) fn fetch_copy_request(
     request: crate::confined_exec::ExecRequest,
 ) -> crate::confined_exec::ExecRequest {

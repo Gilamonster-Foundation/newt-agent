@@ -1032,27 +1032,41 @@ pub(crate) fn validate_branch_name(name: &str) -> Result<(), String> {
 /// or a path lies outside the read roots.
 pub fn read_branch_oid(git_dir: &Path, branch: &str, held: &HeldRoots) -> Result<String, Refusal> {
     validate_branch_name(branch)?;
-    let loose_rel = Path::new("refs/heads").join(branch);
-    if let Some(contents) = held.read_to_string(git_dir, &loose_rel)? {
+    read_ref_oid(git_dir, &format!("refs/heads/{branch}"), held)?.ok_or_else(|| {
+        format!(
+            "refused: '{branch}' has no readable ref (loose or packed) — cannot pin a source oid"
+        )
+        .into()
+    })
+}
+
+/// Only a genuinely absent tracking ref may stand for a new remote branch.
+pub(crate) fn read_ref_oid(
+    git_dir: &Path,
+    full_ref: &str,
+    held: &HeldRoots,
+) -> Result<Option<String>, Refusal> {
+    validate_branch_name(full_ref)?;
+    if let Some(contents) = held.read_to_string(git_dir, Path::new(full_ref))? {
         let oid = contents.trim();
         if is_hex_oid(oid) {
-            return Ok(oid.to_string());
+            return Ok(Some(oid.to_string()));
         }
+        return Err("refused: malformed loose ref".to_string().into());
     }
     if let Some(contents) = held.read_to_string(git_dir, Path::new("packed-refs"))? {
-        let full_ref = format!("refs/heads/{branch}");
         for line in contents.lines() {
             if let Some((oid, name)) = line.split_once(' ') {
-                if name == full_ref && is_hex_oid(oid) {
-                    return Ok(oid.to_string());
+                if name == full_ref {
+                    if !is_hex_oid(oid) {
+                        return Err("refused: malformed packed ref".to_string().into());
+                    }
+                    return Ok(Some(oid.to_string()));
                 }
             }
         }
     }
-    Err(format!(
-        "refused: '{branch}' has no readable ref (loose or packed) — cannot pin a source oid"
-    )
-    .into())
+    Ok(None)
 }
 
 /// Whether a full Git object ID is written in hexadecimal.
@@ -1547,6 +1561,13 @@ pub enum Outcome {
         name: String,
         branch: String,
     },
+    /// A one-ref deletion followed by an authenticated absence check.
+    RemoteDeleted {
+        oid: String,
+        owner: String,
+        name: String,
+        branch: String,
+    },
     PrCreated {
         url: String,
     },
@@ -1608,6 +1629,14 @@ impl std::fmt::Display for Outcome {
                 branch,
             } => {
                 write!(f, "pushed {oid} → github.com/{owner}/{name}:{branch}")
+            }
+            Self::RemoteDeleted {
+                oid,
+                owner,
+                name,
+                branch,
+            } => {
+                write!(f, "deleted remote branch github.com/{owner}/{name}:{branch} at {oid}. Verified absent. Local branch unchanged.")
             }
             Self::PrCreated { url } => write!(f, "pr_created {url}"),
             Self::PrMerged(receipt) => {
@@ -1879,6 +1908,27 @@ mod tests {
             read_branch_oid(dir.path(), "main", &held_from(&fs_read)).unwrap(),
             oid
         );
+    }
+
+    #[test]
+    fn tracking_oid_distinguishes_absence_from_invalid_data() {
+        let dir = tempdir();
+        let root = dir.path();
+        let held = held_from(&scope(&[root.to_str().unwrap()]));
+        let name = "refs/remotes/origin/feature/x";
+        let oid = "a".repeat(40);
+        let packed = root.join("packed-refs");
+        std::fs::write(&packed, format!("{oid} {name}-other\n")).unwrap();
+        assert_eq!(read_ref_oid(root, name, &held).unwrap(), None);
+        std::fs::write(&packed, format!("broken {name}\n")).unwrap();
+        assert!(read_ref_oid(root, name, &held).is_err());
+        std::fs::write(&packed, format!("{oid} {name}\n")).unwrap();
+        assert_eq!(read_ref_oid(root, name, &held).unwrap(), Some(oid));
+        let loose = root.join(name);
+        std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        std::fs::write(&loose, "broken\n").unwrap();
+        assert!(read_ref_oid(root, name, &held).is_err());
+        assert!(read_ref_oid(root, "refs/remotes/../HEAD", &held).is_err());
     }
 
     #[test]

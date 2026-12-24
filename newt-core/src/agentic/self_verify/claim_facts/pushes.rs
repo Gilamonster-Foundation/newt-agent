@@ -11,6 +11,23 @@ pub(in crate::agentic::self_verify) struct PushObservation {
 
 impl VerificationLedger {
     pub(crate) fn record_push_outcome(&mut self, outcome: &crate::git_staging::Outcome) {
+        if let crate::git_staging::Outcome::RemoteDeleted {
+            owner,
+            name,
+            branch,
+            ..
+        } = outcome
+        {
+            let repo = format!("{owner}/{name}");
+            self.pushed_branches.retain(|seen| {
+                seen.branch.as_ref() != Some(branch)
+                    || !seen
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| r.eq_ignore_ascii_case(&repo))
+            });
+            return;
+        }
         if let crate::git_staging::Outcome::Pushed {
             owner,
             name,

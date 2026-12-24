@@ -141,13 +141,13 @@ pub(super) fn confirm(gate: &mut dyn PermissionGate, question: &str) -> bool {
     let options = [
         ChoiceSpec {
             id: "deny",
-            label: "Deny",
+            label: "no — Deny (default)",
             key: "n",
             role: SemanticRole::Deny,
         },
         ChoiceSpec {
             id: "allow_once",
-            label: "Allow once",
+            label: "yes — Allow once",
             key: "y",
             role: SemanticRole::Allow,
         },

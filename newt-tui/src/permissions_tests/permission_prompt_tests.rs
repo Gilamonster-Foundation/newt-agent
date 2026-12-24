@@ -923,6 +923,51 @@ pub(super) fn scripted_gate<'a>(
 }
 
 #[test]
+fn publication_choices_resolve_typed_keys_and_keep_blank_deny() {
+    use newt_interaction::SemanticRole;
+    use newt_policy::permissions::ChoiceSpec;
+    let options = [
+        ChoiceSpec {
+            id: "deny",
+            label: "Deny",
+            key: "n",
+            role: SemanticRole::Deny,
+        },
+        ChoiceSpec {
+            id: "allow_once",
+            label: "Allow once",
+            key: "y",
+            role: SemanticRole::Allow,
+        },
+    ];
+    for (typed, expected) in [
+        ("y", "allow_once"),
+        ("allow_once", "allow_once"),
+        ("n", "deny"),
+        ("", "deny"),
+        ("allow_session", "allow_session"),
+        ("feedback", "feedback"),
+    ] {
+        let mut state = PermissionPromptState::default();
+        let ask = |_: &SurfaceInteraction| HumanQuestionOutcome::Answer(typed.to_owned());
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats("/ws"),
+            None,
+            None,
+            vec![],
+            Rc::default(),
+        );
+        gate.ask_surface = Some(&ask);
+        assert!(gate.requires_publication_review());
+        assert_eq!(
+            gate.ask_choice("Publish?", &options),
+            HumanQuestionOutcome::Answer(expected.into())
+        );
+    }
+}
+
+#[test]
 fn review_git_loop_enter_allows_once_and_non_answers_still_cancel() {
     let command = r#"for d in */; do git -C "$d" worktree list --porcelain; done"#;
     for (answer, allowed) in [

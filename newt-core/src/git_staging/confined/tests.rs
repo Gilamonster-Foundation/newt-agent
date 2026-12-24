@@ -2,6 +2,53 @@ use super::*;
 use crate::git_staging::read_head_branch;
 use crate::git_staging::tests::{held, scope, tempdir, tools_with};
 
+/// #2662. Exercise the actual push-copy launch with a stand-in Git whose
+/// child probes a listening loopback socket, even under an online session.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "real Seatbelt process and loopback listener; weekly/release tier"]
+fn push_copy_denies_descendant_network_on_macos() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir();
+    let mut tools = tools_with(dir.path(), None, &["/some/other/root"]);
+    let staging = StagingRepo::create(&dir.path().join("state"), tools.ctx()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(std::net::TcpStream::connect(address).unwrap());
+    drop(listener.accept().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    tools.git = dir.path().join("copy-probe");
+    let script = format!(
+        "#!/bin/sh\n\
+         LC_ALL=C /usr/bin/nc -G 2 -vz 127.0.0.1 {} >probe 2>&1\n\
+         printf '%s' \"$?\" > status\n",
+        address.port()
+    );
+    std::fs::write(&tools.git, script).unwrap();
+    std::fs::set_permissions(&tools.git, std::fs::Permissions::from_mode(0o700)).unwrap();
+    confined_fetch(
+        &tools,
+        &staging,
+        dir.path(),
+        &"a".repeat(40),
+        &Caveats::top(),
+        &held(&[dir.path().to_str().unwrap()]),
+    )
+    .unwrap();
+    let probe = std::fs::read_to_string(staging.path().join("probe")).unwrap();
+    assert_ne!(
+        std::fs::read_to_string(staging.path().join("status")).unwrap(),
+        "0",
+        "{probe}"
+    );
+    assert!(probe.contains("Operation not permitted"), "{probe}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 /// `require_kernel_fence` refuses an advisory sandbox regardless of outcome.
 /// This is the descendant-fence proof: a `SandboxKind::None` result means
 /// no kernel fence was applied, and the copy is refused even on success.

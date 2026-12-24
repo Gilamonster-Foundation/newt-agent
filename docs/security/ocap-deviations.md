@@ -65,7 +65,6 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 
 | id | invariant | residual | disabled while open |
 |---|---|---|---|
-| `governed-push-macos-net-unrestricted` | confined fetch uses net=none on every platform | 🟠 ACTIVE (macos) | (macOS-only: agent-bridle 0.8.0-rc.9 admits net=none and reports net Kernel for an unprivileged spawn with audited (piped/null) stdio, but the confined fetch has not adopted it and still uses net=Scope::All; fs is enforced via fd-based O_NOFOLLOW walk, exec not yet separately confined in copy; copy-side exec follow-up: #2661; net follow-up: #2662) |
 | `governed-push-macos-copy-fence-path-bound` | the confined copy's read fence anchors on the held root objects | 🟠 ACTIVE (macos) | (macOS-only, residual #8: Seatbelt admits paths, so a root swapped between the identity check and the profile may be read by the confined fetch; what is pushed is fixed by oid. Linux anchors on the held descriptors) |
 | `confine-off-build` | compiled backend available for confinement | 🟠 ACTIVE (explicit optional build) | confined executor and shell routes unavailable; host bypass remains explicitly authorized |
 | `b1-os-isolation` | OS isolation + egress proxy | 🟡 GATED | live credentials, untrusted-remote voices (UNREACHABLE) |
@@ -1363,10 +1362,11 @@ resolved in a later release:
   Push refusals add only harness-authored reasons and a standalone retry
   instruction (#2719); raw diagnostics remain private. The push broker also
   accepts `HEAD:<current-branch>`, `--dry-run`, and the familiar output suffix
-  `[2>&1] [| head [-N|-n N]] [; echo <literal text or $? >]`. These wrappers
-  format the broker's fixed outcome in-process; no shell or helper runs.
-  Echo reports the broker's success/failure status (0/1), or head's successful
-  pipeline status (0). Dry-run approval explicitly says no publication, the
+  `[2>&1] [| head or tail [-N|-n N]] [; echo ...]`. Newt formats these
+  results in-process. No shell or helper runs. Echo may contain literal text,
+  `$?` (the last stage) or `${PIPESTATUS[0]}` (the governed command).
+  The typed result always records the underlying operation. A successful
+  line filter cannot turn a denial into success. Dry-run approval explicitly says no publication, the
   staged Git receives `--dry-run`, and success is `dry_run_checked (no publication)`.
   Other compositions, file redirection, and dynamic arguments are refused
   before approval, with a reason and a working standalone command.
@@ -1398,16 +1398,8 @@ resolved in a later release:
 - Concurrent edits to a TRUSTED OPERATOR's own git/gh config files (made by
   the operator themselves, not the model, which cannot write those paths at
   all) between the broker's trust check and its dial are not detected.
-- Residual #8 (2026-10-01), macOS only: the confined copy's read fence is
-  path-bound. Seatbelt admits paths, so the window between
-  `HeldRoots::verify_identities` and the profile cannot be closed there. An
-  attacker with write access to a read root's parent directory can swap the
-  root for a different real directory inside that window, and the confined
-  fetch may then read beneath the swap. The approved commit is fetched by
-  oid, so a swapped root cannot change WHAT is pushed, only what the
-  confined fetch may read. On Linux the fence anchors on the held
-  descriptors (`agent_bridle::HeldReadRoot`), which closes the window;
-  `verify_identities` stays as defence in depth.
+- Residual #8 (2026-10-01) covers the macOS [path-based read
+  fence](#governed-push-macos-copy-fence-path-bound) for the object copy.
 - The governed pre-push hook runs in the private build mode (#3372). The
   broker's hook-symlink directory is a read-only input of that run, and a
   covered-input path under `/tmp` or `/dev/shm` selects the deny-all fallback
@@ -1437,6 +1429,71 @@ resolved in a later release:
   facade without `confine`; small leaf crates may be shared. Repository consumers
   still take core defaults, so this is not a backend-free binary. See
   [confine-off-build](#confine-off-build).
+
+### governed-push-macos-copy-fence-path-bound
+
+- **Invariant** — The local object copy reads only from the directory
+  objects held during planning.
+- **Residual** — On macOS, Seatbelt admits paths. A writer with access to a
+  read root's parent can replace that directory between
+  `HeldRoots::verify_identities` and profile application. The confined fetch
+  can then read beneath the replacement. Linux binds the read fence to the
+  held descriptors through `agent_bridle::HeldReadRoot`.
+- **Disabled while open** — A mismatch detected during admission stops
+  the copy. Network access is disabled throughout the local transfer.
+- **Compensating controls** — The copy selects the approved commit ID.
+  Git checks that commit and its connectivity in isolated staging after
+  removing alternates. The separate publication client uses the same ID.
+  Remote deletion has no local object copy.
+- **Closure criterion** — A macOS test replaces a root after its final
+  identity check and proves the copy cannot read the replacement.
+- **Ratchet guard** — `replaced_canonical_root_refuses_the_planning_read_and_the_copy`
+  covers a swap before admission. The later swap is exercised on Linux by
+  `a_root_swapped_after_verification_is_outside_the_fd_bound_fence`.
+- **Status:** OPEN on macOS.
+
+### Interactive push and PR review
+
+The [interactive publication workflow](../guide/publishing.md) requires a
+one-time choice for each non-dry-run push and each PR creation, including
+when the network destination is already allowed. The push choice follows a
+successful confined hook and names the pinned commit. PR creation reviews
+the exact branch names and PR text sent to GitHub. The remote head of that
+branch can change between approval and creation. Neither choice writes a
+grant. Headless callers retain the existing capability checks.
+
+The push preview can use the isolated GitHub read client for one advisory
+lookup when `gh` and both GitHub hosts are already allowed. The client
+asks for up to ten PRs by branch name with a five-second limit. The prompt
+shows only validated PR numbers, states and whether the head commit
+matches. Fork results and free-form text are excluded. A missing grant,
+lookup error or timeout leaves the history explicitly unverified.
+
+Remote deletion requires an interactive decision even under unrestricted
+network grants. The only target is the checked-out branch on the literal
+GitHub `origin`. Newt supplies the pre-push hook with Git's deletion marker,
+a zero object ID and the expected remote ref and commit. The staging client
+checks the live default and ref with `ls-remote --symref`. A missing,
+ambiguous, default or changed target cannot proceed. After a separate
+one-time approval, Newt constructs the empty-source refspec and an exact
+expected-value lease. The caller cannot supply a lease or force flag.
+The staging client verifies absence before issuing the deletion receipt
+and retiring matching push evidence. No workspace objects are uploaded.
+
+On macOS the pre-push hook needs only a line of ref data. Newt reads the
+tracking ref under the held read roots and pipes the line to the trusted
+Git executable inside the offline Build worker. Git selects the repository
+hook. This path opens no callback socket and grants no signing authority.
+Native commits still require authenticated sender attribution. Both local
+object copies, including the copy into push staging, require deny-all
+network enforcement and file-only Git transport. Only the separate trusted
+client can contact the remote.
+
+For approved github.com reads with an active login and no inline token,
+the host runs a fixed `gh auth token --hostname=github.com` with the trusted
+configuration. Only the selected credential reaches the isolated read client.
+The restricted HTTP transport, private configuration and host checks still
+apply. A failed credential lookup stops the read without returning diagnostics.
 
 ### Governed squash merge (#3377)
 

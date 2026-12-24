@@ -79,6 +79,7 @@ pub(crate) use persona_route::apply_persona_backend;
 mod commands;
 #[cfg(feature = "live-spill")]
 mod completed_spill;
+mod resume_preview;
 #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
 mod session_history;
 use newt_policy::danger;
@@ -7465,15 +7466,21 @@ struct ConversationCommandContext<'a> {
     sink: Option<&'a newt_core::agentic::request_report::ReportSink>,
 }
 
+enum ConversationReply {
+    Text(String),
+    Restored(resume_preview::Notice),
+}
+
 fn handle_conversation_command(
     input: &str,
     ctx: &mut ConversationCommandContext<'_>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<ConversationReply> {
+    use ConversationReply::{Restored, Text};
     match parse_conversation_command(input)? {
-        ConversationCommand::List => conversation_list_message(ctx.store),
+        ConversationCommand::List => conversation_list_message(ctx.store).map(Text),
         ConversationCommand::Show(id) => {
             let record = ctx.store.load(&id)?;
-            Ok(conversation_show_message(&record))
+            Ok(Text(conversation_show_message(&record)))
         }
         ConversationCommand::Restore(id) => {
             let (record, warning) = restore_conversation_into_session(ctx, &id)?;
@@ -7491,13 +7498,16 @@ fn handle_conversation_command(
             if let Some(warning) = warning {
                 message.push_str(&format!("\nwarning: {warning}"));
             }
-            Ok(message)
+            Ok(Restored(resume_preview::Notice::new(
+                message,
+                &record.turns,
+            )))
         }
         ConversationCommand::Rename { id, title } => {
             let resolved_id = ctx.store.resolve_id(&id)?;
             ctx.store.rename(&resolved_id, &title)?;
             crate::event_receipt::conversation_op(input, "rename", &resolved_id);
-            Ok(format!("Renamed conversation `{resolved_id}`."))
+            Ok(Text(format!("Renamed conversation `{resolved_id}`.")))
         }
         ConversationCommand::Delete(id) => {
             let resolved_id = ctx.store.resolve_id(&id)?;
@@ -7506,7 +7516,7 @@ fn handle_conversation_command(
             }
             ctx.store.delete(&resolved_id)?;
             crate::event_receipt::conversation_op(input, "delete", &resolved_id);
-            Ok(format!("Deleted conversation `{resolved_id}`."))
+            Ok(Text(format!("Deleted conversation `{resolved_id}`.")))
         }
     }
 }
@@ -7775,17 +7785,22 @@ fn commit_prepared(
 fn resume_session_conversation(
     ctx: &mut ConversationCommandContext<'_>,
     id: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<resume_preview::Notice> {
     let (record, warning) = restore_conversation_into_session(ctx, id)?;
     let title = recall_display_title(ctx.store, &record.id, &record.title);
-    Ok(auto_resume_banner(&record, &title, warning.as_deref()))
+    Ok(resume_preview::Notice::new(
+        auto_resume_banner(&record, &title, warning.as_deref()),
+        &record.turns,
+    ))
 }
 
 /// Auto-resume this workspace's most recently active conversation: highest
 /// §6 activity tick — `list()` is tick-ascending, so its LAST entry; never
 /// a timestamp comparison. `Ok(None)` when the workspace has no saved
 /// conversations yet (fresh start, no banner).
-fn auto_resume_latest(ctx: &mut ConversationCommandContext<'_>) -> anyhow::Result<Option<String>> {
+fn auto_resume_latest(
+    ctx: &mut ConversationCommandContext<'_>,
+) -> anyhow::Result<Option<resume_preview::Notice>> {
     // `latest_open` skips conversations ended via `/end` · `/restart` · `:wq`
     // (their `end_reason` is set) so an explicitly closed-out conversation is
     // never silently re-entered — yet it stays in `list()` for `/recall`. With
@@ -7803,7 +7818,7 @@ fn auto_resume_latest(ctx: &mut ConversationCommandContext<'_>) -> anyhow::Resul
 fn resume_exact_conversation(
     ctx: &mut ConversationCommandContext<'_>,
     id: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<resume_preview::Notice> {
     if !ctx.store.exists(id)? {
         anyhow::bail!(
             "NEWT_CONVERSATION_ID: conversation `{id}` does not exist in this \
@@ -7824,10 +7839,11 @@ fn auto_resume_banner(
     warning: Option<&str>,
 ) -> String {
     let mut banner = format!(
-        "resumed conversation {}  {}  ({} turns, last active ~{}) — /new starts fresh",
+        "resumed conversation {}  {}  ({} turn{}, last active ~{}) — /new starts fresh",
         short_conversation_id(&record.id),
         display_title,
         record.turns.len(),
+        if record.turns.len() == 1 { "" } else { "s" },
         claim_timestamp(record.updated_at_unix_nanos),
     );
     // #713: tell the model its scratchpad <state> came back, so it reads its

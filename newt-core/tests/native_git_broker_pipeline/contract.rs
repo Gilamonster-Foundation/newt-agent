@@ -143,6 +143,7 @@ case "$1 $2" in
     'pr create')
         [ "$GH_CONFIG_DIR" = '{config}' ] || exit 2
         [ "$3 $4" = '--repo github.com/fixture/repo' ] || exit 3
+        [ "${{13}}" = '--draft' ] || exit 9
         read -r marker < "$GH_CONFIG_DIR/config.yml" && [ "$marker" = fake-config-marker ] || exit 4
         printf '%s\n' "$PWD" > '{witness}' || exit 5
         echo 'https://github.com/fixture/repo/pull/7'
@@ -218,7 +219,7 @@ esac
     let out = dispatch(&session, &main, &caveats, "pwd").await;
     assert!(out.contains(task.to_str().unwrap()), "{out}");
 
-    let pr = "gh pr create --base main --head task --title fixture --body fixture";
+    let pr = "gh pr create --draft --base main --head task --title fixture --body 'review this'";
     let mut operator = Operator::new(false);
     let out = dispatch_with_operator(
         &session,
@@ -256,6 +257,24 @@ esac
     let mut operator = Operator::new(false);
     let out = dispatch_with_operator(&session, &main, &caveats, pr, &mut operator).await;
     assert!(
+        out.contains("operator did not approve PR creation"),
+        "{out}"
+    );
+    assert!(!witness.exists(), "network grant alone spawned gh");
+    assert_eq!(operator.asked.len(), 1);
+    for expected in [
+        "draft PR",
+        "fixture/repo",
+        "main",
+        "task",
+        "fixture",
+        "review this",
+    ] {
+        assert!(operator.asked[0].contains(expected), "{:?}", operator.asked);
+    }
+    let mut operator = Operator::new(true);
+    let out = dispatch_with_operator(&session, &main, &caveats, pr, &mut operator).await;
+    assert!(
         out.contains("pr_created https://github.com/fixture/repo/pull/7"),
         "{out}"
     );
@@ -271,10 +290,8 @@ esac
         home.join("staging").canonicalize().unwrap(),
         "{out}"
     );
-    assert!(operator.asked.is_empty(), "{out}: {:?}", operator.asked);
-    println!(
-        "PR create, task: fake gh read config in private staging; pr_created https://github.com/fixture/repo/pull/7; prompts: none"
-    );
+    assert_eq!(operator.asked.len(), 1);
+    println!("Draft PR, task: only explicit one-time approval reached fake gh in private staging");
 
     for verb in ["checks", "view"] {
         let command = format!("gh pr {verb} 7");
@@ -287,12 +304,14 @@ esac
         println!("{command}: {expected}; prompts: none");
     }
     for command in ["gh auth status", "gh api user"] {
+        let mut operator = Operator::new(false);
         let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
         let refusal = out
             .lines()
             .find(|line| line.contains("not available to this session"));
         assert!(
             refusal.is_some_and(|line| [
+                "gh pr list --head <branch> --state all",
                 "`gh pr create`",
                 "task worktree as cwd",
                 "`gh pr checks <n>`",
@@ -353,6 +372,7 @@ async fn dispatch(
 /// (#3145).
 struct Operator {
     allow: bool,
+    publication: Option<bool>,
     asked: Vec<String>,
 }
 
@@ -360,12 +380,17 @@ impl Operator {
     fn new(allow: bool) -> Self {
         Self {
             allow,
+            publication: None,
             asked: Vec::new(),
         }
     }
 }
 
 impl PermissionGate for Operator {
+    fn requires_publication_review(&self) -> bool {
+        true
+    }
+
     fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
         self.asked.push(format!("{cwd}\n{source}"));
         self.allow
@@ -400,7 +425,12 @@ impl PermissionGate for Operator {
         );
         self.asked.push(question.into());
         newt_policy::HumanQuestionOutcome::Answer(
-            if self.allow { "allow_once" } else { "deny" }.into(),
+            if self.publication.unwrap_or(self.allow) {
+                "allow_once"
+            } else {
+                "deny"
+            }
+            .into(),
         )
     }
 }

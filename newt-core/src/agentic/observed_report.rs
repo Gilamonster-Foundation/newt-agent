@@ -179,6 +179,9 @@ impl State {
             }) => Some(format!(
                 "Push observed: {owner}/{name}, branch {branch}, revision {oid}"
             )),
+            Some(outcome @ crate::git_staging::Outcome::RemoteDeleted { .. }) => {
+                Some(outcome.to_string())
+            }
             Some(crate::git_staging::Outcome::PrCreated { url }) => {
                 crate::git_staging::validate_pr_url(url)
                     .map(|url| format!("PR creation observed: {url}"))

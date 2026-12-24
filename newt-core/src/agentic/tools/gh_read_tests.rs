@@ -175,6 +175,18 @@ async fn gh_read_allowlist_rebuilds_argv_and_pins_the_repository() {
             vec!["pr", "list", "--limit", "4", "--state", "merged"],
         ),
         (
+            "gh pr list --repo owner/repo --head feat/publish --state all",
+            vec!["pr", "list", "--head", "feat/publish", "--state", "all"],
+        ),
+        (
+            "gh pr list -H fix/42 --json number,state",
+            vec!["pr", "list", "--head", "fix/42", "--json", "number,state"],
+        ),
+        (
+            "gh pr list --head=docs/guide",
+            vec!["pr", "list", "--head", "docs/guide"],
+        ),
+        (
             "gh pr status --conflict-status",
             vec!["pr", "status", "--conflict-status"],
         ),
@@ -330,6 +342,15 @@ async fn gh_read_refuses_unsafe_flags_and_shell_topology_without_a_spawn() {
         "gh issue list --limit 101",
         "gh issue list --limit 0",
         "gh issue list --state bogus",
+        "gh issue list --head task",
+        "gh pr view 1 --head task",
+        "gh pr list --head other:task",
+        "gh pr list --head=--web",
+        "gh pr list --head task -H other",
+        "gh pr list --head ../other",
+        "gh pr list --head 'two words'",
+        "gh pr list --head $(echo task)",
+        "gh pr list --head",
         "gh issue view https://otherhost/o/r/issues/1",
         "gh pr view branch",
         "gh pr view",
@@ -360,6 +381,7 @@ async fn gh_read_refuses_unsafe_flags_and_shell_topology_without_a_spawn() {
 fn gh_read_unlisted_verbs_are_not_brokered() {
     for command in [
         "gh api user",
+        "gh api -X DELETE repos/o/r/git/refs/heads/topic",
         "gh alias list",
         "gh extension list",
         "gh auth status",
@@ -389,6 +411,7 @@ async fn unbrokered_gh_refuses_before_dispatch() {
         let out = dispatch(command, &granted(), &probe, &mut gate).await;
         for hint in [
             "not available to this session",
+            "gh pr list --head <branch> --state all",
             "`gh pr create`",
             "task worktree as cwd",
             "`gh pr checks <n>`",
@@ -398,6 +421,7 @@ async fn unbrokered_gh_refuses_before_dispatch() {
             assert!(out.contains(hint), "{command}: {out}");
         }
         assert_eq!(out.lines().count(), 1, "{command}: {out}");
+        assert!(!out.contains("git push origin --delete"), "{out}");
         assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{command}");
         assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{command}");
         assert!(gate.0.is_empty(), "{command}");

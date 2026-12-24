@@ -1,0 +1,114 @@
+# Publishing to GitHub
+
+Start an interactive Newt session with `newt --prompt-for-permissions code .`
+in the checkout or its parent workspace. Newt publishes commits. Check for
+staged, unstaged and untracked work before deciding what belongs in the PR.
+
+## Give Newt the assignment
+
+> Check the current branch against the live origin and look for open, closed
+> and merged PRs. Show me the uncommitted work and the new commits. If the
+> work is already merged, stop. Otherwise check the push with a dry run,
+> request approval to push the exact commit, then request a draft PR.
+
+Use a separate `run_command` for each step. From a parent workspace, set
+`cwd` to the checkout for every call, as in
+`{"cwd":"my-repo","command":"git fetch origin --prune"}`. For a branch
+named `feature/example` with a default branch of `main`, Newt can run these
+checks.
+
+```sh
+git status --short --branch
+git fetch origin --prune
+gh pr list --head feature/example --state all --json number,state,title,url
+git merge-base origin/main HEAD
+git log --oneline origin/main..HEAD
+git push --dry-run origin
+```
+
+A missing remote branch can mean that GitHub deleted it after a merge.
+Compare the actual changes when a squash merge or history rewrite makes the
+commit IDs differ. If there is no merge base, investigate before treating the
+commit list as new work. A closed PR alone does not establish a merge.
+
+For a short result, Newt also understands this form.
+
+```sh
+git push --dry-run origin 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}"
+```
+
+Newt interprets `head`, `tail` and the status display locally. In a pipeline,
+`${PIPESTATUS[0]}` reports the Git result and `$?` reports the line filter's
+result. Newt records the Git result even when the filter succeeds. Put other
+commands in separate calls. Set the working directory with `cwd` or a leading
+`cd directory &&`.
+
+## Review each publication
+
+The publication prompts start on **Deny**. Press **y** and **Enter** to
+allow once. Press **Enter** without changing the selection to decline.
+
+1. For `git push origin`, approve the destination and the local **Build**
+   request if needed. Build lets the repository run its pre-push checks
+   offline. After those checks pass, review the repository, branch and exact
+   commit. When Newt already has permission to run `gh` and contact both
+   `github.com` and `api.github.com`, the prompt also shows recent PRs for
+   that branch in the same repository. Check whether a merged PR had the
+   same head commit. If the history is unavailable or unexpected, decline
+   and investigate first. **Allow once** publishes the selected commit.
+2. For `gh pr create --draft --title 'Describe the change' --body 'What changed and how it was tested'`,
+   review the repository, head, base, draft status, title and body. **Allow
+   once** sends this request. Newt derives the base from `origin/HEAD`.
+3. Check the returned PR URL. If a response is lost, repeat the PR lookup
+   before trying again.
+
+The interactive terminal asks for each push and PR even with a saved GitHub
+network grant. Denying or cancelling either stops that action. Declining the
+PR leaves an already pushed branch on the remote. A dry run still runs the
+hook and checks remote access, but creates no remote branch. Headless
+sessions keep their existing capability policy.
+
+## Remove a remote branch after a merge
+
+First review the PR and confirm nobody still needs the branch. In an
+interactive session, ask Newt to remove only the remote copy of the
+checked-out feature branch and verify the result. For example, from the
+checkout of `feature/example`, the agent can use either spelling.
+
+```sh
+git push origin --delete feature/example
+git push --delete origin feature/example
+```
+
+Run just one of these commands. Newt runs the repository's pre-push hook
+offline and checks the live branch on GitHub. The **Delete this remote
+branch** prompt names the repository, full ref and commit. It starts on
+**Deny**, even with a saved network grant. **Allow once** removes this one
+remote branch for everyone. Newt checks that it disappeared. The local
+branch, worktree and remote-tracking refs are left alone.
+
+Deletion requires an interactive operator, a non-default branch on
+`origin`, a matching remote tip and Git with `hook run --to-stdin` support.
+If someone updates the remote during approval, Newt refuses to remove the
+new tip. If the result is uncertain, check the remote before retrying.
+Avoid chaining a second command for verification. Newt performs the check
+itself. Raw GitHub API calls, arbitrary refspecs, force flags and multi-ref
+deletions remain unavailable.
+
+## Resolve a refusal
+
+- **Fetch over SSH** — Use a standalone `git fetch origin --prune`. A
+  compound shell command can fall back to a worker where SSH is disabled.
+  The standalone fetch needs write access to the repository's Git metadata.
+- **Private PR lookup** — Approve only the requested GitHub destinations.
+  Newt can use the active github.com login from the host's `gh` credential
+  store. Keep credentials out of chat and the checkout.
+- **Linked worktree** — If the Build worker cannot read the common Git
+  directory, restart Newt in the linked worktree or use the task worktree
+  created in this session.
+- **macOS** — Publishing an existing commit uses Git's `hook run` with
+  `--to-stdin` inside the Build worker. Use a Git version that supports this
+  option. Creating a new native commit still requires the
+  [authenticated commit broker](../design/agent-toolchain.md#native-commit-adapter-scoped-implementation).
+  Review and commit any remaining work in your own terminal before asking
+  Newt to publish it.

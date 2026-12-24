@@ -105,8 +105,8 @@ pub(in crate::agentic::tools) async fn broker_creation(
 ))]
 fn broker_command(source: &str) -> Option<(GovernedCommand, (String, String))> {
     let (_, source) = split_leading_cd(source);
-    // #3722: the wrappers the push broker accepts (`2>&1`, `| head`, a
-    // trailing echo) are how a model writes this command first.
+    // #3722: use the same in-process output filters and status reporting
+    // as the push broker. Only the Git operands authorize creation.
     let command = GovernedCommand::parse(&source).ok()?;
     let words = &command.argv;
     if !words.first().is_some_and(|program| resembles_git(program)) {
@@ -200,6 +200,22 @@ impl PermissionGate for Guard<'_, '_> {
             });
         self.checked(decision)
     }
+    fn requires_publication_review(&self) -> bool {
+        self.inner
+            .as_deref()
+            .is_some_and(|g| g.requires_publication_review())
+    }
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> HumanQuestionOutcome {
+        self.inner
+            .as_deref_mut()
+            .map_or(HumanQuestionOutcome::Unavailable, |g| {
+                g.ask_choice(question, options)
+            })
+    }
     fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
         self.inner
             .as_deref_mut()
@@ -275,6 +291,7 @@ mod tests {
             "'/usr/bin/git' -C /repo worktree add -b task ../task HEAD",
             "git worktree add -b task ../task 2>&1 | head",
             "'/usr/bin/git' worktree add -b task ../task HEAD 2>&1 | '/usr/bin/head' -5",
+            "git worktree add -b task ../task | tail -5",
             "git worktree add -b task ../task; echo \"EXIT=$?\"",
         ] {
             let (command, operands) = broker_command(source).expect(source);
@@ -287,12 +304,23 @@ mod tests {
                 "{source}"
             );
         }
+        let (command, operands) = broker_command(
+            r#"git worktree add -b task ../task 2>&1 | tail -1; echo "EXIT:${PIPESTATUS[0]}""#,
+        )
+        .expect("bounded output does not change creation authority");
+        assert_eq!(operands, ("task".into(), "HEAD".into()));
+        assert_eq!(
+            command.render_status("start\nfailed\n".into(), 1),
+            "failed\nEXIT:1"
+        );
         for source in [
             "git worktree add -B main ../task",
             "git -c core.hooksPath=hooks worktree add -b task ../task",
             "git --git-dir=/other worktree add -b task ../task",
             "echo extra; git worktree add -b task ../task",
-            "git worktree add -b task ../task | tail -5",
+            "git worktree add -b task ../task | tail -f",
+            "git worktree add -b task ../task | tail -5 other-file",
+            "git worktree add -b task ../task | tail -5 && git status",
             "git worktree add -b task ../task | head -c 5",
             "git worktree add -b task ../task > output",
             "git worktree add -b task $(pwd)",

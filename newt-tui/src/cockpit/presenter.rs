@@ -1392,6 +1392,7 @@ pub(crate) struct Presenter {
     capture: PtyCapture,
     stream: TranscriptStream,
     pending_read: Option<SyncSender<anyhow::Result<ReadOutcome>>>,
+    pending_resume: Option<crate::resume_preview::Notice>,
     #[cfg(feature = "live-spill")]
     spills: Option<Arc<crate::completed_spill::CompletedSpillArchive>>,
     /// Mouse reports, on the `[tui] mouse_viewport` setting; see [`Self::capture_mouse`].
@@ -1615,6 +1616,7 @@ impl Presenter {
             capture,
             stream: TranscriptStream::new(),
             pending_read: None,
+            pending_resume: None,
             #[cfg(feature = "live-spill")]
             spills: None,
             #[cfg(feature = "live-spill")]
@@ -1718,6 +1720,11 @@ impl Presenter {
 
     pub(crate) fn handle_request(&mut self, req: SurfaceRequest) -> io::Result<()> {
         match req {
+            SurfaceRequest::Resume(notice) => {
+                self.drain_pty()?;
+                self.pending_resume = Some(notice);
+                self.dirty = true;
+            }
             SurfaceRequest::Startup(signal) => {
                 if matches!(signal, Signal::Finish(_)) {
                     // Requests and PTY output arrive independently. Drain the
@@ -2331,6 +2338,18 @@ impl Presenter {
                     if key.kind == KeyEventKind::Press && session.starting() {
                         session.transition(Phase::Cancelled);
                         self.close();
+                        return Ok(());
+                    }
+                    // Open the same local pager as /transcript. Leave the
+                    // mounted editor's draft intact and never queue a hotkey
+                    // as steering input during an active turn.
+                    if session.transcript_key(key.code)
+                        && key.modifiers.is_empty()
+                        && key.kind == KeyEventKind::Press
+                        && self.pending_read.is_some()
+                        && self.turn.is_none()
+                    {
+                        self.submit("/transcript".into());
                         return Ok(());
                     }
                     if key.kind == KeyEventKind::Press
@@ -3026,6 +3045,26 @@ impl Presenter {
             .draw(&self.editor, chrome, self.chat_inactive, live)?;
         self.dirty = false;
         self.last_draw = Instant::now();
+        // The startup view occupies the entire terminal. Wait until the
+        // footer has its real height and an open inspector has closed, so
+        // both the launch banner and the saved exchange stay on screen.
+        if !self.chat_inactive
+            && !self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.starting() || s.inspecting())
+        {
+            if let Some(notice) = self.pending_resume.take() {
+                let hint = self.session.as_ref().and_then(Session::transcript_hint);
+                let rows = notice.lines(
+                    self.screen.cols.into(),
+                    self.screen.rows.into(),
+                    hint.as_deref(),
+                );
+                self.transcript(rows.into_iter().map(String::into_bytes).collect())?;
+                self.dirty = true;
+            }
+        }
         Ok(())
     }
 }

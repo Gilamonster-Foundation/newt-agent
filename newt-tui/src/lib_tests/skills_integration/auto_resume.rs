@@ -93,7 +93,10 @@ async fn auto_resume_picks_latest_by_activity_tick_not_insertion_order() {
         sink: None,
     };
 
-    let banner = auto_resume_latest(&mut ctx).unwrap().expect("a banner");
+    let banner = auto_resume_latest(&mut ctx)
+        .unwrap()
+        .expect("a banner")
+        .banner;
 
     assert_eq!(
         active_conversation_id, older,
@@ -188,7 +191,7 @@ async fn resume_exact_restores_that_conversation() {
         sink: None,
     };
 
-    let banner = resume_exact_conversation(&mut ctx, &target).unwrap();
+    let banner = resume_exact_conversation(&mut ctx, &target).unwrap().banner;
 
     assert_eq!(active_conversation_id, target);
     assert!(banner.contains("Target work"), "got: {banner}");
@@ -244,7 +247,7 @@ async fn resume_rehydrates_scratchpad_state_into_live_store() {
         sink: None,
     };
 
-    let banner = resume_exact_conversation(&mut ctx, &id).unwrap();
+    let banner = resume_exact_conversation(&mut ctx, &id).unwrap().banner;
 
     // The exact round-0 probe now resolves from the live store.
     assert_eq!(
@@ -319,7 +322,7 @@ async fn resume_rehydrates_plan_into_live_ledger() {
         sink: None,
     };
 
-    let banner = resume_exact_conversation(&mut ctx, &id).unwrap();
+    let banner = resume_exact_conversation(&mut ctx, &id).unwrap().banner;
 
     // The resumed <plan> / plan_get now returns the saved plan verbatim —
     // boundary semantics: the stale step is gone, not merged.

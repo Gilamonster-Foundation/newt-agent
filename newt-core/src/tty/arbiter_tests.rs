@@ -374,12 +374,24 @@ fn watcher_read_token_blocks_prompt_entry_until_the_read_finishes() {
         );
         std::thread::yield_now();
     }
+    // Model the instant after dropping the poll token, while the notified
+    // thread is still queued. The next poll must yield even if it wins the lock.
+    let waiting = super::lock().priority_waiters;
+    let released = super::Inner {
+        priority_waiters: waiting,
+        ..Default::default()
+    };
+    assert!(
+        !released.watcher_can_read(),
+        "the watcher can starve a queued prompt"
+    );
     drop(watcher);
     crate::test_guard::recv_guarded(
         &entered_rx,
         "the prompt entering once the watcher releases stdin",
     );
     prompt.join().unwrap();
+    assert!(try_watch_stdin().is_some(), "the prompt leaked priority");
 }
 
 /// The stdin half still interlocks: the watcher's read token blocks a
@@ -1104,12 +1116,12 @@ fn a_forced_relocation_lands_where_a_checked_one_is_refused() {
 fn quiet_query_waiter_has_priority_over_the_next_watcher_poll() {
     let mut state = super::Inner::default();
     assert!(state.watcher_can_read());
-    state.quiet_waiters = 1;
+    state.priority_waiters = 1;
     assert!(
         !state.watcher_can_read(),
         "a waiting query gets the next read turn"
     );
-    state.quiet_waiters = 0;
+    state.priority_waiters = 0;
     assert!(state.watcher_can_read());
 }
 
@@ -1120,10 +1132,10 @@ fn quiet_query_waiter_has_priority_over_the_next_watcher_poll() {
 fn quiet_query_timeout_releases_priority() {
     let watcher = try_watch_stdin().unwrap();
     assert!(super::StdinQuiet::take_within(std::time::Duration::ZERO).is_none());
-    assert_eq!(super::lock().quiet_waiters, 0);
+    assert_eq!(super::lock().priority_waiters, 0);
     drop(watcher);
     let quiet = super::StdinQuiet::take_within(std::time::Duration::ZERO).unwrap();
-    assert_eq!(super::lock().quiet_waiters, 0);
+    assert_eq!(super::lock().priority_waiters, 0);
     assert!(try_watch_stdin().is_none());
     drop(quiet);
     assert!(try_watch_stdin().is_some());
@@ -1144,7 +1156,7 @@ fn quiet_query_registers_priority_until_the_watcher_finishes() {
         drop(quiet);
     });
     let deadline = std::time::Instant::now() + crate::test_guard::HANG_GUARD;
-    while super::lock().quiet_waiters == 0 {
+    while super::lock().priority_waiters == 0 {
         assert!(std::time::Instant::now() < deadline, "query never queued");
         std::thread::yield_now();
     }
@@ -1153,7 +1165,7 @@ fn quiet_query_registers_priority_until_the_watcher_finishes() {
         &acquired_rx,
         "query takes the next turn"
     ));
-    assert_eq!(super::lock().quiet_waiters, 0);
+    assert_eq!(super::lock().priority_waiters, 0);
     assert!(try_watch_stdin().is_none());
     release_tx.send(()).unwrap();
     query.join().unwrap();

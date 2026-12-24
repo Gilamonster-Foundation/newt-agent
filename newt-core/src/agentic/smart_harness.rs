@@ -234,6 +234,18 @@ impl newt_policy::permissions::PermissionGate for FramePermissionGate<'_> {
         self.inner.ask_question(question)
     }
 
+    fn requires_publication_review(&self) -> bool {
+        self.inner.requires_publication_review()
+    }
+
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::permissions::HumanQuestionOutcome {
+        self.inner.ask_choice(question, options)
+    }
+
     fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
         self.inner.confirm_git_read_loop(source, cwd)
     }

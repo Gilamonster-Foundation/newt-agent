@@ -73,8 +73,13 @@ printf '%s\n' 'fixture-diagnostic-must-not-leak' >&2
     let out =
         dispatch_with_operator(session, main, caveats, "git push origin", &mut operator).await;
     assert!(out.contains(&format!("pushed {oid}")), "{out}");
+    assert!(operator
+        .asked
+        .last()
+        .is_some_and(|question| question.contains(&oid)));
+    operator.asked.clear();
     assert_eq!(
-        std::fs::read_to_string(push_witness).unwrap(),
+        std::fs::read_to_string(&push_witness).unwrap(),
         format!("{oid}:refs/heads/task")
     );
     let out = dispatch_with_operator(
@@ -89,6 +94,8 @@ printf '%s\n' 'fixture-diagnostic-must-not-leak' >&2
         out.contains("pr_created https://github.com/fixture/repo/pull/7"),
         "{out}"
     );
+    assert_eq!(operator.asked.len(), 1);
+    assert!(operator.asked[0].contains("Fixture"));
     let mut operator = Operator::new(false);
     let wrong =
         dispatch_with_operator(session, main, caveats, "gh pr merge 8", &mut operator).await;
@@ -129,4 +136,39 @@ printf '%s\n' 'fixture-diagnostic-must-not-leak' >&2
         assert!(operator.asked[0].contains(expected), "{:?}", operator.asked);
     }
     println!("GOVERNED_PR_MERGE_CONFIRMED");
+
+    // Exercise the same attached task, with its prior grants and completed
+    // push, through the real dispatcher, local hook and staged Git image.
+    for allow in [false, true] {
+        operator.publication = Some(allow);
+        operator.asked.clear();
+        let out = dispatch_with_operator(
+            session,
+            main,
+            caveats,
+            "git push origin --delete task",
+            &mut operator,
+        )
+        .await;
+        assert_eq!(push_witness.exists(), !allow, "{out}");
+        let choices = operator
+            .asked
+            .iter()
+            .filter(|q| q.contains("Delete this remote"))
+            .collect::<Vec<_>>();
+        assert_eq!(choices.len(), 1, "{out} {:?}", operator.asked);
+        for expected in ["Delete", "github.com/fixture/repo", "refs/heads/task", &oid] {
+            assert!(choices[0].contains(expected), "{:?}", operator.asked);
+        }
+        assert!(
+            out.contains(if allow {
+                "Verified absent"
+            } else {
+                "did not approve"
+            }),
+            "{out}"
+        );
+        assert_eq!(real_git_output(task, &["rev-parse", "HEAD"]), oid);
+    }
+    println!("GOVERNED_REMOTE_DELETE_CONFIRMED");
 }
