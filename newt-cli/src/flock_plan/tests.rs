@@ -178,11 +178,11 @@ async fn author_plan_decomposes_a_goal_via_the_model() {
     impl Dispatcher for PlanMock {
         async fn dispatch(
             &self,
-            _b: &newt_scheduler::PoolBackend,
+            _b: &dispatch::PoolBackend,
             _m: &str,
-            _r: newt_scheduler::ChatRequest,
-        ) -> anyhow::Result<newt_scheduler::ChatReply> {
-            Ok(newt_scheduler::ChatReply {
+            _r: newt_inference::ChatRequest,
+        ) -> anyhow::Result<newt_inference::ChatReply> {
+            Ok(newt_inference::ChatReply {
                 content: "```json\n{\"goal\":\"ship\",\"subtasks\":[\
                     {\"id\":\"a\",\"instruction\":\"do a\",\"verify\":\"cargo test\"},\
                     {\"id\":\"b\",\"instruction\":\"do b\",\"deps\":[\"a\"]}]}\n```"
@@ -196,7 +196,7 @@ async fn author_plan_decomposes_a_goal_via_the_model() {
         "[[backends]]\nname=\"x\"\nendpoint=\"http://x:11434\"\nmodel=\"m\"\ntiers=[]\n",
     )
     .unwrap();
-    let pool = BackendPool::from_source(&StaticSource::from_configs(cfg.backends.iter()));
+    let pool = BackendPool::from_configs(&cfg.backends);
     let plan = author_plan(&pool, &PlanMock, "m", "ship the thing", 8, None)
         .await
         .expect("authored a plan");
@@ -282,11 +282,11 @@ async fn author_plan_with_disabled_prune_keeps_padding_leaves() {
     impl Dispatcher for PaddedPlanMock {
         async fn dispatch(
             &self,
-            _b: &newt_scheduler::PoolBackend,
+            _b: &dispatch::PoolBackend,
             _m: &str,
-            _r: newt_scheduler::ChatRequest,
-        ) -> anyhow::Result<newt_scheduler::ChatReply> {
-            Ok(newt_scheduler::ChatReply {
+            _r: newt_inference::ChatRequest,
+        ) -> anyhow::Result<newt_inference::ChatReply> {
+            Ok(newt_inference::ChatReply {
                 content: "{\"goal\":\"g\",\"subtasks\":[\
                     {\"id\":\"look\",\"instruction\":\"Inspect the module\"},\
                     {\"id\":\"work\",\"instruction\":\"Add the fix\",\"deps\":[\"look\"]}]}"
@@ -300,7 +300,7 @@ async fn author_plan_with_disabled_prune_keeps_padding_leaves() {
         "[[backends]]\nname=\"x\"\nendpoint=\"http://x:11434\"\nmodel=\"m\"\ntiers=[]\n",
     )
     .unwrap();
-    let pool = BackendPool::from_source(&StaticSource::from_configs(cfg.backends.iter()));
+    let pool = BackendPool::from_configs(&cfg.backends);
     let disabled = newt_core::PlanPruneConfig {
         disabled: true,
         ..Default::default()
