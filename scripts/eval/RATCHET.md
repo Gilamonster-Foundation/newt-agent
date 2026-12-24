@@ -17,12 +17,11 @@ methodology fixed** and sweeps a matrix to do three things E makes urgent:
 
 1. **Locate the mechanism's competence boundary** on a task-difficulty ladder (T0→T5): #548
    is one hard wire-in; where on the ladder does the autonomous loop start failing?
-2. **Isolate whether decomposition helps or HURTS** — `single` (worker edits the given
-   workspace directly) vs `plan+crew` (decompose → per-leaf vacuum files). E's diagnosis
-   predicts **crew underperforms single on mid/hard tasks**, because decomposition is what
-   introduces the mis-grounding + orphan-file failure mode.
+2. **Measure the cost of decomposition.** Compare `single`, which edits the
+   working tree directly, with `flock`, which authors a plan, runs shepherd
+   and grades the final result. Report whether planning helps on each task.
 3. **Measure the lift of the three mechanism levers** (the eventual payoff, per EXPERIMENT.md's
-   bottom line): (a) a **behavioral per-leaf gate** (promote the grader into the crew verify
+   bottom line): (a) a **behavioral per-leaf gate** (promote the grader into the step check
    so inert-vacuum leaves can't report success), (b) **ground the worker** in the real repo
    (target path + language → EDIT the seam, don't invent files), (c) **fix the planner's file
    grounding**. The ratchet is the instrument that makes "did the lever move `pass` off the
@@ -41,39 +40,42 @@ saves OpenAI spend.
 | Axis | Values (v1 → later) | Selected by |
 |---|---|---|
 | **Task** | `T0` basic → `T5` decomposition-heavy (a ladder of small, behaviorally-checkable cases) | a `newt-eval/cases/T*` dir |
-| **Mode** (the ratchet rung) | `single` → `plan` → `plan+crew` | which real CLI the driver runs |
+| **Mode** (the ratchet rung) | `single` or `flock` | which real CLI the driver runs |
 | **Mechanism variant** (the eventual primary axis) | `baseline` → `+worker-grounding` → `+behavioral-leaf-gate` → `+planner-grounding` | a newt feature flag / config (downstream; the levers must be built first) |
-| **Model** (a CONTROL, per E) | mostly gpu-runner small; a frontier spot-check | a **named** backend / `[crews.<name>]` in local `~/.newt` |
+| **Model** | Hold the selection fixed across tasks | The local backend config and optional coder and reviewer routes |
 
 **Readout — the staircase:** per (mode, mechanism), the highest task rung that still
 behaviorally passes — the mechanism's **competence boundary**. The headline tables:
-(a) **single-vs-crew** at each rung (does decomposition help or hurt? — E predicts hurt);
+(a) **single vs flock** at each rung (does decomposition help or hurt? — E predicts hurt);
 (b) **lever-lift** (does `+grounding` / `+behavioral-gate` push the boundary up the ladder, or
 move #548-class `top_dgx_subs` off 8?); (c) a **frontier spot-check** confirming model strength
 does NOT move the boundary (re-validating E so we can stay on cheap models).
 
-## Modes → real commands (confirmed)
+## Run modes
 
-- **`single`** — one agent, one turn. Reuse `newt-eval run --case <T*> --model <m>` (already
-  drives the ACP worker single-agent and grades structurally).
-- **`plan`** — one model plans then executes autonomously:
-  `newt plan --goal "<task prompt>" --one-shot --dir <throwaway> --max-leaves N`. The
-  `--one-shot` flag *is* the headless approval (`grant_one_shot_authority` — fs read/write,
-  worktree-bounded). The per-leaf crew uses a **single-model** `[crews.<name>]` roster
-  (planner == navigator == triage == one model).
-- **`plan+crew`** — identical command, but the active `[crews.<name>]` is a **mixed** roster
-  (e.g. planner on a resident dgx coder model, navigator/triage on gpu-runner) — the `[crews.home]`
-  shape #672 used. Plan vs crew differ **only** by the roster.
+- `single` runs one ACP worker through `newt-eval run --case <case> --model <model>`.
+- `flock` runs `newt plan --goal "<task prompt>" --one-shot --dir <checkout> --max-leaves N`
+  inside a disposable repository. Shepherd assigns the coder and reviewer.
+  Set `[tui].shepherd_check` in the local evaluation config or provide a
+  project with a [recognized check](../../docs/guide/flock.md#run-once-with-an-independent-check).
+  The plan cannot select its own acceptance command in this mode.
+
+Use a fresh output directory when switching from historical sweeps. The old
+runner and the current one use different plans, permissions and result selection.
 
 ## Grading — two layers, behavioral is the headline
 
-Per cell, after the run produces its tree (the `newt-eval run` workspace in single mode, the
-final `crew/*` branch in crew mode):
+Single mode grades the worker workspace. For flock mode,
+[`flock-result.sh`](flock-result.sh) requires a successful plan and checks
+the recorded final `flock/*` branch and commit against Git. It grades the
+starting tree when every step passed without a change. It never selects an
+intermediate `shepherd/*` branch. `grade-run.sh` uses the same rule to
+regrade a saved result.
 
 1. **Behavioral (headline)** — one canonical grader for both modes (#2317,
    `newt-eval/src/grade.rs`). The case's **withheld** `grade_spec.rs`, which the agent never
    sees, runs against a COPY of the tree: `cargo test --test grade_spec` under a fixed timeout and
-   a fixed environment. Single mode gets it from `newt-eval run --json` and crew mode from
+   a fixed environment. Single mode gets it from `newt-eval run --json` and flock mode from
    `newt-eval grade --json`, so the same tree gets the same verdict in either mode. The row's
    `behavioral` column is:
    - `PASS`: the installed spec binary ran and every test passed.
@@ -88,7 +90,7 @@ final `crew/*` branch in crew mode):
      failed before compiling anything while the build inputs are the seed's); `timeout` before
      the spec binary started (`timeout=compile`); `io`; the spec's content id changing during
      the run (`spec_changed`); the spec visible in the tree (`spec_leak`); a dead worker
-     (`runner`); a crew that never reached a model (`infra`).
+     (`runner`); a plan that never reached a model (`infra`).
 
    UNGRADABLE and ERROR are never passes and never trials: they stay out of n. The row's details
    record what ran: `grader=` `spec_cid=` (the spec's `RawContentId`) `tests_run=` `timeout=`.
@@ -112,13 +114,12 @@ wall-clock`, over **n ≥ 3–5 trials** (past #672's n=1 caveat), plus the nois
 
 - `~/.newt/backends/<name>.toml` — one `[[backends]]` per cell (endpoint + model + `kind`;
   OpenAI via `api_key_file`). *Local, git-ignored, never committed.*
-- `[crews.<name>]` — the per-role roster (model **names** only; hosts resolve via the named
-  backends).
+- Optional `[tui]` entries `shepherd_coder` and `shepherd_reviewer` choose
+  member routes. Name only backends in the local configuration.
 
-`ratchet.sh` takes **names** (`--backend gpu-runner-7b`, `--crew mixed`), never endpoints, and may
-generate an **ephemeral** `$NEWT_CONFIG` at runtime (a temp file, not committed) by composing
-the operator's local pieces. Placeholder templates (no real hosts) live in
+The sweep script builds a temporary `NEWT_CONFIG` from
 `RATCHET.local.example`.
+Keep credentials outside the template and the checkout.
 
 ## The task ladder
 
@@ -145,12 +146,12 @@ is the default, not an option.
 ```bash
 # one cell (the primitive — unchanged contract; nightly + file-regressions.sh rely on it)
 scripts/eval/ratchet.sh --task T0-fix-add --mode single --model qwen2.5-coder:7b --coder
-scripts/eval/ratchet.sh --task T2-humanize-duration --mode crew --max-leaves 6
+scripts/eval/ratchet.sh --task T2-humanize-duration --mode flock --max-leaves 6
 
 # the matrix, n>=5 per cell, resumable (kill/reboot → re-run the same command to top up)
 scripts/eval/sweep.sh --out scripts/eval/results/sweeps/<date>-<experiment> \
   --tasks T2-humanize-duration,010-decompose-god-function \
-  --modes single,crew --models <name1>,<name2> --trials 5
+  --modes single,flock --models <name1>,<name2> --trials 5
 
 scripts/eval/sweep.sh --out <dir> --status   # completion grid, ETA, DONE state
 scripts/eval/sweep.sh --self-test            # offline logic checks (no binaries)
@@ -160,24 +161,21 @@ scripts/eval/sweep.sh --self-test            # offline logic checks (no binaries
 models on load — never interleave), generates an ephemeral `$NEWT_CONFIG` per
 model from the operator's local `{{MODEL}}` template
 (`~/.newt/eval-sweeps/template.toml`, shape in `RATCHET.local.example`), and
-asserts each emitted row's model column matches the label — in crew mode
+asserts each emitted row's model column matches the label — in flock mode
 `ratchet.sh --model` is label-only, the config decides what actually runs, so
 config and label must come from one variable.
 
 Results land in `$OUT/sweep.tsv` (ratchet's 6 columns + completion timestamp
 + duration + per-row run parameters — `file-regressions.sh`-compatible), with
 `sweep.grid` / `sweep.meta.json` / `errors.log` / `DONE` alongside.
-**Honest trials:** behavioral FAILs count toward n, but rows whose FAIL is
-really an infrastructure failure (crew `no_crew_branch_infra`, single-mode
-empty `tests_pass=`) are logged to `errors.log` and retried on resume, never
-counted — and a model group whose *first* contact is an infra failure is
-skipped for the whole invocation (dead-endpoint canary), so an unattended
-sweep cannot fill with connection noise and report `DONE`. A crew run where
-real inference happened but no branch landed is emitted as
-`no_crew_branch_exercised` and **counts as a legitimate FAIL trial** (it
-carries `dir=` so autopsy can read the kept throwaway) — `ratchet.sh`
-discriminates the two from the plan log (#820). Exit code: 0 = grid
-complete, 2 = incomplete (a resume is needed). Throwaway repos go
+**Trial accounting.** A behavioral FAIL counts toward the sample. An
+infrastructure failure (`no_flock_branch_infra`) goes to `errors.log` for
+retry. A run that exercised the model but produced no completed result
+counts as a failed trial (`no_flock_branch_exercised`). The retained `dir=`
+entry points to its plan log. A completed unchanged result goes to the grader.
+
+Exit code 0 means the grid is complete. Code 2 means it needs a resume.
+Throwaway repos go
 under `/var/tmp/newt-sweeps/<name>/`; `--keep fail` (default) reaps PASS
 throwaways immediately and keeps FAILs for autopsy — run
 `sweep.sh --out <dir> --reap` after analysis, and sweep anything older than
@@ -198,23 +196,12 @@ systemctl --user stop newt-sweep-<name>     # stop (resume later by relaunching)
 Build the release binaries **before** launching; sweep.sh refuses to start
 without them and never rebuilds mid-sweep.
 
-## Status & build order
+## Offline checks
 
-- **v1 — the instrument + the baseline boundary (gpu-runner, cheap).** `single` vs `plan` vs
-  `plan+crew` across T0→T5 on cheap gpu-runner small models (model held as a control), mixed crew
-  planner on a resident dgx coder model. **The v1 deliverable is a single-vs-crew competence
-  staircase**: where does the autonomous mechanism stop implementing, and does crew underperform
-  single (testing E's prediction at smaller scale). No OpenAI needed for v1.
-- **v2 — measure the levers (the payoff).** Build the three mechanism fixes (worker grounding,
-  behavioral per-leaf gate, planner file-grounding) behind flags and re-run the matrix; watch
-  the boundary move up the ladder / `top_dgx_subs` come off 8. This is the actionable
-  contribution E points to (mechanism, not model).
-- **Frontier spot-check (minimal spend).** One hard-rung cell on `gpt-4o`/`gpt-5-codex` to
-  re-confirm E (capability isn't the boundary) — not a main axis.
-- **Coordination:** stacked on `eval/548-grader` (additive files only — `ratchet.sh`,
-  `RATCHET.md`, `T*` tasks, the `newt-eval grade` subcommand); rebases onto main when #672
-  merges. Heavy steps (cargo builds, dgx1/OpenAI live runs) wait until #672 merges so they
-  don't contend with its in-flight runs.
+Run `bash scripts/eval/test-flock-result.sh` to check the final commit,
+no-change baseline and rejection of partial results. Run
+`bash scripts/eval/sweep.sh --self-test` and
+`bash scripts/eval/file-regressions.sh --self-test` for trial accounting.
 
 ## The finding
 
@@ -224,3 +211,5 @@ lives at [`docs/design/the-ceiling-is-the-harness.md`](../../docs/design/the-cei
 It separates what is SHOWN (#672 A–E), SUGGESTED (the T0 observation), and
 PROPOSED (structurally-enforced TDD: the ungameable grade + the OCAP-locked
 adversarial Referee role).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
