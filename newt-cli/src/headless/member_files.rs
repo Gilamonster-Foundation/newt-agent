@@ -42,7 +42,9 @@ pub(super) fn bind(workspace: &Path, caveats: &mut Caveats) -> Result<Option<Mem
             .ok_or_else(|| anyhow::anyhow!("member target must be UTF-8"))?;
         #[cfg(windows)]
         let file = file.replace('\\', "/");
-        files.push(file.to_owned());
+        #[cfg(not(windows))]
+        let file = file.to_owned();
+        files.push(file);
     }
     if files.is_empty() {
         return Ok(None);
@@ -102,4 +104,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25
