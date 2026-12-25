@@ -7,6 +7,7 @@ use ratatui::style::Color;
 // ---------------------------------------------------------------------------
 
 /// One text row: the side profile, for a header that has no second row.
+#[cfg(all(unix, feature = "rich-tui"))]
 pub(crate) const LOGO_1: &str = include_str!("../../docs/logos/newt-ansi-1.txt");
 pub(crate) const LOGO_10: &str = include_str!("../../docs/logos/newt-ansi-10.txt");
 pub(crate) const LOGO_20: &str = include_str!("../../docs/logos/newt-ansi-20.txt");
