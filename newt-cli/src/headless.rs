@@ -63,6 +63,8 @@ use newt_core::{
 };
 use newt_policy::caveats::{Caveats, CountBound, Scope};
 
+mod member_files;
+
 use crate::headless_contract;
 
 /// Parsed `newt headless` arguments (mirrors the `Command::Headless` fields).
@@ -726,6 +728,13 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             &dc.caveats,
             args.member_verdict,
         );
+        if let Some(files) = member_files::bind(&canonical_workspace, &mut dc.caveats)? {
+            anyhow::ensure!(
+                args.member_build_grant.is_none() && !args.member_verdict,
+                "a file-only assignment cannot grant a build or a reviewer write"
+            );
+            dc.exposure = dc.exposure.with_member_writes(files);
+        }
     }
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
@@ -3513,3 +3522,5 @@ mod tests {
         assert!(!caveats.permits_fs_read("/opt/canvas-token"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
