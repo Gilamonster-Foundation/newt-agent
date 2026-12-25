@@ -953,6 +953,12 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // end open and writes nothing, so the end of the stream means "end now",
     // or that the shepherd is gone. A durable member's shepherd also writes
     // one byte per message (#3569): the instruction file then holds it.
+    if args.member {
+        // The shepherd owns stdin for the rest of this process. A Windows
+        // terminal probe on that pipe can block behind the lifeline read
+        // until the shepherd writes or closes it (#3832).
+        newt_core::tty::enter_protocol_mode();
+    }
     let (cut, ticks) = match args.member.then(|| lifeline(std::io::stdin())) {
         Some((cut, ticks, _)) => (Some(cut), Some(ticks)),
         None => (None, None),
@@ -3523,4 +3529,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25
