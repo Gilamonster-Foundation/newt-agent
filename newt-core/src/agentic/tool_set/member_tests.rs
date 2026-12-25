@@ -1,6 +1,8 @@
 //! #3384: a shepherd member is shown its role's tools, and nothing else.
 
 use super::*;
+
+mod scoped_writes;
 use crate::agentic::shepherd::{seat_caveats, Roles};
 use crate::agentic::tools::exposure::WRITE_TOOL_NAMES;
 use crate::agentic::tools::ExposureSettings;
@@ -247,3 +249,5 @@ fn herdr_panes_is_offered_only_when_the_host_has_it() {
     assert!(!has(off), "offered outside Herdr or with shepherding off");
     assert!(has(on));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
