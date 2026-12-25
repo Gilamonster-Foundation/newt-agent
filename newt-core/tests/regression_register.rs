@@ -60,6 +60,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../newt-tui/src/interaction_view.rs"),
     ),
     (
+        "newt-tui/src/cockpit/presenter_activity.rs",
+        include_str!("../../newt-tui/src/cockpit/presenter_activity.rs"),
+    ),
+    (
         "newt-tui/src/cockpit/presenter_terminal_acceptance.rs",
         include_str!("../../newt-tui/src/cockpit/presenter_terminal_acceptance.rs"),
     ),
@@ -67,7 +71,7 @@ const SOURCES: &[(&str, &str)] = &[
 
 /// Entries in the register. Raise it in the PR that adds an entry; it never
 /// goes down.
-const REGISTERED: usize = 9;
+const REGISTERED: usize = 10;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -203,3 +207,5 @@ fn helper() {}
         Some("it has no test attribute")
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
