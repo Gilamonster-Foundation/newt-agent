@@ -395,8 +395,8 @@ pub async fn run_plan_shepherded(
         BackendOverride::default()
     };
     let routes = roles.routes(cfg, &session).map_err(anyhow::Error::msg)?;
-    let build_notice =
-        newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true);
+    let member_checks = plan.member_check_steps();
+    let can_build = newt_core::agentic::shepherd::build_grant::role_allows_build(&roles.coder);
     let mut runner = ShepherdRunner::new(
         std::sync::Arc::new(host),
         roles,
@@ -418,10 +418,12 @@ pub async fn run_plan_shepherded(
     if !checks.is_empty() {
         println!("acceptance commands this run executes, on the build lane and without network:");
         for (step, command) in &checks {
-            println!("  {step}: {command:?}");
-        }
-        if let Some(notice) = build_notice {
-            println!("{notice}");
+            let who = if can_build && member_checks.contains(step.as_str()) {
+                "host and eligible coder"
+            } else {
+                "host only"
+            };
+            println!("  {step} ({who}): {command:?}");
         }
         runner = runner.with_approved_checks(checks);
     }
@@ -1908,4 +1910,4 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
