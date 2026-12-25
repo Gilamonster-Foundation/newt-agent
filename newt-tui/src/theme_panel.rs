@@ -1,11 +1,11 @@
 //! Hosted theme editor. Draft styles are confined to preview rows until apply.
-use crate::modal::{Detail, Regions};
+use crate::modal::Detail;
 use crossterm::style::{Attribute, Color};
 use newt_core::tty::theme::{active, parse_color, preferences, role_name, Theme, ALL_ROLES};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::config_panel::{clamp_step, hint_line, row_styles, status_line, RowView};
+use crate::config_panel::{clamp_step, row_styles, status_line, RowView};
 use crate::panel::{Flow, Key, Screen};
 
 const COLORS: &[Color] = &[
@@ -164,23 +164,20 @@ impl ThemePanel {
 }
 
 impl Screen for ThemePanel {
-    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
+    fn draw_in(&self, mut frame: crate::panel::Canvas<'_, '_>) {
         use newt_core::tty::theme::Role;
         let bottom: Line = if self.status.is_empty() {
-            hint_line("↑↓ field · ←→ / type color · Ctrl-S save · Enter apply · Esc discard/back")
+            frame.key_hint(&[
+                "↑↓ field · ←→ / type color · Ctrl-S save · Enter apply · Esc discard/back",
+                "↑↓ ←→ · Ctrl-S save · Enter apply · Esc cancel",
+                "↑↓ ←→ · ^S · Enter · Esc",
+            ])
         } else {
             status_line(&self.status)
         };
-        let regions = Regions::new(frame.area, Detail::Preview(6));
+        let regions = frame.panel("themes · draft preview", Detail::Preview(6), bottom);
         let targets = frame.targets;
         let frame = frame.frame;
-        regions.draw(
-            frame,
-            &crate::modal::Chrome {
-                title: "themes · draft preview",
-                ..Default::default()
-            },
-        );
         let form = regions.body;
         let rows = self.rows();
         let cursor = crate::list_cursor::ListCursor::new(
@@ -194,9 +191,10 @@ impl Screen for ThemePanel {
             .skip(cursor.top())
             .take(usize::from(form.height))
             .map(|row| {
-                let (label_style, value_style) = row_styles(row.selected, row.editable);
-                let name = format!("{} {:10} ", if row.selected { "❯" } else { " " }, row.label);
-                let val = if row.selected && row.editable {
+                let focused = row.selected && targets.preview.is_none();
+                let (label_style, value_style) = row_styles(focused, row.editable);
+                let name = format!("{} {:10} ", if focused { "❯" } else { " " }, row.label);
+                let val = if focused && row.editable {
                     targets.dial(1, &name, &row.value)
                 } else {
                     row.value.clone()
@@ -242,7 +240,6 @@ impl Screen for ThemePanel {
             ]),
         ];
         frame.render_widget(Paragraph::new(previews), regions.detail);
-        frame.render_widget(Paragraph::new(bottom), regions.legend);
     }
 
     fn key(&mut self, key: Key) -> Flow {

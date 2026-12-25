@@ -1043,7 +1043,7 @@ pub(crate) fn render_panel(
 }
 
 /// Fit a cell without making a wide glyph straddle the next column.
-fn fit_cell(text: &str, width: usize) -> String {
+pub(crate) fn fit_cell(text: &str, width: usize) -> String {
     let fitted = newt_core::tty::fit_line(text, width);
     let visible = format!("{}{}{}", fitted.head, fitted.fade, fitted.ellipsis);
     if newt_core::tty::str_width(&visible) <= width {
@@ -1057,7 +1057,7 @@ fn fit_cell(text: &str, width: usize) -> String {
 
 /// Shared chrome with optional per-row value and annotation styling.
 pub(crate) fn render_panel_with_styles(
-    f: crate::panel::Canvas<'_, '_>,
+    mut f: crate::panel::Canvas<'_, '_>,
     title: &str,
     rows: &[RowView],
     bottom: Line,
@@ -1066,16 +1066,9 @@ pub(crate) fn render_panel_with_styles(
     styles: impl Fn(&RowView) -> (Style, Style),
 ) {
     let detail = crate::modal::Detail::Preview(u16::from(preview.is_some()));
-    let regions = crate::modal::Regions::new(f.area, detail);
+    let regions = f.panel(title.trim(), detail, bottom);
     let targets = f.targets;
     let f = f.frame;
-    regions.draw(
-        f,
-        &crate::modal::Chrome {
-            title: title.trim(),
-            ..crate::modal::Chrome::default()
-        },
-    );
 
     let visible = usize::from(regions.body.height);
     let selected = rows.iter().position(|row| row.selected);
@@ -1098,7 +1091,8 @@ pub(crate) fn render_panel_with_styles(
     };
     let mut lines: Vec<Line> = Vec::new();
     for row in rows.iter().skip(top).take(visible) {
-        let marker = if row.selected { "❯ " } else { "  " };
+        let focused = row.selected && targets.preview.is_none();
+        let marker = if focused { "❯ " } else { "  " };
         let label = if label_w == 0 {
             row.label.to_string()
         } else {
@@ -1107,13 +1101,13 @@ pub(crate) fn render_panel_with_styles(
         let label_width = newt_core::tty::str_width(&label);
         let pad = " ".repeat(label_w.saturating_sub(label_width));
         let name = format!("{marker}{label}{pad}");
-        let val = if row.selected && row.editable {
+        let val = if focused && row.editable {
             let budget = available.saturating_sub(label_w.max(label_width) + 4);
             targets.dial(1, &name, &fit_cell(&row.value, budget))
         } else {
             row.value.clone()
         };
-        let (name_style, val_style) = row_styles(row.selected, row.editable);
+        let (name_style, val_style) = row_styles(focused, row.editable);
         let (value_override, annotation_override) = styles(row);
         let val_style = val_style.patch(value_override);
         // A value that fills its column still keeps a gap before the annotation (#3056).
@@ -1141,7 +1135,6 @@ pub(crate) fn render_panel_with_styles(
     if let Some(preview) = preview {
         f.render_widget(Paragraph::new(preview), inset(regions.detail));
     }
-    f.render_widget(Paragraph::new(bottom), inset(regions.legend));
 }
 
 /// The `:…▏` ex-command bottom line — shared panel chrome (#1667).

@@ -103,20 +103,22 @@ pub(super) fn command_help_page(cmd: &str) -> Option<&'static str> {
             "\
 /settings [field value] — the main entry point for session controls
 
-On a rich terminal, /settings opens an index:
+On a rich terminal, /settings opens with Session visible below the tabs.
   Session      model, editor, reasoning, effort dials, prompt, and rounds
   Permissions  permission posture and prompted-decision audit
-  Workspaces   saved directories and access for the next process launch
   Audit        settings receipts and verification
   Backends     choose, edit, add, or remove a backend
   Themes       presets, per-role colors and attributes, live preview, and save
+  MCP          servers, connections, login and tools
+  Inference    context window, thinking, sampling and server launch
+  Workspaces   saved directories and access for the next process launch
 
-Use arrows then Enter, or a section's letter (t for Themes); / filters the
-index. Esc clears the filter, then leaves the index for chat.
-In Themes, Enter accepts a typed color; Enter again applies and persists the
-draft. Applying or cancelling with Esc returns to Settings. Ctrl-S saves a
-named copy; Enter applies it. Backends opens its
-separate chooser, which returns to chat when closed.
+Browse with Left/Right or Tab/Shift+Tab. Press Enter, click a tab or type its
+letter (t for Themes) to focus a section. Type / to filter. Esc clears a
+filter, returns to the tabs or leaves the tabs for chat.
+In Session, Enter applies edits. Esc or clicking another tab discards edits
+since the last apply. In Themes, Enter accepts a typed color. Press Enter
+again to apply and persist the draft. Ctrl-S saves a named copy.
 
 The text form works everywhere; bare /settings uses it outside a rich terminal:
   /settings thinking fold
@@ -824,7 +826,7 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
 
 pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
     const ALL: &[&str] = &[
-        "  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work",
+        "  /settings [field value]  - browse settings tabs or set a field directly",
         "  /status models           - list the models the active backend serves, marking the active one",
         "  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning",
         "  /model [name] [--session] - pick a model for this project or just this session",

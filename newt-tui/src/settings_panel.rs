@@ -1,4 +1,4 @@
-//! The Rich `/settings` index hosts the session dials, audit, theme and
+//! The Rich `/settings` tabs host the session dials, audit, theme and
 //! inference screens. Linked sections return to chat for their own workflows.
 //!
 //! NewtUI owns the draft and cursor. [`Field`] defines the allowed values
@@ -13,11 +13,11 @@ use newtui::{
     Component, Key,
 };
 
-use crate::config_panel::{hint_line, render_panel, ModelChoice, RowView};
+use crate::config_panel::{render_panel, ModelChoice, RowView};
 use crate::panel::{Flow, Screen};
 use crate::settings_form::{Field, ValueSpace};
 
-/// Index order, shortcuts and summaries. The bodies borrow their screens in
+/// Tab order, shortcuts and summaries. The bodies borrow their screens in
 /// [`settings_shell`] for one call to the shared panel driver.
 const SECTIONS: &[(&str, char, &str)] = &[
     ("Session", 's', "dials, editor, reasoning, prompt"),
@@ -45,10 +45,10 @@ const SECTIONS: &[(&str, char, &str)] = &[
 const SESSION_SECTION: usize = 0;
 
 pub(crate) fn panel_height() -> u16 {
-    // Every field, plus the model dial and the backend door.
+    // Every field, the model dial and backend door, tabs, border and legend.
     u16::try_from(Field::ALL.len() + 2)
         .unwrap_or(8)
-        .saturating_add(3)
+        .saturating_add(3 + crate::panel::TAB_ROWS)
         .max(17)
 }
 
@@ -129,7 +129,7 @@ pub(crate) enum Outcome {
 
 pub(crate) struct SettingsPanel {
     draft: Dials,
-    // Returning to the settings index keeps only edits accepted with Enter.
+    // Returning to the tabs keeps only edits accepted with Enter.
     applied: Dials,
     walk_to: Option<Field>,
 }
@@ -224,7 +224,11 @@ impl SettingsPanel {
 
 impl Screen for SettingsPanel {
     fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
-        let bottom = hint_line("↑↓ select · ←→ change · Enter apply · Esc cancel");
+        let bottom = frame.key_hint(&[
+            "↑↓ select · ←→ change · Enter apply · Esc cancel",
+            "↑↓ ←→ · Enter apply · Esc cancel",
+            "↑↓ ←→ · Enter · Esc",
+        ]);
         render_panel(frame, " settings ", &self.view_rows(), bottom, 26, 12);
     }
 
@@ -442,6 +446,77 @@ mod tests {
             models(&["qwen3.5:397b", "nemotron:30b"]),
             "qwen3.5:397b".to_string(),
         )
+    }
+
+    #[test]
+    fn settings_opens_with_session_controls_below_wrapping_tabs() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _g = GlobalSettingsGuard::acquire();
+        let mut session = panel();
+        let mut audit = crate::lines_panel::LinesPanel::new("audit", Vec::new());
+        let mut themes = crate::theme_panel::ThemePanel::new();
+        let mut inference = crate::lines_panel::LinesPanel::new("inference", Vec::new());
+        let mut shell = settings_shell(&mut session, &mut audit, &mut themes, &mut inference, None);
+        let render = |shell: &crate::shell::Shell<'_>, width| {
+            let mut term = Terminal::new(TestBackend::new(width, panel_height())).unwrap();
+            term.draw(|f| shell.draw(f)).unwrap();
+            let buf = term.backend().buffer();
+            (0..panel_height())
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        for (width, last_row) in [(152, 1), (103, 2), (80, 2), (60, 2), (43, 2)] {
+            let rows = render(&shell, width);
+            assert!(rows[1].contains("Session") && rows[1].contains("Permissions (OCAP)"));
+            assert!(rows[last_row].contains("Workspaces"));
+            let tabs = rows[1..=last_row].join(" ");
+            let mut rest = tabs.as_str();
+            for (name, _, _) in SECTIONS {
+                rest = rest
+                    .split_once(name)
+                    .expect("complete tab in section order")
+                    .1;
+            }
+            let controls = rows[last_row + 1..].join("\n");
+            assert!(controls.contains("terminal presentation"));
+            assert!(controls.contains("header size"));
+            assert!(!controls.contains("Enter apply"));
+            assert!(controls.contains("Enter") && controls.contains("Esc"));
+        }
+        assert_eq!(shell.key(Key::Enter), Flow::Stay);
+        let focused = render(&shell, 80);
+        assert!(focused[1].contains("Session") && focused[2].contains("Workspaces"));
+        assert!(focused.join("\n").contains("Enter apply"));
+        assert_eq!(shell.key(Key::Esc), Flow::Stay);
+        assert_eq!(shell.key(Key::BackTab), Flow::Stay);
+        let narrow = render(&shell, 32);
+        assert!(narrow[2].contains("Workspaces"));
+        assert!(narrow.join("\n").contains("Esc"));
+        assert_eq!(shell.key(Key::Tab), Flow::Stay);
+        assert!(render(&shell, 80).join("\n").contains("header size"));
+        assert_eq!(shell.key(Key::Esc), Flow::Close(false));
+    }
+
+    #[test]
+    fn switching_tabs_cannot_commit_a_session_draft_through_a_link() {
+        let _g = GlobalSettingsGuard::acquire();
+        let mut session = panel();
+        let mut audit = crate::lines_panel::LinesPanel::new("audit", Vec::new());
+        let mut themes = crate::theme_panel::ThemePanel::new();
+        let mut inference = crate::lines_panel::LinesPanel::new("inference", Vec::new());
+        let model = model_index(&session);
+        let mut shell = settings_shell(&mut session, &mut audit, &mut themes, &mut inference, None);
+        assert_eq!(shell.focus_tab(SESSION_SECTION), Flow::Stay);
+        for _ in 0..model {
+            shell.key(Key::Down);
+        }
+        shell.key(Key::Right);
+        assert_eq!(shell.focus_tab(1), Flow::Close(false));
+        assert_eq!(shell.linked(), Some(1));
+        drop(shell);
+        assert_eq!(session.picked_model(), None);
+        assert!(session.commit().is_empty());
     }
 
     fn model_index(panel: &SettingsPanel) -> usize {
@@ -697,7 +772,7 @@ mod tests {
     fn the_panel_is_sized_by_its_row_count() {
         let _g = GlobalSettingsGuard::acquire();
         let rows = u16::try_from(panel().view_rows().len()).expect("few rows");
-        assert_eq!(panel_height(), rows + 3);
+        assert_eq!(panel_height(), rows + 3 + crate::panel::TAB_ROWS);
     }
 
     /// **The door is a row you slide to, and Enter walks through it.**

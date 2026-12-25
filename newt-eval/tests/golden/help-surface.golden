@@ -1,6 +1,6 @@
 === newt help (top) ===
 >  Available commands:
-  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work
+  /settings [field value]  - browse settings tabs or set a field directly
   /status models           - list the models the active backend serves, marking the active one
   /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning
   /model [name] [--session] - pick a model for this project or just this session
@@ -101,7 +101,7 @@ launch starts fresh — use /resume to reopen a past conversation. (Opt into
 auto-resuming the folder's latest with [conversations] resume = true.)
 === newt help (top) in Herdr ===
 >  Available commands:
-  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work
+  /settings [field value]  - browse settings tabs or set a field directly
   /status models           - list the models the active backend serves, marking the active one
   /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning
   /model [name] [--session] - pick a model for this project or just this session

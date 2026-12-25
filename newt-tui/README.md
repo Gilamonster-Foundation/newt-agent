@@ -208,10 +208,18 @@ still apply. Later calls need standing authority or a fresh approval.
 
 ### Panels
 
-Open `/settings` for Session, Permissions, Audit, Backends, Themes, MCP,
-Inference and Workspaces. Click a section, press its letter or select it
-with the arrow keys and Enter. Type `/` to filter the index. Direct
-commands such as `/model`, `/backends` and `/permissions` still work.
+`/settings` opens with **Session** visible and the keyboard on the tabs.
+The tabs run left to right and wrap onto a second row. Smaller windows
+hide the shortcut labels first, then show the rows around the active tab.
+
+Use **←** and **→** or **Tab** and **Shift+Tab** to browse. Press **Enter**
+to focus the selected section, click its tab, or press its letter.
+**↑** and **↓** or `k` and `j` also move between tabs. Type `/` to filter
+the tabs by name. **Esc** clears the filter or leaves the tabs for chat.
+
+Session, Audit, Themes and Inference appear below the tabs. Permissions,
+Backends, MCP and Workspaces open their own dialogs when activated.
+Direct commands such as `/model`, `/backends` and `/permissions` still work.
 
 In a Rich window, drag the title to move it or the lower-right **◢** to
 resize. Click **×** or press **Esc** to go back. The window stays within
@@ -220,7 +228,8 @@ screen. A request that arrives during a turn stays inside its own rows.
 
 In Session, click a row to select it and **‹** or **›** to change its
 value. The arrow keys also work. **Enter** applies the edits. **Esc**
-discards edits made since the last apply. In long lists, use the wheel,
+returns to the tabs and discards edits made since the last apply. Clicking
+a different tab also cancels unapplied edits. In long lists, use the wheel,
 click the scrollbar or drag its thumb. **Shift+↑**, **Shift+↓** and
 **Ctrl+Z** change panel height or toggle zoom.
 
@@ -431,7 +440,7 @@ Borrowed project/Claude configuration and server metadata cannot supply login
 commands. Without `login_argv`, log in through the server's CLI and select
 Reconnect. Lean and nonterminal sessions retain the `/mcp` text commands.
 
-Open `/settings` → **Themes** (or press `t` at the settings index) to select
+Open `/settings` → **Themes** (or press `t` on the tabs) to select
 **newt**, **daylight**, **phosphor**, or one of your saved themes.
 Up/Down chooses a field; Left/Right changes it.
 Choose a role to edit its color, bold, dim, italic, underline, reverse, or
@@ -439,7 +448,7 @@ strikethrough. The color field also accepts `#rrggbb` or an ANSI index `0–255`
 The fixed preview shows headings, file names, human text, thinking, agent
 replies, and spill output while you edit. Enter accepts a typed color; Enter
 again applies and remembers the theme. Esc discards the unapplied draft and
-returns to the settings index; Esc there returns to chat. To keep a named copy,
+returns to the tabs. Esc there returns to chat. To keep a named copy,
 type a Save name and press Ctrl-S, then Enter to apply. Built-in names are
 protected; saved custom names can be updated.
 

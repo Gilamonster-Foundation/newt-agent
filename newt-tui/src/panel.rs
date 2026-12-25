@@ -49,8 +49,10 @@ use crate::session_worker::PanelWindow;
 /// event decoding and the terminal driver, and each panel interprets its own
 /// close outcome.
 mod pointer;
+mod tabs;
 pub(crate) use newtui::{Flow, Key};
 pub(crate) use pointer::Canvas;
+pub(crate) use tabs::{Tabs, TAB_ROWS};
 
 /// Fold control into printable keys so a plain-character binding cannot fire
 /// with control held. Preserve Newt's existing bindings: keys it did not bind
@@ -67,6 +69,7 @@ pub(crate) fn key_from_event(code: KeyCode, ctrl: bool) -> Key {
         (KeyCode::Esc, _) => Key::Esc,
         (KeyCode::Backspace, _) => Key::Backspace,
         (KeyCode::Tab, _) => Key::Tab,
+        (KeyCode::BackTab, _) => Key::BackTab,
         _ => Key::Other,
     }
 }
@@ -88,10 +91,10 @@ pub(crate) trait Screen {
     /// Render the current state into the panel's rows.
     fn draw_in(&self, frame: Canvas<'_, '_>);
 
-    /// Only an index may open a row on a click. A setting or permission
-    /// needs a separate, explicit action after it has been selected.
-    fn open_on_click(&self) -> bool {
-        false
+    /// Tab clicks address a section directly. They never send Enter to a
+    /// control that might apply a setting or grant a permission.
+    fn focus_tab(&mut self, _index: usize) -> Flow {
+        Flow::Stay
     }
 
     #[cfg(test)]
@@ -349,6 +352,7 @@ pub(crate) fn drive(
                         frame: f,
                         area,
                         targets: &mut targets,
+                        tabs: None,
                     });
                     if let Some(text) = &overlay {
                         draw_overlay(f, area, text);
@@ -739,12 +743,12 @@ mod tests {
         // for nothing.
         assert_eq!(key_from_event(KeyCode::Up, true), Key::Up);
         assert_eq!(key_from_event(KeyCode::Esc, true), Key::Esc);
+        assert_eq!(key_from_event(KeyCode::BackTab, false), Key::BackTab);
         // Anything unbound arrives as one arm a table matches once.
         for code in [
             KeyCode::F(7),
             KeyCode::Delete,
             KeyCode::Insert,
-            KeyCode::BackTab,
             KeyCode::Home,
             KeyCode::End,
             KeyCode::PageUp,
