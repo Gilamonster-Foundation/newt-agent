@@ -252,7 +252,7 @@ fn active_brand_occupies_the_top_rows_and_tracks_readiness() {
     let mut session = Session::new(true);
     for (phase, working, cue) in [
         (Phase::Starting, false, "input disabled"),
-        (Phase::Ready, false, "ready — type a task"),
+        (Phase::Ready, false, "Newt  ready"),
         (Phase::Ready, true, "working"),
     ] {
         session.transition(phase);
