@@ -1,5 +1,5 @@
 //! Translate the rows painted by a Screen back into its own navigation.
-//! A click may open a section of the settings index. Other rows only move
+//! A click may focus a section of the settings panel. Other rows only move
 //! the cursor, except for a click directly on a visible dial arrow.
 use super::{Flow, Key, Screen};
 use crate::modal::window::Pointer;
@@ -14,6 +14,7 @@ pub(crate) struct Canvas<'a, 'b> {
     pub(crate) frame: &'a mut Frame<'b>,
     pub(crate) area: Rect,
     pub(crate) targets: &'a mut Targets,
+    pub(crate) tabs: Option<super::Tabs>,
 }
 
 #[cfg(test)]
@@ -23,12 +24,15 @@ impl<'a, 'b> Canvas<'a, 'b> {
             area: frame.area(),
             frame,
             targets,
+            tabs: None,
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Targets {
+    pub(super) tabs: Vec<(Rect, usize)>,
+    pub(crate) preview: Option<usize>,
     body: Rect,
     selected: Option<usize>,
     top: usize,
@@ -39,6 +43,12 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
+    /// A row or scrollbar press can transfer focus from the tabs. The
+    /// section then owns movement, including the rest of a thumb drag.
+    fn focus_preview(&self, screen: &mut dyn Screen) -> Flow {
+        self.preview.map_or(Flow::Stay, |tab| screen.focus_tab(tab))
+    }
+
     /// Headings and notices take space on screen but are not cursor stops.
     /// Register them in display order as the panel builds its rows.
     pub(crate) fn notes(&mut self, rows: std::ops::Range<usize>) {
@@ -87,7 +97,14 @@ impl Targets {
     }
 
     fn target(&self, x: u16, y: u16) -> Option<Target> {
-        if !self.body.contains((x, y).into()) {
+        if let Some((_, index)) = self
+            .tabs
+            .iter()
+            .find(|(rect, _)| rect.contains((x, y).into()))
+        {
+            return Some(Target::Tab(*index));
+        }
+        if self.selected.is_none() || !self.body.contains((x, y).into()) {
             return None;
         }
         let index = self.top + usize::from(y - self.body.y);
@@ -110,6 +127,7 @@ impl Targets {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
+    Tab(usize),
     Row(usize),
     Arrow(usize, Key),
 }
@@ -147,9 +165,12 @@ impl Mouse {
             };
         }
         let (x, y) = (event.column, event.row);
-        let Some(at) = targets.selected else {
+        // Tabs are clickable even over an empty or linked section.
+        if targets.selected.is_none() && targets.tabs.is_empty() {
+            *self = Self::default();
             return Flow::Stay;
-        };
+        }
+        let at = targets.selected.unwrap_or_default();
         let go = |to: usize| targets.rank(to) as isize - targets.rank(at) as isize;
         // In the backend chooser Down means "edit". A wheel or track click
         // at the end of a list must not turn into an unrelated command.
@@ -169,12 +190,25 @@ impl Mouse {
         match event.kind {
             ScrollUp | ScrollDown => {
                 *self = Self::default();
+                if targets.preview.is_some() {
+                    return screen.key(if event.kind == ScrollUp {
+                        Key::Up
+                    } else {
+                        Key::Down
+                    });
+                }
+                if targets.selected.is_none() {
+                    return Flow::Stay;
+                }
                 return move_by(screen, step(if event.kind == ScrollUp { -1 } else { 1 }));
             }
             Down(Left) => {
                 *self = Self::default();
-                if let Some(bar) = targets.bar {
+                if let Some(bar) = targets.bar.filter(|_| targets.selected.is_some()) {
                     if let Some(part) = bar.hit(x, y) {
+                        if let closed @ Flow::Close(_) = targets.focus_preview(screen) {
+                            return closed;
+                        }
                         return match part {
                             Part::Thumb => {
                                 self.thumb = Some(bar);
@@ -202,10 +236,11 @@ impl Mouse {
                     .filter(|t| Some(*t) == targets.target(x, y))
                 {
                     return match target {
+                        Target::Tab(index) => screen.focus_tab(index),
                         Target::Arrow(_, key) => screen.key(key),
-                        Target::Row(index) => match move_by(screen, go(index)) {
-                            Flow::Stay if screen.open_on_click() => screen.key(Key::Enter),
-                            flow => flow,
+                        Target::Row(index) => match targets.focus_preview(screen) {
+                            Flow::Stay => move_by(screen, go(index)),
+                            closed => closed,
                         },
                     };
                 }

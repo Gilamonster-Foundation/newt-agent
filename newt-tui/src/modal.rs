@@ -36,7 +36,7 @@ pub(crate) struct Chrome<'a> {
 /// only the parts that should look the same everywhere.
 #[cfg(test)]
 fn frame(f: &mut Frame, area: Rect, chrome: &Chrome<'_>) -> Rect {
-    let regions = Regions::project(area, Detail::None, chrome.hint.is_some());
+    let regions = Regions::project(area, Detail::None, chrome.hint.is_some(), 0);
     regions.draw(f, chrome);
     regions.body
 }

@@ -10,11 +10,13 @@ use std::sync::LazyLock;
 
 static WINDOW: LazyLock<Runtime> = LazyLock::new(|| {
     let bindings = Bindings::from([
+        ("tabs", Source::Host),
         ("heading", Source::Status),
         ("content", Source::Host),
         ("preview", Source::Host),
         ("answer", Source::Editor),
         ("legend", Source::Host),
+        ("has_tabs", Source::Flag),
         ("has_heading", Source::Flag),
         ("has_preview", Source::Flag),
         ("has_answer", Source::Flag),
@@ -44,6 +46,7 @@ pub(crate) enum Detail {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Regions {
     pub(super) outer: Rect,
+    pub(crate) tabs: Rect,
     pub(crate) body: Rect,
     pub(crate) detail: Rect,
     pub(crate) legend: Rect,
@@ -51,14 +54,26 @@ pub(crate) struct Regions {
 
 impl Regions {
     pub(crate) fn new(area: Rect, detail: Detail) -> Self {
-        Self::project(area, detail, true)
+        Self::project(area, detail, true, 0)
     }
 
-    pub(super) fn project(outer: Rect, detail: Detail, legend: bool) -> Self {
+    pub(crate) fn project(outer: Rect, detail: Detail, legend: bool, tabs: u16) -> Self {
         let inner = Block::bordered().inner(outer);
         let mut inputs = Inputs::default();
         let flags = &mut inputs.metrics.flags;
         flags.insert("has_legend".into(), legend);
+        flags.insert("has_tabs".into(), tabs > 0);
+        if tabs > 0 {
+            inputs
+                .metrics
+                .sizes
+                .insert("tabs".into(), Extent::rows(tabs.into()));
+            // A tall preview can scroll or shrink without folding the tab strip.
+            inputs
+                .metrics
+                .anchors
+                .insert("window".into(), newtui::layout::frame::Anchor::Flow(0));
+        }
         let name = match detail {
             Detail::None | Detail::Preview(0) => None,
             Detail::Answer => Some("answer"),
@@ -103,6 +118,11 @@ impl Regions {
         };
         Self {
             outer,
+            tabs: if tabs > 0 {
+                region("tabs")
+            } else {
+                Rect::default()
+            },
             body: region("content"),
             detail: name.map(region).unwrap_or_default(),
             legend: if legend {
@@ -117,6 +137,16 @@ impl Regions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_keep_their_rows_above_a_shrinking_preview() {
+        let area = Rect::new(7, 12, 40, 9);
+        let regions = Regions::project(area, Detail::Preview(6), true, 2);
+        assert_eq!(regions.tabs, Rect::new(8, 13, 38, 2));
+        assert_eq!(regions.body, Rect::new(8, 15, 38, 1));
+        assert_eq!(regions.detail, Rect::new(8, 16, 38, 3));
+        assert_eq!(regions.legend, Rect::new(8, 19, 38, 1));
+    }
 
     #[test]
     fn inline_window_uses_absolute_coordinates_and_reserves_each_row_once() {
@@ -153,15 +183,17 @@ mod tests {
             for height in 0..=12 {
                 let area = Rect::new(5, 8, width, height);
                 let inner = Block::bordered().inner(area);
-                for detail in [
-                    Detail::None,
-                    Detail::Answer,
-                    Detail::Preview(0),
-                    Detail::Preview(6),
+                for (detail, tabs) in [
+                    (Detail::None, 0),
+                    (Detail::Answer, 0),
+                    (Detail::Preview(0), 0),
+                    (Detail::Preview(6), 0),
+                    (Detail::None, 1),
+                    (Detail::Preview(6), 2),
                 ] {
-                    let parts = Regions::new(area, detail);
+                    let parts = Regions::project(area, detail, true, tabs);
                     let mut rows = Vec::new();
-                    for rect in [parts.body, parts.detail, parts.legend] {
+                    for rect in [parts.tabs, parts.body, parts.detail, parts.legend] {
                         if !rect.is_empty() {
                             assert_eq!(rect.x, inner.x);
                             assert_eq!(rect.width, inner.width);

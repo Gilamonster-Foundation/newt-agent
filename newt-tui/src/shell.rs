@@ -25,17 +25,13 @@
 //!
 //! # Navigation
 //!
-//! The index lists sections with a one-line summary each. `↑↓`/`jk` move,
-//! Enter or a section's accelerator enters it, `/` filters, Esc leaves — from
-//! a section back to the index, from the index out of the shell.
-//!
-//! **Esc means "up one level", not "quit".** A section's own Esc already means
-//! "leave this panel"; the shell reads that as "back to the index" rather than
-//! closing the whole surface, so an operator who opened the wrong section is
-//! one keypress from the right one instead of one keypress from the prompt.
+//! Settings opens on the Session preview. Left/Right or Tab/BackTab move
+//! through the tabs, Enter or a click focuses the section, and / filters.
+//! The old vertical and vi movement keys still work. A focused section owns
+//! every key until it closes, then focus returns to its tab.
 
 use crate::list_cursor::ListCursor;
-use crate::panel::{Flow, Key, Screen};
+use crate::panel::{Canvas, Flow, Key, Screen, Tabs};
 
 /// One entry in the index: a name, an accelerator, and the panel behind it.
 ///
@@ -81,9 +77,9 @@ pub(crate) enum Body<'a> {
 /// What the operator is looking at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum View {
-    /// The section list.
+    /// Tab navigation with a live preview.
     Index,
-    /// Typing a filter over the section list.
+    /// Filtering the tab names.
     Filtering(String),
     /// Inside a section, which owns every key until it closes.
     Section(usize),
@@ -119,10 +115,6 @@ pub(crate) struct Shell<'a> {
     pass_through: bool,
 }
 
-/// Rows the index shows at once. The lease is the tallest section, so this is
-/// only a windowing bound for a very long section list.
-const VISIBLE: usize = 9;
-
 impl<'a> Shell<'a> {
     pub(crate) fn new(sections: Vec<Section<'a>>) -> Self {
         let len = sections.len();
@@ -138,7 +130,7 @@ impl<'a> Shell<'a> {
             } else {
                 View::Index
             },
-            cursor: ListCursor::new(len, VISIBLE, 0),
+            cursor: ListCursor::new(len, len, 0),
             applied: vec![false; len],
             linked: None,
             pass_through,
@@ -187,6 +179,50 @@ impl<'a> Shell<'a> {
         self.matches().get(self.cursor.at()).copied()
     }
 
+    fn tabs(&self, frame: &Canvas<'_, '_>, matches: &[usize], selected: Option<usize>) -> Tabs {
+        let (title, navigation) = match &self.view {
+            View::Filtering(filter) => (
+                format!("settings — /{filter}"),
+                Some(frame.key_hint(&["Esc clears · Enter opens", "Esc · Enter"])),
+            ),
+            View::Index => (
+                "settings".into(),
+                Some(frame.key_hint(&[
+                    "←→ or Tab move · Enter open · / filter · Esc leave",
+                    "←→ tabs · Enter open · / find · Esc",
+                    "←→ · Enter · / · Esc",
+                    "←→ Enter Esc",
+                ])),
+            ),
+            View::Section(_) => ("settings".into(), None),
+        };
+        let subtitle = selected.map(|i| {
+            let s = &self.sections[i];
+            let position = format!("· {}/{}", self.cursor.at() + 1, matches.len());
+            let room = usize::from(frame.area.width.saturating_sub(6))
+                .saturating_sub(newt_core::tty::str_width(&title));
+            let summary = format!("{position} · {}", s.summary);
+            if matches!(s.body, Body::Screen(_))
+                && !s.summary.is_empty()
+                && newt_core::tty::str_width(&summary) <= room
+            {
+                summary
+            } else {
+                crate::config_panel::fit_cell(&format!("{position} · {}", s.name), room)
+            }
+        });
+        Tabs {
+            title,
+            subtitle,
+            selected,
+            navigation,
+            items: matches
+                .iter()
+                .map(|&i| (i, self.sections[i].name, self.sections[i].accel))
+                .collect(),
+        }
+    }
+
     fn enter(&mut self, index: usize) -> Flow {
         // A LINK row does not open in place: it closes the shell and lets the
         // caller open the surface it names.
@@ -194,6 +230,9 @@ impl<'a> Shell<'a> {
             self.linked = Some(index);
             return Flow::Close(self.any_applied());
         }
+        // A shortcut or filtered result can be at a different offset from
+        // its full tab. Return to the section the operator actually visited.
+        self.cursor = ListCursor::new(self.sections.len(), self.sections.len(), index);
         self.view = View::Section(index);
         Flow::Stay
     }
@@ -213,17 +252,25 @@ impl<'a> Shell<'a> {
                     // filter is a lens, and dropping the lens is the first
                     // thing "back" should mean.
                     self.view = View::Index;
-                    self.cursor = ListCursor::new(self.sections.len(), VISIBLE, 0);
+                    self.cursor = ListCursor::new(self.sections.len(), self.sections.len(), 0);
                     Flow::Stay
                 } else {
                     Flow::Close(self.any_applied())
                 }
             }
-            Key::Up => {
+            Key::BackTab if self.cursor.at() == 0 => {
+                self.cursor.end();
+                Flow::Stay
+            }
+            Key::Tab if self.cursor.at() + 1 == self.matches().len() => {
+                self.cursor.home();
+                Flow::Stay
+            }
+            Key::Left | Key::Up | Key::BackTab => {
                 self.cursor.step(-1);
                 Flow::Stay
             }
-            Key::Down => {
+            Key::Right | Key::Down | Key::Tab => {
                 self.cursor.step(1);
                 Flow::Stay
             }
@@ -278,75 +325,73 @@ impl<'a> Shell<'a> {
         }
     }
 
-    /// Keep the cursor inside the filtered list after it changes length.
+    /// Keep the cursor inside the filtered tabs after their count changes.
     fn reveal_after_filter(&mut self) {
         let len = self.matches().len();
-        let at = self.cursor.at().min(len.saturating_sub(1));
-        self.cursor = ListCursor::new(len, VISIBLE, at);
+        self.cursor = ListCursor::new(len, len, self.cursor.at());
     }
 }
 
 impl Screen for Shell<'_> {
-    fn preferred_height(&self, available: u16) -> u16 {
-        if let View::Section(index) = self.view {
-            if let Body::Screen(screen) = &self.sections[index].body {
-                return screen.preferred_height(available);
+    fn focus_tab(&mut self, index: usize) -> Flow {
+        if let View::Section(current) = self.view {
+            if current == index || self.pass_through {
+                return Flow::Stay;
+            }
+            // Switching tabs is Esc followed by opening the destination.
+            // Give the panel its normal cancel path before a link can read
+            // its outcome. Never synthesize an Apply.
+            self.key(Key::Esc);
+            if self.view != View::Index {
+                return Flow::Stay;
             }
         }
-        // Keep the index steady while typing a filter.
-        let count = u16::try_from(self.sections.len()).unwrap_or(u16::MAX);
-        available.min(count.saturating_add(3))
+        self.enter(index)
     }
 
-    fn open_on_click(&self) -> bool {
-        !matches!(self.view, View::Section(_))
-    }
+    fn draw_in(&self, mut frame: Canvas<'_, '_>) {
+        use crate::theme::{style, Role};
+        use ratatui::{
+            layout::Margin,
+            text::Line,
+            widgets::{Paragraph, Wrap},
+        };
 
-    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
-        if let View::Section(index) = self.view {
-            // The section draws the WHOLE region: it is a panel that has
-            // always drawn its own chrome, and re-framing it here would put a
-            // border inside a border.
-            if let Body::Screen(screen) = &self.sections[index].body {
-                screen.draw_in(frame);
-            }
+        let matches = self.matches();
+        let selected = matches.get(self.cursor.at()).copied();
+        let section = selected.map(|i| &self.sections[i]);
+        if !self.pass_through {
+            frame.tabs = Some(self.tabs(&frame, &matches, selected));
+        }
+        if let Some(Section {
+            body: Body::Screen(screen),
+            ..
+        }) = section
+        {
+            screen.draw_in(frame);
             return;
         }
 
-        let matches = self.matches();
-        let rows: Vec<crate::config_panel::RowView> = matches
-            .iter()
-            .enumerate()
-            .map(|(offset, index)| {
-                let section = &self.sections[*index];
-                crate::config_panel::RowView {
-                    label: section.name,
-                    value: section.summary.clone(),
-                    provenance: format!("[{}]", section.accel),
-                    selected: offset == self.cursor.at(),
-                    editable: false,
-                }
-            })
-            .collect();
-
-        let (title, hint) = match &self.view {
-            View::Filtering(f) => (format!("settings — /{f}"), "Esc clears · Enter opens"),
-            _ => (
-                "settings".to_string(),
-                "↑↓ move · Enter open · / filter · Esc leave",
-            ),
+        // Linked workflows still belong to chat. Browsing their tabs must
+        // never acquire another terminal or trigger the workflow.
+        let regions = frame.panel("settings", crate::modal::Detail::None, Line::default());
+        let content = if let Some(link) = section {
+            vec![
+                Line::styled(link.name, style(Role::SelectedLabel)),
+                Line::styled(link.summary.as_str(), style(Role::Text)),
+                Line::default(),
+                Line::styled("Press Enter or click the tab to open.", style(Role::Muted)),
+            ]
+        } else {
+            vec![Line::styled("No matching sections", style(Role::Muted))]
         };
-        let label_width = self.sections.iter().fold(14, |width, section| {
-            width.max(section.name.chars().count() + 2)
+        let area = regions.body.inner(Margin {
+            horizontal: 2,
+            vertical: u16::from(regions.body.height >= 6),
         });
-        crate::config_panel::render_panel(
-            frame,
-            &title,
-            &rows,
-            crate::config_panel::hint_line(hint),
-            label_width,
-            40,
-        );
+        frame
+            .frame
+            .render_widget(Paragraph::new(content).wrap(Wrap { trim: true }), area);
     }
 
     fn key(&mut self, key: Key) -> Flow {
@@ -404,7 +449,8 @@ mod tests {
     }
 
     impl Screen for FakeSection {
-        fn draw_in(&self, _f: crate::panel::Canvas<'_, '_>) {
+        fn draw_in(&self, mut f: crate::panel::Canvas<'_, '_>) {
+            f.panel("example", crate::modal::Detail::None, "Esc back".into());
             *self.drawn.borrow_mut() += 1;
         }
         fn key(&mut self, key: Key) -> Flow {
@@ -432,18 +478,18 @@ mod tests {
     }
 
     #[test]
-    fn the_index_does_not_reserve_empty_rows_for_its_tallest_section() {
+    fn the_dialog_stays_in_place_between_preview_and_editing() {
         let mut session = FakeSection::new(Flow::Close(false));
         let mut shell = Shell::new(vec![
             section("Session", 's', &mut session),
             link("Backends", 'b'),
         ]);
-        assert_eq!(shell.preferred_height(29), 5);
+        assert_eq!(shell.preferred_height(29), 29);
         assert_eq!(shell.preferred_height(4), 4);
         shell.key(Key::Enter);
         assert_eq!(shell.preferred_height(29), 29);
         shell.key(Key::Esc);
-        assert_eq!(shell.preferred_height(29), 5);
+        assert_eq!(shell.preferred_height(29), 29);
     }
 
     #[test]
@@ -643,7 +689,7 @@ mod tests {
         );
     }
 
-    /// Accelerators open a section from the index without moving the cursor.
+    /// Accelerators open their section directly.
     #[test]
     fn an_accelerator_opens_its_section_from_anywhere_in_the_index() {
         let mut a = FakeSection::new(Flow::Stay);
@@ -769,109 +815,97 @@ mod tests {
         );
     }
 
-    #[test]
-    fn long_section_labels_keep_a_gap_before_their_summary() {
+    fn render(shell: &Shell<'_>, width: u16) -> Vec<String> {
         use ratatui::{backend::TestBackend, Terminal};
+        let mut term = Terminal::new(TestBackend::new(width, 10)).unwrap();
+        term.draw(|frame| shell.draw(frame)).unwrap();
+        let buffer = term.backend().buffer();
+        (0..10)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
 
+    /// #3056: long names, shortcuts and summaries must stay separated.
+    #[test]
+    fn link_summaries_live_below_the_tabs_and_browsing_does_not_open_them() {
         let mut permissions = link("Permissions (OCAP)", 'p');
         permissions.summary = "defaults · session allows · audit".into();
-        let mut shell = Shell::new(vec![link("Session", 's'), permissions]);
-        for selected in [false, true] {
-            if selected {
-                shell.key(Key::Down);
-            }
+        let mut inference = link("Inference", 'i');
+        inference.summary = "window · ceiling · thinking · sampling · server launch".into();
+        let mut shell = Shell::new(vec![permissions, inference]);
+        for (key, summary) in [
+            (Key::Left, "defaults · session allows · audit"),
+            (Key::Right, "server launch"),
+        ] {
+            assert_eq!(shell.key(key), Flow::Stay);
             for width in [72, 152] {
-                let mut term = Terminal::new(TestBackend::new(width, 8)).unwrap();
-                term.draw(|frame| shell.draw(frame)).unwrap();
-                let buffer = term.backend().buffer();
-                let row = (0..8)
-                    .map(|y| {
-                        (0..width)
-                            .map(|x| buffer.cell((x, y)).unwrap().symbol())
-                            .collect::<String>()
-                    })
-                    .find(|line| line.contains("Permissions (OCAP)"))
-                    .expect("the complete section label remains visible");
-                let (_, after_label) = row.split_once("Permissions (OCAP)").unwrap();
-                assert!(
-                    after_label.starts_with("  "),
-                    "label and summary need a visible gap: {row:?}"
-                );
-                assert!(row.contains("defaults · session allows · audit"), "{row}");
-                assert!(row.contains("[p]"), "{row}");
+                let rows = render(&shell, width);
+                assert!(rows[1].contains("[p] Permissions (OCAP)  "));
+                assert!(rows[1].contains("[i] Inference"));
+                assert!(rows[2..].iter().any(|line| line.contains(summary)));
+                assert!(rows.iter().any(|line| line.contains("Press Enter")));
             }
+            assert_eq!(shell.linked(), None);
         }
     }
 
-    /// #3056: a summary longer than its column ran straight into the
-    /// accelerator — `server launch[i]` in the live `/settings`.
     #[test]
-    fn a_long_summary_keeps_a_gap_before_its_accelerator() {
-        use ratatui::{backend::TestBackend, Terminal};
-
-        let mut inference = link("Inference", 'i');
-        inference.summary = "window · ceiling · thinking · sampling · server launch".into();
-        let shell = Shell::new(vec![link("Session", 's'), inference]);
-        let mut term = Terminal::new(TestBackend::new(120, 8)).unwrap();
-        term.draw(|frame| shell.draw(frame)).unwrap();
-        let buffer = term.backend().buffer();
-        let row = (0..8)
-            .map(|y| {
-                (0..120)
-                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
-                    .collect::<String>()
-            })
-            .find(|line| line.contains("Inference"))
-            .expect("the section is listed");
-        assert!(row.contains("server launch [i]"), "{row}");
-    }
-
-    /// The index renders one row per section, with its accelerator, and the
-    /// section draws instead once it is open.
-    #[test]
-    fn the_index_renders_its_sections_and_a_section_takes_over() {
-        use ratatui::backend::TestBackend;
-        use ratatui::Terminal;
-
-        let mut a = FakeSection::new(Flow::Stay);
-        let mut b = FakeSection::new(Flow::Stay);
+    fn previews_follow_horizontal_navigation_and_focus_keeps_the_tabs() {
+        let mut a = FakeSection::new(Flow::Close(false));
+        let mut b = FakeSection::new(Flow::Close(false));
         let mut shell = Shell::new(vec![
-            Section {
-                name: "Session",
-                accel: 's',
-                summary: "dials, editor, reasoning".to_string(),
-                body: Body::Screen(&mut a),
-            },
-            section("Backends", 'b', &mut b),
+            section("Session", 's', &mut a),
+            section("Audit", 'a', &mut b),
+            link("MCP", 'm'),
         ]);
 
-        let mut term = Terminal::new(TestBackend::new(72, 8)).unwrap();
-        term.draw(|f| shell.draw(f)).unwrap();
-        let rendered: String = {
-            let buf = term.backend().buffer();
-            (0..8)
-                .map(|y| {
-                    (0..72)
-                        .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        assert!(rendered.contains("Session"), "{rendered}");
-        assert!(
-            rendered.contains("[s]"),
-            "the accelerator is shown: {rendered}"
-        );
-        assert!(rendered.contains("Esc leave"), "{rendered}");
-
-        shell.key(Key::Enter);
-        term.draw(|f| shell.draw(f)).unwrap();
+        let opening = render(&shell, 72);
+        assert!(opening[1].contains("[s] Session"));
+        assert!(opening[8].contains("Esc leave"));
+        for (key, index) in [
+            (Key::Right, 1),
+            (Key::Tab, 2),
+            (Key::BackTab, 1),
+            (Key::Left, 0),
+        ] {
+            assert_eq!(shell.key(key), Flow::Stay);
+            assert_eq!(shell.selected(), Some(index));
+        }
+        shell.key(Key::Right);
+        render(&shell, 72);
+        assert_eq!(shell.key(Key::Enter), Flow::Stay);
+        let focused = render(&shell, 72);
+        assert_eq!(focused[1], opening[1]);
+        assert!(focused[8].contains("Esc back"));
+        shell.key(Key::Esc);
+        assert_eq!(shell.selected(), Some(1));
         drop(shell);
-        assert_eq!(
-            *a.drawn.borrow(),
-            1,
-            "the open section drew exactly once, and the index did not"
-        );
+        assert_eq!(*a.drawn.borrow(), 1);
+        assert_eq!(*b.drawn.borrow(), 2);
+        assert!(a.keys.borrow().is_empty());
+        assert_eq!(*b.keys.borrow(), [Key::Esc]);
+    }
+
+    #[test]
+    fn filter_and_shortcuts_return_to_the_original_tab_and_no_match_is_inert() {
+        let mut a = FakeSection::new(Flow::Close(false));
+        let mut b = FakeSection::new(Flow::Close(false));
+        let mut shell = Shell::new(vec![
+            section("Session", 's', &mut a),
+            link("Backends", 'b'),
+            section("Audit", 'a', &mut b),
+        ]);
+        shell.key(Key::Char('/'));
+        shell.key(Key::Char('z'));
+        assert!(render(&shell, 70).join("").contains("No matching sections"));
+        assert_eq!(shell.key(Key::Enter), Flow::Stay);
+        shell.key(Key::Esc);
+        for key in [Key::Char('/'), Key::Char('u'), Key::Enter, Key::Esc] {
+            shell.key(key);
+        }
+        assert_eq!(shell.selected(), Some(2));
+        shell.key(Key::Char('s'));
+        shell.key(Key::Esc);
+        assert_eq!(shell.selected(), Some(0));
     }
 }

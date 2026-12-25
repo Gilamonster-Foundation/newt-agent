@@ -5,6 +5,11 @@ root:
   id: window
   kind: frame
   children:
+    - id: tabs
+      slot: header
+      kind: host
+      source: tabs
+      visible: has_tabs
     - id: form
       slot: body
       kind: frame

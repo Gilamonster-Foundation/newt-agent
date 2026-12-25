@@ -17,6 +17,7 @@ fn paint(screen: &dyn Screen, dialog: &mut Window<'_>, area: Rect) -> (Targets, 
                 frame: f,
                 area: dialog.area(),
                 targets: &mut targets,
+                tabs: None,
             });
             dialog.paint(f, None);
         })
@@ -71,13 +72,17 @@ fn clicking_a_section_after_moving_the_window_opens_only_that_section() {
             (Up(Left), 0, 0),
         ],
     );
-    let (t, _) = paint(&screen, &mut dialog, area);
-    assert_ne!(old.body, t.body);
+    let (t, buffer) = paint(&screen, &mut dialog, area);
+    assert_ne!(old.tabs, t.tabs);
     assert_eq!(dialog.area().x, area.x);
-    let (x, y) = (t.body.x + 4, t.body.y + 1);
+    let y = t.tabs[1].0.y;
+    let x = (0..100).find(|&x| buffer[(x, y)].symbol() == "B").unwrap();
+    let other = t.tabs[0].0;
+    let gap = other.right();
     for events in [
         [(Down(Left), 0, 0), (Up(Left), x, y)],
-        [(Down(Left), x, y - 1), (Up(Left), x, y)],
+        [(Down(Left), other.x, other.y), (Up(Left), x, y)],
+        [(Down(Left), gap, y), (Up(Left), gap, y)],
     ] {
         assert_eq!(
             dispatch(&mut screen, &mut mouse, &mut dialog, &t, &events),
@@ -189,7 +194,7 @@ struct Dials {
 }
 
 #[test]
-fn all_index_rows_belong_to_the_same_scroll_range() {
+fn the_wheel_reveals_every_tab_in_a_two_row_window() {
     let mut layout = Layout::panel();
     let mut dialog = layout.open();
     let mut mouse = Mouse::default();
@@ -205,34 +210,102 @@ fn all_index_rows_belong_to_the_same_scroll_range() {
     );
     let area = Rect::new(1, 5, 86, 10);
     let (t, _) = paint(&screen, &mut dialog, area);
-    assert_eq!(t.count, 25);
-    let bar = t.bar.unwrap();
-    let x = bar.area().x;
-    dispatch(
-        &mut screen,
-        &mut mouse,
-        &mut dialog,
-        &t,
-        &[
-            (Down(Left), x, bar.thumb()),
-            (Drag(Left), x, 29),
-            (Up(Left), x, 29),
-        ],
-    );
+    assert!(t.tabs.len() < 25);
+    let first = t.tabs[0].0;
+    for index in 1..25 {
+        let (t, _) = paint(&screen, &mut dialog, area);
+        assert_eq!(
+            dispatch(
+                &mut screen,
+                &mut mouse,
+                &mut dialog,
+                &t,
+                &[(ScrollDown, first.x, first.y)]
+            ),
+            Flow::Stay
+        );
+        let (t, _) = paint(&screen, &mut dialog, area);
+        assert_eq!(t.preview, Some(index));
+        assert!(t.tabs.iter().any(|(_, i)| *i == index));
+        assert!(t
+            .tabs
+            .iter()
+            .all(|(r, _)| (first.y..=first.y + 1).contains(&r.y)));
+    }
     let (t, _) = paint(&screen, &mut dialog, area);
-    assert_eq!(t.selected, Some(24));
-    let y = t.body.bottom() - 1;
+    let (last, index) = *t.tabs.last().unwrap();
+    assert_eq!(index, 24);
+    assert_eq!(last.y, first.y + 1);
     assert_eq!(
         dispatch(
             &mut screen,
             &mut mouse,
             &mut dialog,
             &t,
-            &[(Down(Left), x + 3, y), (Up(Left), x + 3, y)]
+            &[(Down(Left), last.x, last.y), (Up(Left), last.x, last.y)]
         ),
         Flow::Close(false)
     );
     assert_eq!(screen.linked(), Some(24));
+}
+
+#[test]
+fn clicking_a_preview_row_only_focuses_it_and_a_tab_click_never_applies() {
+    let mut layout = Layout::panel();
+    let mut dialog = layout.open();
+    let mut mouse = Mouse::default();
+    let area = Rect::new(3, 7, 80, 19);
+    let mut session = Dials::default();
+    let mut theme = Dials::default();
+    let mut screen = Shell::new(vec![
+        Section {
+            name: "Session",
+            accel: 's',
+            summary: String::new(),
+            body: Body::Screen(&mut session),
+        },
+        Section {
+            name: "Theme",
+            accel: 't',
+            summary: String::new(),
+            body: Body::Screen(&mut theme),
+        },
+    ]);
+    let (t, _) = paint(&screen, &mut dialog, area);
+    assert_eq!(t.preview, Some(0));
+    assert!(t.arrows.is_none());
+    let (x, y) = (t.body.x + 3, t.body.y + 1);
+    assert_eq!(
+        dispatch(
+            &mut screen,
+            &mut mouse,
+            &mut dialog,
+            &t,
+            &[(Down(Left), x, y), (Up(Left), x, y)]
+        ),
+        Flow::Stay
+    );
+    let (t, _) = paint(&screen, &mut dialog, area);
+    assert_eq!(t.preview, None);
+    assert_eq!(t.selected, Some(1));
+    assert!(t.arrows.is_some());
+    for &(tab, _) in &t.tabs {
+        assert_eq!(
+            dispatch(
+                &mut screen,
+                &mut mouse,
+                &mut dialog,
+                &t,
+                &[(Down(Left), tab.x, tab.y), (Up(Left), tab.x, tab.y)]
+            ),
+            Flow::Stay
+        );
+    }
+    screen.key(Key::Right);
+    drop(screen);
+    assert_eq!(session.at, 1);
+    assert_eq!(session.changes, 0);
+    assert_eq!(theme.changes, 1);
 }
 
 impl Screen for Dials {
