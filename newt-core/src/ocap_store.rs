@@ -527,6 +527,7 @@ mod tests {
     }
 
     #[test]
+    // GUARD: signed_readonly_fs_approval_does_not_cover_a_write_request
     fn signed_readonly_fs_approval_does_not_cover_a_write_request() {
         for mode in ["", "write = false\n"] {
             let set = signed_approve_store(&format!(
@@ -625,6 +626,7 @@ mod tests {
     /// when `write = true` (a write grant implies read); it never reads
     /// deny/ask/passkey (those never grant anything).
     #[test]
+    // GUARD: approved_grants_lists_approve_entries_and_never_the_narrowing_verdicts
     fn approved_grants_lists_approve_entries_and_never_the_narrowing_verdicts() {
         let (set, warnings) = build_store(&[
             (
@@ -945,3 +947,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
