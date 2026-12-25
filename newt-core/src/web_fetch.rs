@@ -2,9 +2,10 @@
 //!
 //! Copied from agent-bridle-tool-web 0.8.0-rc.7 (`src/web_fetch.rs`, Apache-2.0, git
 //! e932a92229eb7a36423d837d84cbbd4dfb2755de) so newt-core fetches without a bridle crate
-//! (#3160, the `confine` feature). The fetch loop, the resolver, the client, the body cap and
-//! the extractor are bridle's lines. What differs:
+//! (#3160, the `confine` feature). The fetch loop, resolver, client and body cap are
+//! bridle's lines. What differs:
 //!
+//! - The extractor preserves non-HTML bodies and the links in list pages (#3752).
 //! - No `WebFetchTool`, `Tool` impl or schema. [`fetch`] is the entry; it passes the
 //!   private-space ceiling `WebFetchTool::new()` has, `Scope::none()`, and `fetch_inner`
 //!   takes the one `WebFetchTool::with_private_hosts` held.
@@ -432,7 +433,7 @@ async fn read_capped(mut resp: reqwest::Response, max_bytes: usize) -> FetchResu
 /// is: the extractor looks for one article, and in JSON it finds the markup inside
 /// a string and drops the rest (#3752).
 fn extract_markdown(html: &str, url: &str, content_type: Option<&str>) -> (Option<String>, String) {
-    use dom_smoothie::Readability;
+    use dom_smoothie::{ParsePolicy, Readability};
 
     if content_type.is_some_and(|t| !t.to_ascii_lowercase().contains("html")) {
         return (None, html.to_string());
@@ -440,7 +441,20 @@ fn extract_markdown(html: &str, url: &str, content_type: Option<&str>) -> (Optio
 
     // Readability first: pull the main article + a clean title.
     if let Ok(mut readability) = Readability::new(html, Some(url), None) {
-        if let Ok(article) = readability.parse() {
+        // Article cleanup strips link-heavy blocks, including the title of
+        // each result on a list page (#3752). Keep the extractor's content
+        // selection and URL resolution, but skip that cleanup for linked
+        // rows outside navigation when the page has no substantial prose.
+        let linked_rows = readability
+            .doc
+            .select_single("li + li a[href]:not(nav *, aside *, footer *)")
+            .exists();
+        let article = if linked_rows && !readability.is_probably_readable() {
+            readability.parse_with_policy(ParsePolicy::Raw)
+        } else {
+            readability.parse()
+        };
+        if let Ok(article) = article {
             let title = non_empty(article.title);
             let markdown = htmd::convert(&article.content)
                 .unwrap_or_else(|_| article.text_content.to_string());
@@ -596,6 +610,43 @@ mod tests {
         }
     }
 
+    /// #3752: an issue list lost its linked titles, leaving only numbers and dates.
+    #[test]
+    fn list_page_keeps_linked_titles_with_their_rows() {
+        let items: String = (1..=25)
+            .map(|n| format!(
+                r#"<li><div><div><h3><a href="/issues/{n}">Repair parser {n}</a></h3></div></div>
+                <div><span>project#{n} · opened on Dec 6, 2026</span></div></li>"#
+            ))
+            .collect();
+        let html = format!(
+            "<html><head><title>Open issues</title></head><body><nav>Tabs</nav>\
+             <main><h1>Issues</h1><ul>{items}</ul></main></body></html>"
+        );
+        let (title, md) = extract_markdown(&html, "https://example.org/", Some("text/html"));
+        assert_eq!(title.as_deref(), Some("Open issues"));
+        assert!(!md.contains("Tabs"));
+        for n in 1..=25 {
+            let link = format!("[Repair parser {n}](https://example.org/issues/{n})");
+            assert!(md.contains(&link), "missing {link} in {md:?}");
+            assert!(md.contains(&format!("project#{n} ·")), "{md:?}");
+        }
+    }
+
+    /// #3752: a linked list beside an article should still be cleaned away.
+    #[test]
+    fn linked_sidebar_keeps_article_cleanup() {
+        let prose = "The storm passed overnight. Clouds moved east. ".repeat(15);
+        let html = format!(
+            r#"<main><article><h1>Forecast</h1><p>{prose}</p>
+            <div class="sidebar"><ul><li><a href="/1">Read more</a></li>
+            <li><a href="/2">Other posts</a></li></ul></div></article></main>"#
+        );
+        let (_, md) = extract_markdown(&html, "https://example.org/", None);
+        assert!(md.contains(prose.trim()));
+        assert!(!md.contains("Other posts"), "{md:?}");
+    }
+
     #[test]
     fn net_reachability_does_not_grant_private_space() {
         // AB-007 (#270): a host on the `net` reachability grant is NOT thereby
@@ -675,3 +726,5 @@ mod tests {
         assert_eq!(REQUEST_TIMEOUT_SECS, 30);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:38 EST | Date: 2026-12-25
