@@ -182,6 +182,17 @@ impl RequestReport {
         Self::build_from_parts(&texts, tools, notes)
     }
 
+    /// Content identity of the provider's actual ordered tool definitions.
+    /// An omitted list is different from a request that supplied an empty one.
+    pub fn tool_set_id(&self) -> Option<content_addressable::ContentId> {
+        if self.tools_omitted {
+            return None;
+        }
+        let schemas: Vec<_> = self.tools.iter().map(|tool| &tool.schema).collect();
+        let bytes = content_addressable::canonical::to_canonical_dagcbor(&schemas).ok()?;
+        Some(content_addressable::ContentId::from_canonical_bytes(&bytes))
+    }
+
     pub fn system_chars(&self) -> usize {
         self.system.iter().map(|m| chars(&m.text)).sum()
     }
@@ -218,6 +229,10 @@ impl RequestReport {
         if !self.tools_omitted {
             for t in &self.tools {
                 out.push_str(&format!("| {} | {} |\n", t.name, t.chars));
+            }
+            match self.tool_set_id() {
+                Some(id) => out.push_str(&format!("\nTool definitions ({sent}) `{id}`\n")),
+                None => out.push_str("\nTool definition ID unavailable\n"),
             }
         }
         out.push_str(&format!(
@@ -841,3 +856,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
