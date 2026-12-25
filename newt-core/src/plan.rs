@@ -25,6 +25,11 @@ use serde::{Deserialize, Serialize};
 use crate::{Caveats, CountBound, Scope};
 use newt_policy::preset::{ScopeKeyword, ScopeSpec};
 
+mod permissions;
+pub use permissions::Needs;
+#[cfg(test)]
+mod subtask_ceiling_tests;
+
 /// A complete plan, or a fragment of one.
 ///
 /// Serializes to TOML as an optional `goal` + `aggregation` scalar plus a
@@ -40,6 +45,9 @@ pub struct Plan {
     #[serde(default)]
     // INERT-CODE-RATCHET: F09 WIRE: serialized plan aggregation is never read or matched by the executor.
     pub aggregation: Aggregation,
+    /// Optional operator limit. Unused axes are a plan error before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_ceiling: Option<CaveatPolicy>,
     /// The subtasks, as TOML `[[subtask]]` tables. (Rust field `subtasks`,
     /// TOML key `subtask`.)
     #[serde(default, rename = "subtask")]
@@ -139,8 +147,9 @@ impl Plan {
     /// [`next_ready_leaf`]: Plan::next_ready_leaf
     #[must_use]
     pub fn next_dispatch(&self, parent: &Caveats) -> Option<(String, FlockTask)> {
-        self.next_ready_leaf()
-            .map(|s| (s.id.clone(), s.to_flock_task(parent)))
+        let leaf = self.next_ready_leaf()?;
+        let team = self.team_caveats(parent).ok()?;
+        Some((leaf.id.clone(), leaf.to_flock_task(&team)))
     }
 
     /// Record a leaf's outcome — set its [`status`](Subtask::status) and, when
@@ -367,6 +376,9 @@ pub struct Subtask {
     /// `status`/`parent`/`deps`, never `kind`. A scalar — precedes the tables.
     #[serde(default)]
     pub kind: NodeKind,
+    /// Work type, independent of the node's place in the roadmap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Needs>,
     /// #1030: for a [`NodeKind::Plan`] node, the id of the `conversations` row
     /// that IS this plan's context window ("each plan is a conversational
     /// context"). `None` for Roadmap/Phase grouping nodes, Task leaves, and
@@ -436,6 +448,7 @@ impl Subtask {
             result: None,
             parent,
             kind,
+            needs: None,
             conversation_id: None,
             artifact_ref: None,
             caveat_policy: CaveatPolicy::default(),
@@ -445,7 +458,7 @@ impl Subtask {
     /// Project this subtask into the [`FlockTask`] the active topology's
     /// `FlockRunner` dispatches — the same projection for every local or remote
     /// runner, so a plan authored once lifts across runners unchanged.
-    /// `caveats = parent.meet(self.caveat_policy.to_caveats())`: the
+    /// The step requests the intersection of its needs and declared policy. The
     /// plan *requests*, the parent *grants*, `meet` *enforces ⊑* (attenuation
     /// only). Intended for a **leaf** (see [`Plan::leaves`]); a branch is a
     /// grouping node, not a dispatch unit.
@@ -453,7 +466,7 @@ impl Subtask {
     pub fn to_flock_task(&self, parent: &Caveats) -> FlockTask {
         FlockTask {
             goal: self.instruction.clone(),
-            caveats: parent.meet(&self.caveat_policy.to_caveats()),
+            caveats: parent.meet(&self.clamp()),
             context: self.context.clone(),
             verify: self.verify.clone(),
         }
@@ -719,6 +732,7 @@ instruction = "x"
         let plan = Plan {
             goal: Some("ship the thing".to_string()),
             aggregation: Aggregation::Concat,
+            team_ceiling: None,
             subtasks: vec![Subtask {
                 id: "s1".to_string(),
                 instruction: "write the module".to_string(),
@@ -734,6 +748,7 @@ instruction = "x"
                 result: Some("done".to_string()),
                 parent: Some("epic".to_string()),
                 kind: NodeKind::Task,
+                needs: Some(Needs::Edit),
                 conversation_id: None,
                 artifact_ref: None,
             }],
@@ -1327,4 +1342,4 @@ parent = "pl"
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:33 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
