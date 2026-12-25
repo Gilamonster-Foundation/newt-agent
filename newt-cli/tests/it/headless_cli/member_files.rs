@@ -119,7 +119,9 @@ async fn parser_request(check_files: bool) -> Value {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let _lifeline = child.stdin.take().unwrap();
+    // #3832. Keep the shepherd alive and silent through completion. A
+    // terminal probe used to park behind this pipe on Windows until EOF.
+    let lifeline = child.stdin.take().unwrap();
     let output = tokio::time::timeout(newt_core::test_guard::HANG_GUARD, child.wait_with_output())
         .await
         .unwrap()
@@ -129,6 +131,11 @@ async fn parser_request(check_files: bool) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let trace = fs::read_to_string(root.join("trace")).unwrap();
+    let end: Value = serde_json::from_str(trace.lines().last().unwrap()).unwrap();
+    assert_eq!(end["kind"], "member_end");
+    assert_eq!(end["end"], "completed", "{end}");
+    drop(lifeline);
     let requests = server.received_requests().await.unwrap();
     let last: Value = requests.last().unwrap().body_json().unwrap();
     let replies: Vec<_> = last["messages"]
@@ -153,4 +160,4 @@ async fn parser_request(check_files: bool) -> Value {
     requests[0].body_json().unwrap()
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25
