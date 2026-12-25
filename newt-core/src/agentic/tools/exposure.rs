@@ -34,6 +34,9 @@ use crate::tokens::TokenEstimation;
 
 use super::catalog::BASE_TOOL_NAMES;
 
+mod member_writes;
+pub use member_writes::MemberWrites;
+
 /// Maximum function tools accepted by the OpenAI-compatible function-calling
 /// contract. This is a provider wire limit, not an authorization or operator
 /// exposure preference: a `Full` profile may authorize more tools than can fit
@@ -172,6 +175,8 @@ pub struct ExposureSettings {
     /// When `true`, `write_file`, `edit_file`, and `delete_file` are hidden
     /// regardless of `profile` or `allow_list`.
     pub read_only: bool,
+    /// Finite operator-approved edit scope, never loaded from user presets.
+    pub member_writes: Option<MemberWrites>,
     /// The operator's own system prompt file is in force (#2938): the request
     /// carries that text as the only system message, so the harness adds none
     /// of its own (active-prompt card, observed facts, output planning).
@@ -205,6 +210,7 @@ impl Default for ExposureSettings {
             tool_levels: Default::default(),
             runbook_dir: None,
             runbook_allow_git_worktree: false,
+            member_writes: None,
         }
     }
 }
@@ -224,6 +230,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             tool_levels: Default::default(),
             runbook_dir: None,
             runbook_allow_git_worktree: false,
+            member_writes: None,
         }
     }
 }
@@ -689,15 +696,18 @@ pub fn plan_exposure(
 /// counted and what is sent agree.
 #[must_use]
 pub fn select_exposed(
-    defs: Value,
+    mut defs: Value,
     settings: &ExposureSettings,
     live_budget_tokens: Option<usize>,
     active: &BTreeSet<String>,
     est: TokenEstimation,
 ) -> (Value, HiddenTools) {
+    // Specialize before counting tokens, splitting off hidden tools or applying a wire cap.
+    settings.scope_catalog(&mut defs);
     // Full profile with no operator filters is the identity — no allocation.
     if settings.profile == ExposureProfile::Full
         && settings.allow_list.is_none()
+        && settings.member_writes.is_none()
         && !settings.read_only
     {
         return (defs, HiddenTools::default());
@@ -1573,3 +1583,5 @@ mod tests {
         assert!(plan.exposed.len() <= 2);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
