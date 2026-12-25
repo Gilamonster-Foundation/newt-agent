@@ -312,6 +312,86 @@ fn framed_header_size_limits_and_restores_the_live_view() {
     }
 }
 
+/// The three sizes used to order and style the same facts differently.
+/// Each now opens with the lizard and one identity line, and closes with
+/// the shortcuts. A click on the artwork or a hint resolves to that part.
+#[test]
+fn every_header_size_shares_its_artwork_identity_and_shortcuts() {
+    use banner::HeaderTarget::{Logo, Shortcut};
+    use newt_core::config::HeaderSize::{Compact, Full, OneLine};
+    let configure = |s: &mut Session, header, color| {
+        s.signal(Signal::Configure {
+            sticky: true,
+            header,
+            percent: 40,
+            preview: 3,
+            color,
+        });
+        s.measure(100, 32, 3);
+    };
+    let mut s = Session::new(false);
+    s.transition(Phase::Ready);
+    s.finished_lines();
+    for (header, height, left, version) in
+        [(Full, 8, 22, 4), (Compact, 3, 12, 1), (OneLine, 1, 12, 0)]
+    {
+        configure(&mut s, header, ColorMode::Always);
+        let lines = s.banner_lines("local", false);
+        let inked = |span: &ratatui::text::Span| {
+            span.content.contains(['⣿', '⣶'])
+                && matches!(span.style.fg, Some(ratatui::style::Color::Rgb(..)))
+        };
+        assert!(lines[usize::from(header == Full)].spans.iter().any(inked));
+        println!(
+            "{}",
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|line| line.to_string().chars().skip(left).collect::<String>())
+            .collect();
+        assert_eq!(rows.len(), height, "{header:?}");
+        assert_eq!(rows[usize::from(header == Full)], "Newt  ready  local");
+        let (last, hints) = (height as u16 - 1, left as u16);
+        assert_eq!(s.header_target(hints - 3, last.min(2)), Some(Logo));
+        assert_eq!(s.header_target(hints - 2, 0), None, "the gutter");
+        if height == 1 {
+            assert_eq!(s.header_target(hints, 0), None);
+            continue;
+        }
+        assert_eq!(rows[height - 1], "F6 history   F7 plan   Esc return");
+        assert_eq!(rows[version], format!("v{}", crate::brand::VERSION));
+        for (col, target) in [
+            (hints, Some(Shortcut(KeyCode::F(6)))),
+            (hints + 9, Some(Shortcut(KeyCode::F(6)))),
+            (hints + 10, None),
+            (hints + 13, Some(Shortcut(KeyCode::F(7)))),
+            (hints + 23, None),
+        ] {
+            assert_eq!(s.header_target(col, last), target, "{header:?} {col}");
+        }
+        assert_eq!(s.header_target(hints, last - 1), None);
+    }
+    // Too narrow for both: the words stay and no cell claims to be artwork.
+    s.measure(24, 32, 3);
+    assert_eq!(
+        s.banner_lines("local", false)[0].to_string(),
+        " Newt  ready  local"
+    );
+    assert_eq!(s.header_target(0, 0), None);
+    #[cfg(feature = "live-spill")]
+    {
+        configure(&mut s, Compact, ColorMode::Mono);
+        assert!(s.click_header(0, 2) && !s.reading_history());
+        assert!(s.click_header(12, 2) && s.reading_history());
+        assert!(!s.click_header(12, 2), "the reader hides the header");
+    }
+}
+
 /// #3805. A compact terminal needs the space for the editor and body.
 /// Restore a requested frame after growth without recommitting the turn.
 #[test]
