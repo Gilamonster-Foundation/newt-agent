@@ -665,6 +665,13 @@ impl Presenter {
                         }
                         return Ok(());
                     }
+                    if self
+                        .session
+                        .as_mut()
+                        .is_some_and(|session| session.click_header(col, row))
+                    {
+                        return Ok(());
+                    }
                     if self.mouse.is_some()
                         && self.closing.is_none()
                         && self.editor.click(col, row, || {
