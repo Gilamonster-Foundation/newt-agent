@@ -303,6 +303,7 @@ fn escalated_narration_nudge_names_attempt_cap_and_active_step() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -1050,3 +1051,5 @@ async fn explicit_correction_statement_passes_through_to_caller() {
         "correction prefix must be present in the returned reply: {reply}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
