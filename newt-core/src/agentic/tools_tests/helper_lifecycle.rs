@@ -681,6 +681,23 @@ fn lifecycle_build_authority_is_explicit_and_does_not_widen_shell_grants() {
     );
 }
 
+/// #291: the build explanation has one row per root. Only the harness
+/// supplies line breaks, even when a command or a path contains one.
+#[test]
+fn build_explanation_keeps_control_bytes_inside_each_field() {
+    let mut build = crate::confined_exec::build_tool_caveats(std::path::Path::new("/ws"));
+    build.fs_read = crate::Scope::only(["/ws/one\ntwo".into(), "/ws/three".into()]);
+    let request = lifecycle_build_request("/ws", "cargo\ttest\ncheck", &build, Some("why\r\nnow"));
+    assert!(request
+        .reason
+        .contains("cargo<U+0009>test<U+000A>check\nRead roots"));
+    assert!(request
+        .reason
+        .contains("\n/ws/one<U+000A>two\n/ws/three\nBuild isolation"));
+    assert!(request.reason.contains("why<U+000D><U+000A>now"));
+    assert_eq!(request.target, "/ws");
+}
+
 #[test]
 fn lifecycle_build_prompt_reports_existing_network_authority() {
     let mut build = crate::confined_exec::build_tool_caveats(std::path::Path::new("/ws"));
@@ -1358,3 +1375,5 @@ fn toolchain_evidence_survives_timeout_trimming_and_forged_child_text() {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
