@@ -14,6 +14,7 @@ use newt_core::agentic::{newt_line, print_newt};
 use newt_core::interaction_adapter::{action_for_option, role_of, DECISION_CONTROL};
 use newt_core::interaction_surface::{CommandReview, SurfaceInteraction};
 use newt_core::markup::plain;
+use newt_core::notes_scan::display_field;
 use newt_core::tty::{
     modal_prompt_controls, read_prompt_window_line, ControlReader, Echo, PromptLine as ModalLine,
     PromptWindow, Terminal, MODAL_CONTROL_HINT, MODAL_INPUT_GLYPH,
@@ -301,10 +302,17 @@ fn permission_definition_with_default(
     } else if reason_is_model_authored(req) {
         format!(
             "  model says (model-authored, unverified): \"{}\"\n",
-            req.reason
+            display_field(&req.reason)
+        )
+    } else if req.kind == DenialKind::Build && req.tool == "lifecycle" {
+        // lifecycle_build_request escapes each field before it assembles
+        // this list. Leave the reviewer's root-by-root scrolling intact.
+        format!(
+            "  ({})\n",
+            newt_core::notes_scan::neutralize_for_display(&req.reason)
         )
     } else {
-        format!("  ({})\n", req.reason)
+        format!("  ({})\n", display_field(&req.reason))
     };
 
     let (offered, note) = permission_policy(req, danger, audience);
@@ -354,7 +362,8 @@ fn permission_definition_with_default(
         kind,
         format!(
             "\u{2298} {} wants to {verb} `{}` \u{2014} {axis}.\n{blast}{reason}",
-            req.tool, req.target
+            display_field(&req.tool),
+            display_field(&req.target)
         )
         .trim_end(),
         controls,
@@ -1729,7 +1738,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
             &format!(
                 "{}\n`{}` — you or the web; whoever answers first decides.\n{note}",
                 plain::render(&definition),
-                req.target
+                display_field(&req.target)
             ),
             self.color,
             self.verbose,
@@ -2009,14 +2018,14 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 Some(format!(
                     "session allow refused for high-danger `{}` — \
                      allow once per op or deny (step-up is the future path)",
-                    req.target
+                    display_field(&req.target)
                 )),
             ),
             PromptChoice::AllowPermanent if high => (
                 "permanent-allow-refused-high-danger",
                 Some(format!(
                     "permanent allow refused for high-danger `{}`",
-                    req.target
+                    display_field(&req.target)
                 )),
             ),
             _ => ("unauthorized", None),
@@ -2874,7 +2883,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                             format!(
                                 "session allow refused for high-danger `{}` — \
                                  allow once per op or deny (step-up is the future path)",
-                                req.target
+                                display_field(&req.target)
                             ),
                         ));
                     }
@@ -2990,7 +2999,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                                             &format!(
                                                 "permanently allowed: {} `{}` (signed → {})",
                                                 axis_label(req.kind),
-                                                req.target,
+                                                display_field(&req.target),
                                                 approve_path.display()
                                             ),
                                         );
@@ -3211,6 +3220,4 @@ mod b0a;
 #[path = "permissions_tests/b0b.rs"]
 mod b0b;
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 17:30 EDT | Date: 2026-09-15
-
-// Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:06 EDT | Date: 2026-09-17
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25

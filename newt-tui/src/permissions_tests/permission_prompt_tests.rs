@@ -4764,12 +4764,6 @@ fn a_terminal_answer_that_wins_is_told_nothing() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 17:30 EDT | Date: 2026-09-15
-
-// Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:06 EDT | Date: 2026-09-17
-
-// Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 05:48 EDT | Date: 2026-09-18
-
 #[test]
 fn confined_build_is_never_a_shell_expansion_and_session_allow_is_call_scoped_too() {
     let base = base_caveats("/ws");
@@ -5216,3 +5210,49 @@ fn run_command_network_read_is_a_one_operation_approval() {
 #[cfg(unix)]
 #[path = "exec_grant_retry.rs"]
 mod exec_grant_retry;
+
+/// #291: keep the harness's root list scrollable. The same text from
+/// request_permissions is an unverified field and must stay on one row.
+#[test]
+fn build_prompt_keeps_only_the_harness_line_breaks() {
+    let danger = danger::DangerTable::builtin();
+    let mut req = exec_request("/ws");
+    req.tool = "lifecycle".into();
+    req.kind = newt_policy::DenialKind::Build;
+    req.reason = "Read roots\none\ntwo\u{1b}".into();
+    let prompt = permission_definition(&req, &danger, Audience::Terminal);
+    assert!(prompt.markdown.contains("Read roots\none\ntwo<U+001B>"));
+    req.tool = "request_permissions".into();
+    let prompt = permission_definition(&req, &danger, Audience::Terminal);
+    assert!(prompt
+        .markdown
+        .contains("Read roots<U+000A>one<U+000A>two<U+001B>"));
+}
+
+/// #291. The decision and the audit use the real request. The displayed fields
+/// must fit within the layout provided by the permission prompt.
+#[test]
+fn model_control_bytes_never_add_prompt_rows_or_terminal_commands() {
+    let danger = danger::DangerTable::builtin();
+    let mut req = exec_request("日本語\r\nline\u{1b}\u{7}\u{9b}end");
+    req.reason = "one\nrow\tstill".into();
+    req.tool = "tool\u{8}x".into();
+    let plain_request = exec_request("example");
+    for audience in [Audience::Terminal, Audience::Web] {
+        let form = permission_definition(&req, &danger, audience.clone());
+        let expected = permission_definition(&plain_request, &danger, audience);
+        assert_eq!(
+            form.markdown.lines().count(),
+            expected.markdown.lines().count(),
+            "{:?}",
+            form.markdown
+        );
+        assert!(!form.markdown.chars().any(|c| c.is_control() && c != '\n'));
+        assert!(form.markdown.contains("日本語<U+000D><U+000A>line"));
+        assert!(form.markdown.contains("one<U+000A>row<U+0009>still"));
+        assert_eq!(offered_actions(&form), offered_actions(&expected));
+    }
+    assert!(req.target.contains('\r'));
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
