@@ -12,6 +12,66 @@ fn visible_text(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// #3859. A report can be the first thing that needs the scrollbar.
+/// Fit its rules and wide cells to the actual content area on that frame.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn the_first_long_report_leaves_room_for_the_rail_only_when_pinned() {
+    use crate::completed_spill::CompletedSpillArchive;
+    use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer};
+
+    let cell = "東西".repeat(12);
+    let body = format!("| {cell} | {cell} | {cell} | {cell} |\n").repeat(21);
+    let table = format!("| A | B | C | D |\n|---|---|---|---|\n{body}");
+    for (cols, rows, sticky) in [(104, 57, true), (20, 12, true), (104, 57, false)] {
+        let (mut screen, _) = screen_with_block(cols, rows, rows - 3, 3, &[], (0, rows - 3));
+        let mut session = Session::new(true);
+        let archive = Arc::new(CompletedSpillArchive::default());
+        session.set_history(archive.enable_history());
+        session.signal(Signal::Configure {
+            sticky,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Mono,
+        });
+        session.transition(Phase::Ready);
+        session.measure(cols, rows, 3);
+        session.finished_lines();
+        assert!(!screen.overflows(rows - 3));
+        let call = archive.begin_action(None, "render_report", "").unwrap();
+        assert!(call.report(&table, true));
+        call.complete(
+            ActionOutcome::Returned {
+                ok: true,
+                execution: None,
+                exit_code: None,
+            },
+            "done",
+            None,
+        );
+        screen.commit_session(&mut session, "test").unwrap();
+        let width = usize::from(cols) - usize::from(sticky);
+        let rows_in_table = screen
+            .tail
+            .iter()
+            .map(|r| visible_text(r))
+            .take_while(|line| !line.starts_with("+ OK"));
+        let mut chars = 0;
+        for line in rows_in_table {
+            assert_eq!(newt_core::tty::str_width(&line), width, "{line}");
+            chars += line.matches('東').count();
+        }
+        assert_eq!(chars, 21 * 4 * 12);
+        if sticky {
+            assert!(screen.overflows(rows - 3));
+            screen.read_page(0, width);
+            assert_eq!(screen.scrollback.bar.unwrap().area().x, cols - 1);
+            assert!(screen.scrollback.page.iter().all(|r| r.2 == Join::Newline));
+        }
+    }
+}
+
 #[test]
 #[serial_test::serial(tty_arbiter)]
 fn page_up_refits_whole_documents_and_preserves_issue_targets_until_expiry() {
@@ -509,3 +569,5 @@ fn the_live_reader_keeps_spill_clicks_on_their_actual_rows() {
     assert_eq!(s.click_target(10), [9, 10, 11]);
     assert!(s.click_target(12).is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
