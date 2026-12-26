@@ -654,7 +654,6 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // decision as the capabilities above — without this, setting the card
     // key output_ceiling_tokens silently does nothing on the headless lane.
     dc.output_ceiling = decision.output_ceiling();
-    dc.run_allowance = run_allowance;
     dc.api_key = api_key;
     dc.chat_completions_capability = chat_capability;
     dc.responses_capability = decision.responses();
@@ -730,6 +729,17 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
     }
+    // #749 / #753. The driver's allowance reserves one model dispatch,
+    // including each retry, before sending. Meet the final member grant
+    // here so effective_config and every wire use the same budget.
+    let run_allowance = match dc.caveats.max_calls {
+        CountBound::Unlimited => run_allowance,
+        CountBound::AtMost(n) => {
+            let cap = u32::try_from(n).unwrap_or(u32::MAX);
+            Some(run_allowance.map_or(cap, |configured| configured.min(cap)))
+        }
+    };
+    dc.run_allowance = run_allowance;
     // #3530: hold a private command TMPDIR for this member's lifetime, only
     // if the handoff still covers its Build partition. Never share the
     // operator's temp root with the member or add a write for a reviewer.
@@ -1635,6 +1645,7 @@ fn member_end(
     newt_core::agentic::shepherd::MemberEnd {
         model: o.served_model.clone().unwrap_or_else(|| model.to_string()),
         end: o.end_reason,
+        model_calls: None,
         tokens_in: totals.map_or(0, |t| t.in_tokens),
         tokens_out: totals.map_or(0, |t| t.out_tokens),
         tool_calls: o.tool_events.len() as u32,
@@ -3608,4 +3619,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:03 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26
