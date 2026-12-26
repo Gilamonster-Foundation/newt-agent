@@ -5087,6 +5087,11 @@ async fn execute_authorized_tool(
                         cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
                     ).await));
                 }
+                if git_words::needs_issue_edit_broker(cmd) {
+                    return host_return(executed(native_git::gh_issue::milestones::execute(
+                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
+                    ).await));
+                }
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
                     native_git::gh_read::has_unsupported_gh(&inspection)
                 }) {

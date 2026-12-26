@@ -10,17 +10,33 @@ pub(in crate::agentic::tools) struct GovernedCommand {
     echo: Vec<String>,
 }
 
+enum Output {
+    Wrappers,
+    #[cfg(feature = "confine")]
+    Standalone,
+    #[cfg(feature = "confine")]
+    Batch,
+}
+
 impl GovernedCommand {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
-        Self::parse_source(source, true)
+        Self::parse_source(source, Output::Wrappers)
     }
 
     #[cfg(feature = "confine")]
     pub fn parse_standalone(source: &str) -> Result<Self, &'static str> {
-        Self::parse_source(source, false)
+        Self::parse_source(source, Output::Standalone)
     }
 
-    fn parse_source(source: &str, allow_wrappers: bool) -> Result<Self, &'static str> {
+    /// Keep the entire result of a batch write visible, including any partial
+    /// failure. A literal stderr merge is harmless on this single output stream.
+    #[cfg(feature = "confine")]
+    pub fn parse_batch(source: &str) -> Result<Self, &'static str> {
+        Self::parse_source(source, Output::Batch)
+    }
+
+    fn parse_source(source: &str, output: Output) -> Result<Self, &'static str> {
+        let allow_wrappers = matches!(output, Output::Wrappers);
         let inspection = inspect_shell(source).map_err(|_| "unsupported command shell syntax")?;
         if !inspection.constructs.is_empty() {
             return Err("command wrappers cannot contain substitutions or arithmetic");
@@ -60,7 +76,13 @@ impl GovernedCommand {
             remaining = remaining
                 .strip_prefix(&command.source)
                 .ok_or("command must be a foreground command without shell groups")?;
-            command.checked_argv(allow_wrappers && index == 0)?;
+            match output {
+                Output::Wrappers => command.checked_argv(index == 0)?,
+                #[cfg(feature = "confine")]
+                Output::Standalone => command.checked_argv(false)?,
+                #[cfg(feature = "confine")]
+                Output::Batch => command.checked_batch_argv()?,
+            };
             if index == 0 {
                 result.argv = command
                     .argv

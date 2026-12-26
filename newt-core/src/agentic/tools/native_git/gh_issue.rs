@@ -1,4 +1,5 @@
-//! Publish one operator-approved issue to the task worktree's GitHub origin.
+//! Operator-approved issue changes at the task worktree's GitHub origin.
+pub(in crate::agentic::tools) mod milestones;
 use super::{broker_available, ensure_net_granted, gh_merge, publication_stage};
 use super::{Caveats, GovernedCommand, Path, PermissionGate};
 use crate::git_staging::{self as staging, HeldRoots, TrustContext, TrustedTools};
@@ -69,28 +70,6 @@ impl IssueDraft {
         })
     }
 
-    fn repository(&self, origin: &str) -> Result<String, &'static str> {
-        let (owner, name) = crate::git_hardening::github_owner_repo(origin)
-            .filter(|(owner, name)| {
-                owner
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                    && !matches!(name.as_str(), "." | "..")
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-            })
-            .ok_or("the task must have a valid github.com origin")?;
-        let repo = format!("{owner}/{name}");
-        if let Some(requested) = &self.requested_repo {
-            let requested = requested.strip_prefix("github.com/").unwrap_or(requested);
-            if !repo.eq_ignore_ascii_case(requested) {
-                return Err("--repo must match the task worktree's GitHub origin");
-            }
-        }
-        Ok(repo)
-    }
-
     fn preview(&self, repo: &str) -> String {
         // Indented Markdown code blocks render issue text literally on both
         // plain-terminal and rich confirmation surfaces.
@@ -138,6 +117,91 @@ impl IssueReceipt {
 
 type Failure = (&'static str, ExecOutcome);
 
+fn repository(origin: &str, requested_repo: Option<&str>) -> Result<String, &'static str> {
+    let (owner, name) = crate::git_hardening::github_owner_repo(origin)
+        .filter(|(owner, name)| {
+            owner
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && !matches!(name.as_str(), "." | "..")
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        })
+        .ok_or("the task must have a valid github.com origin")?;
+    let repo = format!("{owner}/{name}");
+    if let Some(requested) = requested_repo {
+        let requested = requested.strip_prefix("github.com/").unwrap_or(requested);
+        if !repo.eq_ignore_ascii_case(requested) {
+            return Err("--repo must match the task worktree's GitHub origin");
+        }
+    }
+    Ok(repo)
+}
+
+fn authorize(
+    workspace: &Path,
+    cwd: &Path,
+    caveats: &Caveats,
+    gate: &mut Option<&mut dyn PermissionGate>,
+    session: Option<&WorktreeSession>,
+    requested: Option<&str>,
+    action: &str,
+) -> Result<String, Failure> {
+    if !super::exec_granted(caveats, gate, "gh") {
+        return Err(("gh execution authority is required", ExecOutcome::Denied));
+    }
+    broker_available(caveats).map_err(|_| {
+        (
+            "governed gh staging is unavailable",
+            ExecOutcome::Unavailable,
+        )
+    })?;
+    let wrong_cwd = (
+        "editing issues requires the workspace root or its active task worktree",
+        ExecOutcome::Denied,
+    );
+    let task = match session
+        .map(|session| session.task_root(workspace))
+        .transpose()
+    {
+        Ok(Some(Some(task))) => task,
+        Ok(_) => workspace.canonicalize().map_err(|_| wrong_cwd)?,
+        Err(_) => return Err(wrong_cwd),
+    };
+    if cwd.canonicalize().as_deref().ok() != Some(task.as_path()) {
+        return Err(wrong_cwd);
+    }
+    let denied = (
+        "could not read the task's GitHub origin",
+        ExecOutcome::Denied,
+    );
+    let held = HeldRoots::bind(&caveats.fs_read).map_err(|_| denied)?;
+    let (root, common, _) = staging::discover_worktree(&task, &held).map_err(|_| denied)?;
+    if root != task {
+        return Err(wrong_cwd);
+    }
+    let origin = staging::literal_remote_url(&common, "origin", &held).map_err(|_| denied)?;
+    let repo = repository(&origin, requested).map_err(|reason| (reason, ExecOutcome::Denied))?;
+    for host in ["github.com", "api.github.com"] {
+        ensure_net_granted(caveats, gate, host, action)
+            .map_err(|_| ("GitHub network access is required", ExecOutcome::Denied))?;
+    }
+    Ok(repo)
+}
+
+async fn issue_authorization(caveats: &Caveats) -> Result<header::HeaderValue, Failure> {
+    let unavailable = (
+        "trusted gh staging is unavailable",
+        ExecOutcome::Unavailable,
+    );
+    let tools = TrustContext::bind(&caveats.fs_write)
+        .and_then(TrustedTools::authenticate)
+        .map_err(|_| unavailable)?;
+    let stage = publication_stage(&tools).map_err(|_| unavailable)?;
+    github_authorization(&tools, stage.path()).await
+}
+
 pub(in crate::agentic::tools) async fn execute(
     source: &str,
     workspace: &Path,
@@ -151,52 +215,15 @@ pub(in crate::agentic::tools) async fn execute(
         Err(reason) => return (format!("refused: {reason}. {USAGE}"), ExecOutcome::Denied),
     };
     let result = async {
-        if !super::exec_granted(caveats, gate, "gh") {
-            return Err(("gh execution authority is required", ExecOutcome::Denied));
-        }
-        broker_available(caveats).map_err(|_| {
-            (
-                "governed gh staging is unavailable",
-                ExecOutcome::Unavailable,
-            )
-        })?;
-        let wrong_cwd = (
-            "issue creation requires the workspace root or its active task worktree",
-            ExecOutcome::Denied,
-        );
-        let task = match session
-            .map(|session| session.task_root(workspace))
-            .transpose()
-        {
-            Ok(Some(Some(task))) => task,
-            Ok(_) => workspace.canonicalize().map_err(|_| wrong_cwd)?,
-            Err(_) => return Err(wrong_cwd),
-        };
-        if cwd.canonicalize().as_deref().ok() != Some(task.as_path()) {
-            return Err(wrong_cwd);
-        }
-        let denied = (
-            "could not read the task's GitHub origin",
-            ExecOutcome::Denied,
-        );
-        let held = HeldRoots::bind(&caveats.fs_read).map_err(|_| denied)?;
-        let (root, common, _) = staging::discover_worktree(&task, &held).map_err(|_| denied)?;
-        if root != task {
-            return Err(wrong_cwd);
-        }
-        let origin = staging::literal_remote_url(&common, "origin", &held).map_err(|_| denied)?;
-        let repo = draft
-            .repository(&origin)
-            .map_err(|reason| (reason, ExecOutcome::Denied))?;
-        for host in ["github.com", "api.github.com"] {
-            ensure_net_granted(
-                caveats,
-                gate,
-                host,
-                "create one issue in the task repository",
-            )
-            .map_err(|_| ("GitHub network access is required", ExecOutcome::Denied))?;
-        }
+        let repo = authorize(
+            workspace,
+            cwd,
+            caveats,
+            gate,
+            session,
+            draft.requested_repo.as_deref(),
+            "create one issue in the task repository",
+        )?;
         publish(
             &draft,
             &repo,
@@ -205,19 +232,10 @@ pub(in crate::agentic::tools) async fn execute(
                     .is_some_and(|gate| gh_merge::confirm(gate, question))
             },
             async |client, mut request: Request| {
-                let unavailable = (
-                    "trusted gh staging is unavailable",
-                    ExecOutcome::Unavailable,
-                );
-                let tools = TrustContext::bind(&caveats.fs_write)
-                    .and_then(TrustedTools::authenticate)
-                    .map_err(|_| unavailable)?;
-                let stage = publication_stage(&tools).map_err(|_| unavailable)?;
-                request.headers_mut().insert(
-                    header::AUTHORIZATION,
-                    github_authorization(&tools, stage.path()).await?,
-                );
-                send_issue(client, request).await
+                request
+                    .headers_mut()
+                    .insert(header::AUTHORIZATION, issue_authorization(caveats).await?);
+                send_issue(&client, request).await
             },
         )
         .await
@@ -253,7 +271,7 @@ async fn github_authorization(
     Ok(authorization)
 }
 
-async fn send_issue(client: Client, request: Request) -> Result<Vec<u8>, Failure> {
+async fn send_issue(client: &Client, request: Request) -> Result<Vec<u8>, Failure> {
     const LIMIT: usize = 1024 * 1024;
     fn transport_error(error: reqwest::Error) -> Failure {
         if error.is_timeout() {
@@ -266,9 +284,16 @@ async fn send_issue(client: Client, request: Request) -> Result<Vec<u8>, Failure
         }
     }
 
+    let creating = request.method() == reqwest::Method::POST;
     let mut response = client.execute(request).await.map_err(transport_error)?;
-    if response.status() != reqwest::StatusCode::CREATED {
+    if creating && response.status() != reqwest::StatusCode::CREATED {
         return Err(("GitHub did not confirm issue creation", ExecOutcome::Failed));
+    }
+    if !creating && response.status() != reqwest::StatusCode::OK {
+        return Err((
+            "GitHub did not confirm the issue request",
+            ExecOutcome::Failed,
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
@@ -331,7 +356,10 @@ mod tests {
         let draft = IssueDraft::parse(
             "gh issue create -R github.com/owner/repo --title='An issue' --body '- list\n@file $literal'",
         ).unwrap();
-        assert_eq!(draft.repository(ORIGIN), Ok("Owner/Repo".into()));
+        assert_eq!(
+            repository(ORIGIN, draft.requested_repo.as_deref()),
+            Ok("Owner/Repo".into())
+        );
         assert_eq!(draft.title, "An issue");
         assert_eq!(draft.body, "- list\n@file $literal");
 
@@ -362,13 +390,19 @@ mod tests {
             "https://github.com/Owner/Repo%2Fmore",
             "https://github.com/Owner/Repo?x=y",
         ] {
-            assert!(draft.repository(origin).is_err(), "{origin}");
+            assert!(
+                repository(origin, draft.requested_repo.as_deref()).is_err(),
+                "{origin}"
+            );
         }
         for other in ["Owner/Other", "ghe.example/Owner/Repo"] {
             let draft =
                 IssueDraft::parse(&format!("gh issue create --title t --body b -R {other}"))
                     .unwrap();
-            assert!(draft.repository(ORIGIN).is_err(), "{other}");
+            assert!(
+                repository(ORIGIN, draft.requested_repo.as_deref()).is_err(),
+                "{other}"
+            );
         }
     }
 
@@ -474,7 +508,7 @@ mod tests {
             .post(format!("http://{address}/issues"))
             .build()
             .unwrap();
-        let (result, ()) = tokio::join!(send_issue(client, request), server);
+        let (result, ()) = tokio::join!(send_issue(&client, request), server);
         assert_eq!(
             result.err(),
             Some(("GitHub did not confirm issue creation", ExecOutcome::Failed))

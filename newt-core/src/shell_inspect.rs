@@ -124,8 +124,29 @@ impl InspectedCommand {
     /// Check every argv word against the stage source, including syntax the
     /// flattened inventory omits. Optionally accept a final stderr duplication.
     pub(crate) fn checked_argv(&self, allow_stderr_dup: bool) -> Result<&[String], &'static str> {
+        self.match_argv(allow_stderr_dup, false)
+    }
+
+    /// Batches of literal arguments may span several lines. Only the gap
+    /// between parsed words can contain a continuation. Never rewrite a
+    /// quoted value or join words that Brush inspected separately.
+    #[cfg(feature = "confine")]
+    pub(crate) fn checked_batch_argv(&self) -> Result<&[String], &'static str> {
+        self.match_argv(true, true)
+    }
+
+    fn match_argv(
+        &self,
+        allow_stderr_dup: bool,
+        continued: bool,
+    ) -> Result<&[String], &'static str> {
         let mut words = self.source.as_str();
-        for word in &self.argv {
+        for (index, word) in self.argv.iter().enumerate() {
+            if continued && index > 0 && words.starts_with([' ', '\t']) {
+                while let Some(next) = words.trim_start_matches([' ', '\t']).strip_prefix("\\\n") {
+                    words = next;
+                }
+            }
             words = words
                 .trim_start()
                 .strip_prefix(word)

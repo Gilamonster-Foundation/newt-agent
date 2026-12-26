@@ -1019,12 +1019,19 @@ mod terminal {
                     self.view
                         .move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
                 }
-                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
-                KeyCode::PageDown => {
-                    let regions = self.regions(area);
-                    let total = self.body_height(regions.body.width);
-                    let last = total.saturating_sub(usize::from(regions.body.height));
-                    self.scroll = self.scroll.saturating_add(5).min(last as u16);
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    // In a short decision window a fixed five-line step
+                    // could jump right over part of the proposed change.
+                    let body = self.regions(area).body;
+                    let step = body.height.min(5);
+                    if key.code == KeyCode::PageUp {
+                        self.scroll = self.scroll.saturating_sub(step);
+                    } else {
+                        let last = self
+                            .body_height(body.width)
+                            .saturating_sub(body.height.into());
+                        self.scroll = self.scroll.saturating_add(step).min(last as u16);
+                    }
                 }
                 KeyCode::Backspace => {
                     self.answer.pop();
@@ -1397,6 +1404,51 @@ mod terminal {
                 assert!(rows.iter().any(|row| row.contains('◢')));
             }
             assert_eq!(input.selection(), Some(2));
+        }
+
+        #[test]
+        fn a_short_review_can_page_through_every_milestone_in_both_directions() {
+            let _defaults = crate::modal::window::default_choice_fixture();
+            let issues: String = (1..=22)
+                .map(|n| format!("    #{n:02}    none -> Release 9\n"))
+                .collect();
+            let form = SurfaceInteraction::blocking(newt_core::interaction_form::confirm(
+                format!(
+                    "Change issue milestones in Owner/Repo?\n\n    Issue    Current -> Proposed    (22 listed, 22 to change)\n{issues}"
+                ),
+                "",
+                "Allow once",
+                "Deny",
+            ));
+            let mut input = ModalInput::new(&form);
+            let selected = input.selection();
+            let mut layouts = Layouts::new(&form);
+            let windows = layouts.open();
+            let mut window = windows.active(&input);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+            for direction in [KeyCode::PageDown, KeyCode::PageUp] {
+                let mut seen = String::new();
+                for _ in 0..30 {
+                    term.draw(|frame| draw_in(frame, &mut input, None, &mut window))
+                        .unwrap();
+                    for cell in &term.backend().buffer().content {
+                        seen.push_str(cell.symbol());
+                    }
+                    let before = input.scroll;
+                    assert_eq!(
+                        input.window_event(key(direction, KeyModifiers::NONE), &mut window),
+                        None
+                    );
+                    assert_eq!(input.selection(), selected);
+                    if before == input.scroll {
+                        break;
+                    }
+                }
+                for issue in issues.lines() {
+                    assert!(seen.contains(issue.trim()), "{direction:?} skipped {issue}");
+                }
+            }
         }
 
         #[test]
