@@ -26,6 +26,7 @@ mod frame_cmd;
 mod headless;
 pub mod help_suite;
 mod identity_cmd;
+mod input_window;
 mod mcp_cmd;
 mod mcp_probe_cmd;
 mod member_report;
@@ -1005,6 +1006,9 @@ pub enum Command {
         /// 32768). Newt gates input at the tighter of the configured percentage
         /// ceiling and the room left by the request's maximum output, so a long
         /// turn compacts instead of overrunning the shared window.
+        /// When tool schemas would use over half the input budget, a default
+        /// run starts with the pi prompt, four tools and tool_search. Explicit
+        /// prompt or tool settings take precedence.
         #[arg(long, value_name = "N")]
         context_window: Option<u32>,
         /// Operator-supplied sha256 of the weights actually served (GGUF file
@@ -1914,6 +1918,12 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                             as newt_tui::ShepherdHost
                     })
             };
+            if let Some(warning) = session_cfg
+                .as_ref()
+                .and_then(input_window::configured_warning)
+            {
+                eprintln!("newt: {warning}");
+            }
             // Best-effort: if the DGX node has drifted from [dgx] config, print a
             // one-line notice (→ `newt dgx adopt`) before the session. Never
             // blocks startup; silent when dgx is unconfigured or unreachable.
@@ -3525,4 +3535,4 @@ mod windows_cmd_flag_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:18 EST | Date: 2026-12-26
