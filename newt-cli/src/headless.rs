@@ -873,12 +873,19 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     .transpose()
     .map_err(anyhow::Error::msg)?;
     dc.exposure.verbatim_system = prompt_override.is_some();
+    // #1761: pick the prompt and its advertised tools together before the
+    // preflight. The caller's config and the authority in dc.caveats stay put.
+    let fitted = crate::input_window::fit_defaults(&cfg, &args, &mut dc, runtime.cognition);
     // The same component-built prompt the TUI sends for this config; the bare
     // `Workspace root:` message only when asked for (`--prompt-preset headless`).
     let components = if prompt_override.is_some() {
         None
     } else {
-        prompt_components_for(&cfg, args.prompt_preset.as_deref()).map_err(anyhow::Error::msg)?
+        prompt_components_for(
+            fitted.as_ref().unwrap_or(&cfg),
+            args.prompt_preset.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?
     };
     if let Some((_, set)) = &components {
         dc.exposure.omit_card = !set.is_on_id("card");
@@ -1318,6 +1325,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     if args.member {
         trace_lines
             .push(member_end(o_opt.map(|v| &**v), &effective_model, error.clone()).trace_line());
+    }
+    if let headless_contract::Terminal::Failed(Some(newt_core::ErrorClass::ContextExceeded)) =
+        terminal
+    {
+        newt_core::agentic::print_harness_notice(
+            "The turn exceeded the input budget. Any files already written remain in the workspace. Inspect them before continuing with a larger window or a smaller task.",
+            false,
+        );
     }
     // #2372: the Chat and Ollama loops return their answer unprinted, so show it
     // here, before anything that can fail — the model's final claim is what a
@@ -3619,4 +3634,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
