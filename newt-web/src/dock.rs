@@ -388,6 +388,35 @@ pub(crate) async fn peer_sessions(peer: &DockPeer) -> Result<Vec<DockedSession>,
     }
 }
 
+/// Evidence is only available on authenticated mesh routes. Check each
+/// read independently so an open Lookout page never holds its old grant.
+fn evidence_route(
+    peer: &DockPeer,
+) -> Result<(Arc<newt_mesh::DockClient>, newt_mesh::DockPeer), newt_mesh::DockError> {
+    use newt_mesh::DockError;
+    if matches!(&peer.kind, DockKind::Http { .. }) {
+        return Err(DockError::Error("HTTP peers lack evidence records".into()));
+    }
+    let route = approved_peer(&peer.kind, DockOp::Read).map_err(DockError::Refused)?;
+    let client = dock_client().ok_or_else(|| DockError::unreachable("mesh dock unavailable"))?;
+    Ok((client, route))
+}
+
+pub(crate) async fn peer_attention(
+    peer: &DockPeer,
+) -> Result<newt_mesh::DockAttention, newt_mesh::DockError> {
+    let (client, route) = evidence_route(peer)?;
+    client.attention(route).await
+}
+
+pub(crate) async fn peer_evidence(
+    peer: &DockPeer,
+    conv: &str,
+) -> Result<newt_mesh::DockEvidence, newt_mesh::DockError> {
+    let (client, route) = evidence_route(peer)?;
+    client.evidence(route, conv).await
+}
+
 /// A peer session's transcript, over whichever transport.
 async fn peer_transcript(peer: &DockPeer, conv: &str) -> Result<DockedTranscript, String> {
     match &peer.kind {
@@ -850,4 +879,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:25 EST | Date: 2026-12-26
