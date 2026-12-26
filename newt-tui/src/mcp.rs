@@ -15,8 +15,6 @@
 //! it advisory: environment scrubbed, no OS sandbox. (Remote **HTTP** tools still
 //! run with whatever authority their own server has; only their egress host is
 //! net-gated, #1156.)
-//!
-//! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 15:53 EDT | Date: 2026-08-12
 
 pub(crate) use newt_core::mcp::{
     authorization_is_reference, has_configured_authorization_header,
@@ -1184,9 +1182,7 @@ impl Mcp {
         names
     }
 
-    /// An empty set — connects to nothing. Used by tests (the live session
-    /// always builds via [`Self::connect`]).
-    #[cfg(test)]
+    /// Start with no connections to check one saved login outside chat.
     pub(crate) fn empty() -> Self {
         Self::from_launch(Vec::new(), Vec::new(), None, true, true, Vec::new())
     }
@@ -3078,12 +3074,8 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:27 EDT | Date: 2026-09-15
-
 #[cfg(test)]
 #[path = "mcp_tests/workspace_protection.rs"]
 mod workspace_protection_tests;
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
-
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
