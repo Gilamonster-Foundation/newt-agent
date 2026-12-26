@@ -39,6 +39,8 @@ pub(crate) mod ansi;
 // Spill excerpts unfolded in place: finding them among transcript rows and
 // drawing an open window. The presenter decides where the rows are.
 #[cfg(all(unix, feature = "live-spill"))]
+mod documents;
+#[cfg(all(unix, feature = "live-spill"))]
 mod folds;
 // The lines the operator submitted that the session has not read yet.
 #[cfg(unix)]

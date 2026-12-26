@@ -151,10 +151,10 @@ impl CompletedSpillArchive {
     }
 
     #[cfg(all(unix, feature = "rich-tui"))]
-    pub(crate) fn reply(&self, display: &str) {
-        if let Some(history) = self.history.get() {
-            history.reply(display);
-        }
+    pub(crate) fn reply(&self, display: &str, publish: bool) -> bool {
+        self.history
+            .get()
+            .is_some_and(|history| history.reply(display, publish))
     }
 
     fn store(&self, output: &str, listed: bool) -> Option<SpillCid> {

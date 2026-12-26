@@ -130,7 +130,7 @@ fn a_prompt_precedes_work_it_wakes_and_never_becomes_a_spill_choice() {
         }),
         Submission::Recorded
     );
-    archive.reply("acknowledged");
+    assert!(!archive.reply("acknowledged", false));
     let rows = log.entries();
     assert_eq!(rows.len(), 3);
     assert_eq!(&*rows[0].lines, ["  hello   ", "", "  rest", ""]);
@@ -197,7 +197,7 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
     frame(&mut s, 100, 32);
     let rows = s.finished_lines();
     let handles = s.take_disclosures();
-    assert_eq!(rows[0], "▶ Initialization · Session ready");
+    assert_eq!(rows[0], "> Initialization - Session ready");
     assert_eq!(handles.len(), 3);
     for (i, entry) in handles {
         s.expand_entry(&entry);
@@ -210,7 +210,7 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
                 );
             }
             Disclosure::Prompt(tail) => {
-                assert_eq!(rows[i], "▸ more...");
+                assert_eq!(rows[i], "> more...");
                 let rest = tail.remaining(80).unwrap();
                 assert_eq!(rest[0], if i == 3 { "first" } else { "second" });
                 assert!(view.contains(&rest[0]), "{view}");
@@ -350,3 +350,5 @@ fn zero_preview_shows_all_rows_and_a_click_only_operates_the_handle() {
     assert!(s.finished_lines().join("\n").contains("five"));
     assert!(s.finished_lines().is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

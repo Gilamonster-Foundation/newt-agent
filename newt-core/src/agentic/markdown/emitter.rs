@@ -60,7 +60,9 @@ pub(super) struct Emitter {
     code_lang: String,
 
     /// Destination of the currently-open link, appended dimly on `End(Link)`.
-    link_url: Option<String>,
+    link_url: Option<(usize, String)>,
+    pub(super) link_renderer: Option<super::LinkRenderer>,
+    links: Vec<(String, String)>,
 
     // GFM table accumulation (Step 25.2). `in_cell` routes inline content into
     // the current cell via `cur_cells` and tames hard breaks within a cell.
@@ -89,6 +91,8 @@ impl Emitter {
             code_buf: String::new(),
             code_lang: String::new(),
             link_url: None,
+            link_renderer: None,
+            links: Vec::new(),
             table: None,
             in_cell: false,
         }
@@ -188,7 +192,7 @@ impl Emitter {
             Tag::Strikethrough => self.strike += 1,
             Tag::Link { dest_url, .. } => {
                 self.link += 1;
-                self.link_url = Some(dest_url.to_string());
+                self.link_url = Some((self.cur_cells.len(), dest_url.to_string()));
             }
             _ => {}
         }
@@ -245,8 +249,8 @@ impl Emitter {
             TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
             TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
             TagEnd::Link => {
-                if let Some(url) = self.link_url.take() {
-                    if !url.is_empty() {
+                if let Some((first, url)) = self.link_url.take() {
+                    if !url.is_empty() && !self.attach_link(first, &url) {
                         self.push_text(
                             &format!(" ({url})"),
                             Style {
@@ -276,12 +280,31 @@ impl Emitter {
         self.indent = format!("{}{}", self.indent, " ".repeat(str_width(&marker)));
     }
 
+    fn attach_link(&mut self, first: usize, url: &str) -> bool {
+        let Some(renderer) = self.link_renderer else {
+            return false;
+        };
+        let Some(cells) = self.cur_cells.get_mut(first..) else {
+            return false;
+        };
+        let label = cells.iter().map(|c| c.ch).collect::<String>();
+        let Some(pair) = renderer(&label, url) else {
+            return false;
+        };
+        for cell in cells {
+            cell.style.target = Some(self.links.len());
+        }
+        self.links.push(pair);
+        true
+    }
+
     /// Current absolute inline style from the nesting counters.
     fn cur_style(&self) -> Style {
         Style {
             bold: self.bold > 0,
             italic: self.italic > 0,
             underline: self.link > 0,
+            target: None,
             strike: self.strike > 0,
             code: false,
             color: None,
@@ -367,7 +390,7 @@ impl Emitter {
                 };
                 self.out.push_str(&bars);
                 self.out.push_str(&body_prefix);
-                self.out.push_str(&render_cells(&phys));
+                self.out.push_str(&render_cells(&phys, &self.links));
                 self.out.push('\n');
                 first = false;
             }
@@ -401,7 +424,7 @@ impl Emitter {
             .saturating_sub(self.quote_width() + str_width(&self.indent))
             .max(8);
         let bars = self.render_quote();
-        for line in render_table(&b.aligns, &b.header, &b.rows, budget) {
+        for line in render_table(&b.aligns, &b.header, &b.rows, budget, &self.links) {
             self.out.push_str(&bars);
             self.out.push_str(&self.indent);
             self.out.push_str(&line);

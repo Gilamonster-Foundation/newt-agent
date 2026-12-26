@@ -87,5 +87,33 @@ pub(crate) fn rich_actions_case() {
     assert!(transcript.find("exit 101").unwrap() < transcript.find("OK Ran").unwrap());
     assert!(transcript.find("OK Ran").unwrap() < transcript.find("assistant reply").unwrap());
     assert!(!transcript.contains("an earlier failure") && !transcript.contains("42 passed"));
+
+    // #3860. Once a report takes the action channel, there may be no
+    // subsequent PTY line to wake the transcript until the model replies.
+    let report = archive
+        .begin_action(None, "render_report", "Status")
+        .unwrap();
+    assert!(report.report("Report ready\n\n| A | B |\n|---|---|\n| 1 | 2 |", true));
+    report.complete(result(0), "done", None);
+    presenter.draw().unwrap();
+    let rows = &presenter.screen.tail;
+    assert!(rows
+        .iter()
+        .any(|row| String::from_utf8_lossy(row).contains("Report ready")));
+    assert_eq!(rows.back().unwrap(), b"+ OK render_report");
+    presenter.show(b"next reply\r\n").unwrap();
+    presenter.draw().unwrap();
+    assert_eq!(
+        presenter
+            .screen
+            .tail
+            .iter()
+            .filter(|r| *r == b"+ OK render_report")
+            .count(),
+        1
+    );
+    assert_eq!(presenter.editor.draft(), "keep this draft");
     presenter.finish().unwrap();
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26

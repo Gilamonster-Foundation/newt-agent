@@ -4,6 +4,27 @@ Start an interactive Newt session with `newt --prompt-for-permissions code .`
 in the checkout or its parent workspace. Newt publishes commits. Check for
 staged, unstaged and untracked work before deciding what belongs in the PR.
 
+## Find issues in a repository
+
+Use a milestone filter to include older issues beyond the first page of
+unfiltered results. Ask for the fields you need to keep the response small.
+
+```sh
+gh issue list --milestone v0.9.0 --state open --limit 100 --json number,title
+gh issue list --search '0.9.0 in:title' --state open
+gh search issues 'table border' --repo owner/repo --state open
+```
+
+Newt uses the checkout's origin when you omit `--repo`. Searches cover one
+repository and accept plain terms and `in:title,body,comments` field filters.
+Select a different repository with `--repo`. Each request accepts a limit of
+1 through 100. Newt checks the selected host and its API before running the
+read. A network grant alone cannot enable other commands.
+
+Use `gh issue view 7` for a single issue. For several unrelated issues,
+request one view per issue. For a release, the milestone filter reads the
+matching issues in one call.
+
 ## Give Newt the assignment
 
 > Check the current branch against the live origin and look for open, closed
@@ -67,6 +88,33 @@ network grant. Denying or cancelling either stops that action. Declining the
 PR leaves an already pushed branch on the remote. A dry run still runs the
 hook and checks remote access, but creates no remote branch. Headless
 sessions keep their existing capability policy.
+
+## Assign a milestone to several issues
+
+Ask Newt to name the issues and the exact open milestone in the task
+repository. For example, from the workspace root or its active task worktree,
+Newt can request one review with the following command.
+
+```sh
+gh issue edit 7 11 19 --milestone 'Release 9'
+```
+
+Check the repository, the number of changes and every **Current → Proposed**
+entry, especially issues moving from a different release. Use **Page Down**
+and **Page Up** to read a long list. **Allow once** covers just this list.
+A saved GitHub network grant still requires this review. Issues
+already assigned to the target are skipped. If all match, no approval or
+write is needed.
+
+Newt rechecks the target and affected assignments before writing. GitHub
+applies each update separately. If a write cannot be confirmed, Newt stops
+and lists confirmed changes, the uncertain issue and any issues left to
+attempt. Check the uncertain issue on GitHub before retrying.
+
+Specify up to 100 distinct issue numbers. You can use a backslash at the
+end of a line between arguments to continue the same command. The optional
+`--repo` must match the GitHub origin. Pull requests, other fields, shell
+loops and raw API writes are outside this operation.
 
 ## Remove a remote branch after a merge
 

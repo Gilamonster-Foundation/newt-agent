@@ -42,11 +42,26 @@ pub struct RenderOpts {
 /// newline — the caller owns the final line break). With `color == false` the
 /// source is returned verbatim.
 pub fn render_markdown(src: &str, opts: RenderOpts) -> String {
+    render_markdown_with_links(src, opts, None)
+}
+
+/// Supply zero-width delimiters for a verified label and destination.
+/// Returning None keeps the copyable URL in the rendered text.
+pub type LinkRenderer = fn(&str, &str) -> Option<(String, String)>;
+
+/// Render a whole document, fitting links by their visible label before
+/// table layout. Only a terminal owner can opt into its own link protocol.
+pub fn render_markdown_with_links(
+    src: &str,
+    opts: RenderOpts,
+    renderer: Option<LinkRenderer>,
+) -> String {
     if !opts.color {
         return src.to_string();
     }
     let parser = crate::markup::dialect::parse(src);
     let mut em = Emitter::new(opts.cols);
+    em.link_renderer = renderer;
     for ev in parser {
         em.handle(ev);
     }

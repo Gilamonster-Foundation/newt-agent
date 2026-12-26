@@ -8,20 +8,30 @@
 
 use super::*;
 
-fn oauth_policy_from_config(
-    config: &newt_core::Config,
-    workspace: &std::path::Path,
-) -> mcp_token::OAuthHopPolicy {
-    let permissions = config.tui.as_ref().map(|tui| &tui.permissions);
-    let net = permissions
-        .map(|permissions| permissions.to_caveats(&workspace.to_string_lossy()).net)
-        .unwrap_or_else(newt_core::Scope::none);
-    mcp_token::OAuthHopPolicy::with_explicit_hosts(
-        &net,
-        permissions
-            .map(|permissions| permissions.net.as_slice())
-            .unwrap_or_default(),
-    )
+/// Carry the permission set and its exact host approvals through both OAuth
+/// and the subsequent MCP handshake. A wildcard alone never grants a private host.
+struct LoginGrants {
+    caveats: newt_core::Caveats,
+    hosts: Vec<String>,
+}
+
+impl LoginGrants {
+    fn from_config(config: &newt_core::Config, workspace: &std::path::Path) -> Self {
+        let permissions = config
+            .tui
+            .as_ref()
+            .map(|tui| &tui.permissions)
+            .cloned()
+            .unwrap_or_default();
+        Self {
+            caveats: permissions.to_caveats(&workspace.to_string_lossy()),
+            hosts: permissions.net,
+        }
+    }
+
+    fn oauth_policy(&self) -> mcp_token::OAuthHopPolicy {
+        mcp_token::OAuthHopPolicy::with_explicit_hosts(&self.caveats.net, &self.hosts)
+    }
 }
 
 /// The servers `newt auth --all` and `/mcp login-all` sign in to (#3028), in
@@ -173,10 +183,33 @@ pub(crate) fn login_batch<T>(
     Ok(())
 }
 
+/// Saving the credential and using it are separate outcomes (#2914).
+/// Connect to this registration alone and drop the catalog after checking it.
+async fn finish_login(
+    entry: &newt_core::mcp::McpServerEntry,
+    grants: &LoginGrants,
+    login: impl std::future::Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    login.await?;
+    anyhow::ensure!(
+        entry.transport == newt_core::mcp::TransportKind::Http,
+        "OAuth requires an HTTP registration"
+    );
+    let count = Mcp::empty()
+        .reconnect(entry, &grants.caveats, &grants.hosts, &[], None)
+        .await
+        .map_err(|error| error.context(mcp_token::LoginPhase::Reconnect))?;
+    println!(
+        "✓ Connected to `{}` · {count} tools",
+        entry.name.escape_debug()
+    );
+    Ok(())
+}
+
 /// The single-server OAuth login `newt auth <server>` runs; `--all` loops it.
 fn login_one(
     entry: &newt_core::mcp::McpServerEntry,
-    oauth_policy: &mcp_token::OAuthHopPolicy,
+    grants: &LoginGrants,
     show_url: bool,
 ) -> anyhow::Result<()> {
     let name = entry.name.as_str();
@@ -203,13 +236,9 @@ fn login_one(
         )
     })?;
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(mcp_token::run_oauth_flow(
-            name,
-            &url,
-            &configured_oauth,
-            oauth_policy,
-            show_url,
-        ))
+        let policy = grants.oauth_policy();
+        let login = mcp_token::run_oauth_flow(name, &url, &configured_oauth, &policy, show_url);
+        tokio::runtime::Handle::current().block_on(finish_login(entry, grants, login))
     })
 }
 
@@ -227,7 +256,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let resolved = crate::migration_notices::read(|report| newt_core::Config::resolve(report))
         .map_err(|error| anyhow::anyhow!("failed to resolve Newt configuration: {error}"))?;
-    let oauth_policy = oauth_policy_from_config(&resolved, &workspace);
+    let grants = LoginGrants::from_config(&resolved, &workspace);
     let cfg_servers: Vec<newt_core::mcp::McpServerEntry> = resolved.mcp_servers;
     let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
     let entries = newt_core::mcp::discover(
@@ -254,7 +283,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
         // each finished login is already saved.
         return login_all(
             &targets,
-            |entry| login_one(entry, &oauth_policy, false).map_err(|error| format!("{error:#}")),
+            |entry| login_one(entry, &grants, false).map_err(|error| format!("{error:#}")),
             &|| false,
             &mut |line| println!("{line}"),
         );
@@ -318,7 +347,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
                          Run `newt auth` (no argument) to list available servers."
                     )
                 })?;
-            login_one(url, &oauth_policy, show_url)
+            login_one(url, &grants, show_url)
         }
     }
 }
@@ -367,7 +396,8 @@ mod tests {
             assert!(saved.contains("# Network approvals"));
             assert!(saved.contains("# Keep this note"));
             let config: newt_core::Config = toml::from_str(&saved).unwrap();
-            let policy = oauth_policy_from_config(&config, std::path::Path::new("."));
+            let policy =
+                LoginGrants::from_config(&config, std::path::Path::new(".")).oauth_policy();
             assert!(policy.permits_host("auth.example.test"));
             assert!(policy.explicitly_grants_host("auth.example.test"));
             assert!(policy.permits_host("localhost"));
@@ -384,8 +414,8 @@ mod tests {
     #[test]
     fn auth_policy_keeps_default_and_confined_capabilities() {
         let default =
-            oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
-        assert!(!default.permits_host("auth.example.test"));
+            LoginGrants::from_config(&newt_core::Config::default(), std::path::Path::new("."));
+        assert!(!default.oauth_policy().permits_host("auth.example.test"));
 
         let config: newt_core::Config = toml::from_str(
             r#"
@@ -395,13 +425,83 @@ mod tests {
             "#,
         )
         .unwrap();
-        let policy = oauth_policy_from_config(&config, std::path::Path::new("."));
+        let policy = LoginGrants::from_config(&config, std::path::Path::new(".")).oauth_policy();
         assert!(policy.permits_host("auth.example.test"));
         assert!(policy.explicitly_grants_host("auth.example.test"));
         assert!(!policy.permits_host("other.example.test"));
     }
 
     use super::test_http_entry as http;
+
+    /// #2914: the CLI used to report success as soon as OAuth saved a login.
+    /// An independently denied connection must retain its exact host.
+    #[tokio::test]
+    async fn saved_login_still_needs_a_permitted_connection() {
+        let entry = http("docs");
+        let denied =
+            LoginGrants::from_config(&newt_core::Config::default(), std::path::Path::new("."));
+        let error = finish_login(&entry, &denied, async { Ok(()) })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<mcp_token::LoginPhase>(),
+            Some(&mcp_token::LoginPhase::Reconnect)
+        );
+        let required = error
+            .downcast_ref::<newt_mcp_client::HttpNetGrantRequired>()
+            .unwrap();
+        assert_eq!(required.host, "192.0.2.1");
+    }
+
+    #[tokio::test]
+    async fn failed_login_does_not_attempt_a_connection() {
+        let denied =
+            LoginGrants::from_config(&newt_core::Config::default(), std::path::Path::new("."));
+        let error = finish_login(&http("docs"), &denied, async {
+            anyhow::bail!("sign-in cancelled")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "sign-in cancelled");
+    }
+
+    /// #2914: a saved login must initialize and list tools without invoking any.
+    #[tokio::test]
+    async fn saved_login_checks_only_mcp_metadata() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let peer = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let call: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let result = match call["method"].as_str().unwrap() {
+                    "initialize" => serde_json::json!({
+                        "protocolVersion": call["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name":"fixture", "version":"1"}
+                    }),
+                    "notifications/initialized" => return ResponseTemplate::new(202),
+                    "tools/list" => serde_json::json!({"tools": []}),
+                    method => panic!("unexpected method: {method}"),
+                };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc":"2.0", "id":call["id"], "result":result
+                }))
+            })
+            .expect(3)
+            .mount(&peer)
+            .await;
+        let mut entry = http("login-verification-fixture");
+        entry.url = Some(format!("{}/mcp", peer.uri()));
+        let config = toml::from_str(
+            r#"[tui.permissions]
+            net = ["127.0.0.1"]"#,
+        )
+        .unwrap();
+        let grants = LoginGrants::from_config(&config, std::path::Path::new("."));
+        finish_login(&entry, &grants, async { Ok(()) })
+            .await
+            .unwrap();
+    }
 
     /// #3028: only admitted HTTP servers with no configured header/env
     /// credential and no valid saved login are signed in, in discovery order.
@@ -603,7 +703,7 @@ mod tests {
         entry.oauth_resource = Some("https://resource.example.test/mcp".into());
         entry.oauth_callback_path = Some("/callback".into());
         let policy =
-            oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
+            LoginGrants::from_config(&newt_core::Config::default(), std::path::Path::new("."));
         let error = login_one(&entry, &policy, false).unwrap_err().to_string();
         assert!(
             error.contains("Server `project` is not admitted for authentication"),
@@ -616,4 +716,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

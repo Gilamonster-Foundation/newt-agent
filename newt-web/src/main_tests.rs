@@ -566,6 +566,56 @@ async fn store_follow_mirrors_a_conversation_read_only() {
     std::env::remove_var("NEWT_WEB_WORKSPACE");
 }
 
+/// #2611 I1. Lookout is a view over the existing owner and pending
+/// decision. Viewing or refreshing it must not create another tab.
+#[serial_test::serial(newt_web_env)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lookout_reading_a_pending_worker_leaves_it_untouched() {
+    let state = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let app = app();
+    let (store, conv, offer) = seed_followed_pending_decision(&app, state.path(), ws.path()).await;
+    let (status, roster) = req(&app, "GET", "/workers", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let link = format!("/workers/local/{conv}");
+    assert_eq!(roster.matches(&link).count(), 1);
+    assert!(roster.contains("1 awaiting a decision"));
+    let (status, session) = req(&app, "GET", &link, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(session.contains("hello"));
+    assert!(session.contains("Worker report"));
+    assert!(session.contains("Harness record"));
+    assert!(!session.contains("Verified objective"));
+    let (_, ids, _) = newt_core::ConversationStore::observe_session(state.path(), &conv)
+        .unwrap()
+        .unwrap();
+    assert!(session.contains(&ids[0]));
+    for body in [roster, session] {
+        assert!(body.contains(&offer));
+        assert!(!body.contains("<form"));
+        assert!(!body.contains("<button"));
+    }
+    assert_eq!(
+        req(&app, "POST", "/workers", None).await.0,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        req(&app, "GET", "/agents/2/panel", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(store.take_injected_prompt(&conv).unwrap().is_none());
+    assert_eq!(
+        store
+            .pending_interaction_offer(&conv)
+            .unwrap()
+            .unwrap()
+            .instance_id,
+        offer
+    );
+    std::env::remove_var("NEWT_WEB_STATE_DIR");
+    std::env::remove_var("NEWT_WEB_WORKSPACE");
+}
+
 /// A4/W6 web half: an attach tab renders a pending permission decision the
 /// running gate published, danger-gated (a HIGH-danger target offers only
 /// allow-once/deny — never a standing session grant), and answering it
@@ -2134,3 +2184,5 @@ async fn run_server_serves_healthz_before_init_completes() {
     release_init.send(()).ok();
     server.abort();
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

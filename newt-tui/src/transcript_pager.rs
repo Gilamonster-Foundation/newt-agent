@@ -566,8 +566,6 @@ impl TurnRows {
 pub(crate) use terminal::run_lines_view;
 #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
 pub(crate) use terminal::run_output_pager;
-#[cfg(feature = "rich-tui")]
-pub(crate) use terminal::run_pager;
 /// Re-exported for the cockpit presenter, which holds one while an operator's
 /// panel draws on the alternate screen (#3056), and for the real-PTY
 /// acceptance test (#1677), which drops it mid-unwind in a child process to
@@ -577,9 +575,12 @@ pub(crate) use terminal::run_pager;
 // `-D warnings`.
 #[cfg(all(unix, feature = "rich-tui"))]
 pub(crate) use terminal::AltScreenGuard;
+#[cfg(feature = "rich-tui")]
+pub(crate) use terminal::{run_context_browser, run_pager};
 
 #[cfg(feature = "rich-tui")]
 mod terminal {
+    mod context;
     use super::{PagerState, RowKind};
     use crate::inline_viewport::PanelOut;
     use crate::modal::{
@@ -588,6 +589,7 @@ mod terminal {
     };
     use crate::session_worker::{PanelMode, PanelWindow};
     use crate::InputSurface;
+    pub(crate) use context::run_context_browser;
 
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
@@ -1568,3 +1570,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

@@ -11,11 +11,18 @@ use ratatui::{
 };
 use std::fmt::Write as _;
 
-pub(super) const COLLAPSED: char = '▶';
+pub(super) fn collapsed(mode: ColorMode) -> char {
+    if mode.is_mono() {
+        '>'
+    } else {
+        '▶'
+    }
+}
 
-fn disclosure(state: FoldState) -> char {
+fn disclosure(mode: ColorMode, state: FoldState) -> char {
     match state {
-        FoldState::Collapsed => COLLAPSED,
+        FoldState::Collapsed => collapsed(mode),
+        FoldState::Expanded if mode.is_mono() => 'v',
         FoldState::Expanded => '▼',
         FoldState::Plain => '-',
     }
@@ -69,7 +76,7 @@ impl Session {
                     state,
                 } => {
                     let data = &list.items()[item];
-                    let mark = disclosure(state);
+                    let mark = disclosure(self.color, state);
                     let text = if item == 0 && (self.inspecting() || self.phase != Phase::Ready) {
                         let mut title = format!("{mark} {}   {}", data.summary, data.status);
                         if self.inspecting() {
@@ -97,7 +104,8 @@ impl Session {
                 #[cfg(feature = "live-spill")]
                 FoldRow::Body { item, line, .. } => {
                     use crate::session_history::Voice;
-                    let Some((text, voice)) = self.actions.text(item, line, list) else {
+                    let Some((text, voice)) = self.actions.text(item, line, list, self.color)
+                    else {
                         continue;
                     };
                     let mut style = match voice {
@@ -158,7 +166,7 @@ impl Session {
             let (text, style) = match row {
                 FoldRow::Header { item, state, .. } => {
                     let item = &list.items()[item];
-                    let mark = disclosure(state);
+                    let mark = disclosure(self.color, state);
                     let style = if self.ui.focused() == Some(PLAN) {
                         Style::default().add_modifier(Modifier::REVERSED)
                     } else {
@@ -207,3 +215,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

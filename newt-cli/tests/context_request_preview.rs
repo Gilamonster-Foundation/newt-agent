@@ -28,6 +28,7 @@ struct Session {
     sent_tools: Vec<String>,
     sent_system: Vec<String>,
     requests_before_task: usize,
+    requests: usize,
 }
 
 fn tool_names(body: &Value) -> Vec<String> {
@@ -198,6 +199,7 @@ scheduled = true
             .filter(|m| m["role"] == "system")
             .filter_map(|m| m["content"].as_str().map(str::to_owned))
             .collect(),
+        requests: bodies.len(),
         requests_before_task: bodies
             .iter()
             .position(|b| b == task_request)
@@ -307,3 +309,45 @@ async fn preview_includes_the_active_prompt_card_and_is_labelled_partial() {
     assert!(s.transcript.contains("Total (partial)"), "{}", s.transcript);
     assert!(!s.transcript.contains("as sent"), "{}", s.transcript);
 }
+
+/// #2939: ground the context browser in a real CLI session with a mock
+/// provider. Viewing a previous send must not issue a preview or a request.
+#[tokio::test]
+async fn context_browser_reads_an_actual_send_and_discard_is_immediate() {
+    let s = session(
+        "",
+        &format!(
+            "/context record on\n{TASK}\n/context browse 1\n/context record off\n/context browse"
+        ),
+    )
+    .await;
+    assert_eq!(s.requests, 2, "{}", s.transcript);
+    let (_, viewer) = s
+        .transcript
+        .split_once("Turn 1 · request 1")
+        .expect("recorded first turn");
+    let (viewer, after) = viewer
+        .split_once("Context recording is off. Cleared")
+        .expect("discarded");
+    assert!(!after.contains("Turn 1 · request 1"));
+    assert!(after.contains("Use /context record on before the next turn."));
+    assert!(viewer.contains(TASK), "{viewer}");
+    let system = s
+        .sent_system
+        .first()
+        .expect("system message")
+        .lines()
+        .next()
+        .unwrap();
+    assert!(viewer.contains(system), "{viewer}");
+    assert!(!s.sent_tools.is_empty());
+    for tool in s.sent_tools {
+        assert!(
+            viewer.contains(&format!("tool schema · {tool} · ")),
+            "{tool} missing from dispatched schemas"
+        );
+    }
+    assert!(viewer.contains("\"parameters\""));
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

@@ -129,6 +129,19 @@ impl LiveToolOutput for Call {
 }
 
 impl ToolActivity for Call {
+    fn report(&self, markdown: &str, color: bool) -> bool {
+        let document = super::Document::new(markdown, color, false);
+        let mut log = self.history.lock();
+        let Some(entry) = log.items.iter_mut().find(|e| e.id == self.id) else {
+            return false;
+        };
+        if self.closed.load(Ordering::Acquire) || entry.document.is_some() {
+            return false;
+        }
+        entry.document = Some(document);
+        true
+    }
+
     fn complete(&self, outcome: ActionOutcome, body: &str, changes: Option<(usize, usize)>) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;

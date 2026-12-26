@@ -198,6 +198,7 @@ pub mod web_fetch;
 mod web_fetch_parity_tests;
 pub mod where_is;
 mod wire_framing;
+pub mod worker_roster;
 pub mod workflows;
 pub mod workspace_key;
 
@@ -444,4 +445,4 @@ mod test_chat_ctx {
     include!("../tests/support/chat_ctx.rs");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25

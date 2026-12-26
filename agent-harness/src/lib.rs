@@ -8,7 +8,7 @@ pub mod projection;
 pub mod render;
 pub mod session;
 pub mod store;
-pub use agent_frame::ReplyVerdict as Verdict;
+pub use agent_frame::{EventOrigin, ReplyVerdict as Verdict};
 pub use forensics::replay_from_store;
 pub use session::{
     ExecOutcome, PreparedRequest, Session, SessionConfig, ToolCallState, ToolCallStatus, ToolReturn,
@@ -32,3 +32,5 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

@@ -81,6 +81,9 @@ impl ToolPresentation for Presentation<'_> {
     fn preview(&mut self, output: &str, max_lines: usize) {
         self.inner.preview(output, max_lines);
     }
+    fn retain_report(&mut self, markdown: &str, color: bool) -> bool {
+        self.inner.retain_report(markdown, color)
+    }
     fn document(&mut self, output: &str) {
         self.inner.document(output);
     }

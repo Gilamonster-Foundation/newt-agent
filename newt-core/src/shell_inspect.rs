@@ -124,8 +124,29 @@ impl InspectedCommand {
     /// Check every argv word against the stage source, including syntax the
     /// flattened inventory omits. Optionally accept a final stderr duplication.
     pub(crate) fn checked_argv(&self, allow_stderr_dup: bool) -> Result<&[String], &'static str> {
+        self.match_argv(allow_stderr_dup, false)
+    }
+
+    /// Batches of literal arguments may span several lines. Only the gap
+    /// between parsed words can contain a continuation. Never rewrite a
+    /// quoted value or join words that Brush inspected separately.
+    #[cfg(feature = "confine")]
+    pub(crate) fn checked_batch_argv(&self) -> Result<&[String], &'static str> {
+        self.match_argv(true, true)
+    }
+
+    fn match_argv(
+        &self,
+        allow_stderr_dup: bool,
+        continued: bool,
+    ) -> Result<&[String], &'static str> {
         let mut words = self.source.as_str();
-        for word in &self.argv {
+        for (index, word) in self.argv.iter().enumerate() {
+            if continued && index > 0 && words.starts_with([' ', '\t']) {
+                while let Some(next) = words.trim_start_matches([' ', '\t']).strip_prefix("\\\n") {
+                    words = next;
+                }
+            }
             words = words
                 .trim_start()
                 .strip_prefix(word)
@@ -288,11 +309,51 @@ pub(crate) fn known_delegated_programs(source: &str) -> Vec<String> {
     contain_parser(|| Ok(delegated_programs(source))).unwrap_or_default()
 }
 
+/// A native diff3 runs its own diff. Include the helper in the ordinary
+/// permission question before any redirect opens. This diagnostic never
+/// grants access. An opaque option or program stays with the normal gate.
+#[cfg(any(test, feature = "confine"))]
+fn diff3_helper(command: &InspectedCommand) -> Option<String> {
+    if classification_basename(command.program.as_deref()?) != "diff3" {
+        return None;
+    }
+    let mut words = command
+        .argv
+        .iter()
+        .skip(1)
+        .map(|s| literal_shell_word(s).ok());
+    let mut helper = String::from("diff");
+    let mut operands = 0;
+    while let Some(word) = words.next() {
+        let word = word?;
+        match word.as_str() {
+            "--help" | "--version" | "-v" => return None,
+            "--" => {
+                operands += words.count();
+                break;
+            }
+            "-L" | "--label" => {
+                words.next()??;
+            }
+            "--diff-program" => helper = words.next()??,
+            _ if word.starts_with("--diff-program=") => {
+                helper = word.strip_prefix("--diff-program=")?.to_owned();
+            }
+            _ if word.starts_with('-') && word != "-" => {}
+            _ => operands += 1,
+        }
+    }
+    (operands == 3 && !helper.is_empty()).then_some(helper)
+}
+
 #[cfg(any(test, feature = "confine"))]
 fn delegated_programs(source: &str) -> Vec<String> {
     fn collect(inspection: ShellInspection, programs: &mut Vec<String>) {
         for command in inspection.commands {
-            if !command.descendant_execs.is_empty() {
+            if let Some(helper) = diff3_helper(&command) {
+                programs.extend(command.program);
+                programs.push(helper);
+            } else if !command.descendant_execs.is_empty() {
                 programs.extend(command.program);
                 programs.extend(
                     command
@@ -2564,4 +2625,4 @@ mod tests;
 #[cfg(test)]
 mod brace_tests;
 
-// Model: gpt-6-astra | Harness: Codex 0.153.4 | Operator: Shawn Hartsock | Time: 22:29 UTC | Date: 2026-09-12
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25

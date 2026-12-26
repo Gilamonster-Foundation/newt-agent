@@ -106,6 +106,12 @@ pub enum ActionOutcome {
 /// An individual, transient display occurrence. Each start receives its
 /// own consumer, even when two calls share the same content handle.
 pub trait ToolActivity: LiveToolOutput {
+    /// Offer the annotated source as a single display unit. A consumer
+    /// returning true owns publication with this occurrence's summary.
+    fn report(&self, _markdown: &str, _color: bool) -> bool {
+        false
+    }
+
     /// Finish once with the permitted display projection. No model envelope,
     /// permission object, command callback or conversation is handed over.
     fn complete(&self, outcome: ActionOutcome, body: &str, changes: Option<(usize, usize)>);

@@ -193,6 +193,10 @@ pub(super) fn needs_issue_create_broker(source: &str) -> bool {
     gh_command_in(source, |kind, verb| kind == "issue" && verb == "create")
 }
 
+pub(super) fn needs_issue_edit_broker(source: &str) -> bool {
+    gh_command_in(source, |kind, verb| kind == "issue" && verb == "edit")
+}
+
 fn gh_command_in(source: &str, matches: fn(&str, &str) -> bool) -> bool {
     fn contains(inspection: &ShellInspection, matches: fn(&str, &str) -> bool) -> bool {
         inspection.commands.iter().any(|command| {

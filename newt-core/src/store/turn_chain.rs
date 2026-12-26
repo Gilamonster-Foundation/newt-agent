@@ -456,6 +456,16 @@ impl ConversationStore {
     /// the price of single-snapshot verification without WAL; accepted, and
     /// bounded by conversation size.
     pub fn load_verified(&self, id: &str) -> anyhow::Result<ConversationRecord> {
+        self.read_verified(id, None)
+    }
+
+    /// Keep the observation and its citations on one snapshot even when
+    /// another writer appends, compacts or deletes turns during the read.
+    pub(super) fn read_verified(
+        &self,
+        id: &str,
+        turn_ids: Option<&mut Vec<String>>,
+    ) -> anyhow::Result<ConversationRecord> {
         let id = self.resolve_id(id)?;
         let conn = self.lock_conn();
         // A DEFERRED read transaction: under WAL this pins one snapshot at
@@ -471,6 +481,14 @@ impl ConversationStore {
         Self::verify_conversation_chain(&tx, &id)
             .map_err(|e| anyhow::anyhow!("refusing the restore — nothing has moved: {e:#}"))?;
         let record = Self::load_record_on(&tx, &self.workspace_id, &id)?;
+        if let Some(ids) = turn_ids {
+            let rows = Self::turn_rows(&tx, &id)?;
+            anyhow::ensure!(
+                rows.len() == record.turns.len(),
+                "incomplete turn references"
+            );
+            ids.extend(rows.iter().map(TurnRow::content_id));
+        }
         tx.commit()?;
         Ok(record)
     }
@@ -500,6 +518,16 @@ impl ConversationStore {
     pub(crate) fn turn_refs(&self, id: &str) -> anyhow::Result<Vec<(String, String, String)>> {
         let id = self.resolve_id(id)?;
         let conn = self.lock_conn();
+        Ok(Self::turn_rows(&conn, &id)?
+            .into_iter()
+            .map(|r| {
+                let content_id = r.content_id();
+                (r.user, r.assistant, content_id)
+            })
+            .collect())
+    }
+
+    fn turn_rows(conn: &Connection, id: &str) -> anyhow::Result<Vec<TurnRow>> {
         let mut stmt = conn.prepare(
             "SELECT conversation_id, writer_fingerprint, seq, prev_hash, user, assistant,
                     events, tokens_in, tokens_out, ts_claim, encoding_version,
@@ -511,13 +539,7 @@ impl ConversationStore {
         let rows = stmt
             .query_map([&id], turn_row_from_sql)?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                let content_id = r.content_id();
-                (r.user, r.assistant, content_id)
-            })
-            .collect())
+        Ok(rows)
     }
 
     pub fn verify_chain(&self, id: &str) -> anyhow::Result<()> {
@@ -1166,3 +1188,5 @@ mod tests {
         assert_ne!(genesis_hash("ab", "c"), genesis_hash("a", "bc"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

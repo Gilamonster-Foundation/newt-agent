@@ -1380,12 +1380,20 @@ fn lifecycle_build_request(
     build: &crate::Caveats,
     escalation_note: Option<&str>,
 ) -> PermissionRequest {
+    use crate::notes_scan::display_field;
+    // Keep the harness's line breaks between roots. Treat each root
+    // and the proposed command as a single untrusted display field.
+    let command = display_field(command);
     let reads = match &build.fs_read {
-        crate::Scope::Only(roots) => roots.iter().cloned().collect::<Vec<_>>().join("\n"),
+        crate::Scope::Only(roots) => roots
+            .iter()
+            .map(|root| display_field(root))
+            .collect::<Vec<_>>()
+            .join("\n"),
         crate::Scope::All => unreachable!("build reads are calibrated"),
     };
     let escalation = escalation_note
-        .map(|note| format!("\nThis is an escalation: {note}."))
+        .map(|note| format!("\nThis is an escalation: {}.", display_field(note)))
         .unwrap_or_default();
     let network = build_isolation_description(&build.net);
     PermissionRequest {
@@ -5087,6 +5095,11 @@ async fn execute_authorized_tool(
                         cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
                     ).await));
                 }
+                if git_words::needs_issue_edit_broker(cmd) {
+                    return host_return(executed(native_git::gh_issue::milestones::execute(
+                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
+                    ).await));
+                }
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
                     native_git::gh_read::has_unsupported_gh(&inspection)
                 }) {
@@ -5550,9 +5563,12 @@ async fn execute_authorized_tool(
                 .then_some(())
                 .and(plan_draft_sink);
             let (result, document) =
-                execute_render_report(args, color, tool_evidence, plan_draft_sink);
+                execute_render_report(args, tool_evidence, plan_draft_sink);
             if let Some(document) = document {
-                presentation.document(&document);
+                if !presentation.retain_report(&document, color) {
+                    let opts = super::RenderOpts { color, cols: super::display::term_cols() };
+                    presentation.document(&super::render_markdown(&document, opts));
+                }
             }
             result
         }
@@ -7073,4 +7089,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:06 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26

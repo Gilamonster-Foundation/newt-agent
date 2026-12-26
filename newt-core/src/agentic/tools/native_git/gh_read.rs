@@ -18,11 +18,16 @@ pub(crate) const PENDING_HINT: &str =
     "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
 const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
+mod arguments;
 mod history;
+use arguments::{arguments, read_verb};
 pub(super) use history::push_context;
 
 pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
-    "refused: this gh verb is not available to this session. With the task worktree as cwd, ",
+    "refused: this gh verb is not available to this session. For issues use standalone ",
+    "`gh issue list` with --milestone or --search, `gh search issues`, `gh issue view <n>` ",
+    "or `gh issue status`. Other reads include `gh pr diff <n>` and `gh pr status`. ",
+    "With the task worktree as cwd, ",
     "use standalone `gh pr list --head <branch> --state all` to check for existing PRs, ",
     "`gh pr create` to request a PR, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, ",
     "or `gh pr merge <n>` to request a governed squash merge of this session's PR. ",
@@ -31,6 +36,17 @@ pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
 );
 
 pub(in crate::agentic::tools) fn refusal(source: &str) -> String {
+    if GovernedCommand::parse(source).is_ok_and(|cmd| {
+        let args = &cmd.argv;
+        args.get(1).is_some_and(|a| a == "api")
+            && args.iter().any(|a| a.contains("/issues/"))
+            && args.iter().any(|a| a.starts_with("milestone="))
+    }) {
+        return format!(
+            "refused: raw API calls are unavailable. {}",
+            super::gh_issue::milestones::USAGE
+        );
+    }
     // Only offer deletion guidance for an actual branch-deletion request.
     // No API arguments are executed, forwarded, or reflected in the answer.
     if GovernedCommand::parse(source).is_ok_and(|command| {
@@ -74,13 +90,6 @@ pub(in crate::agentic::tools) fn has_unsupported_gh(inspection: &ShellInspection
 pub(in crate::agentic::tools) struct ReadOutcome {
     pub stdout: String,
     pub code: Option<i32>,
-}
-
-fn read_verb(kind: &str, verb: &str) -> bool {
-    matches!(
-        (kind, verb),
-        ("issue" | "pr", "view" | "list" | "status") | ("pr", "diff" | "checks")
-    )
 }
 
 /// The same loose trigger / strict executor split as PR-create: unsupported
@@ -127,127 +136,7 @@ fn repository(spec: &str) -> Result<(String, String), &'static str> {
     if !valid(owner) || !valid(name) {
         return Err("invalid repository owner or name");
     }
-    Ok((host.clone(), format!("{host}/{owner}/{name}")))
-}
-
-/// Rebuild a small allowlist of data-only flags. No browser, pager, template,
-/// jq, child watch loop, URL selector, file input/output, extension or alias surface.
-fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'static str> {
-    if argv.len() < 3 || !is_gh(&argv[0]) || !read_verb(&argv[1], &argv[2]) {
-        return Err("unsupported gh read command");
-    }
-    let (kind, verb) = (argv[1].as_str(), argv[2].as_str());
-    let mut result = vec![kind.into(), verb.into()];
-    let (mut repo, mut number, mut watch, mut head) = (None, false, false, false);
-    let mut i = 3;
-    while i < argv.len() {
-        let word = &argv[i];
-        let (flag, inline) = word
-            .split_once('=')
-            .map_or((word.as_str(), None), |(f, v)| (f, Some(v)));
-        let canonical = match (verb, flag) {
-            (_, "--repo" | "-R") => "--repo",
-            (_, "--json") if verb != "diff" => "--json",
-            ("list", "--limit" | "-L") => "--limit",
-            ("list", "--state" | "-s") => "--state",
-            ("list", "--head" | "-H") if kind == "pr" && !head => {
-                head = true;
-                "--head"
-            }
-            ("view", "--comments" | "-c") => "--comments",
-            ("diff", "--name-only") => "--name-only",
-            ("diff", "--patch") => "--patch",
-            ("checks", "--required") => "--required",
-            ("checks", "--watch") if inline.is_none() && !watch => {
-                watch = true;
-                i += 1;
-                continue;
-            }
-            // gh's own companion to `--watch`. The harness watch already
-            // returns at the first failed check, so the flag is accepted and
-            // dropped: refusing it made a model conclude that watching
-            // itself was unsupported.
-            ("checks", "--fail-fast") if inline.is_none() => {
-                i += 1;
-                continue;
-            }
-            ("status", "--conflict-status" | "-c") if kind == "pr" => "--conflict-status",
-            _ if !word.starts_with('-')
-                && inline.is_none()
-                && matches!(verb, "view" | "diff" | "checks")
-                && !number
-                && word.parse::<u64>().is_ok_and(|n| n > 0) =>
-            {
-                number = true;
-                result.push(word.clone());
-                i += 1;
-                continue;
-            }
-            _ => return Err("unsupported gh read argument"),
-        };
-        if matches!(
-            canonical,
-            "--repo" | "--json" | "--limit" | "--state" | "--head"
-        ) {
-            let value = match inline {
-                Some(v) => v,
-                None => {
-                    i += 1;
-                    argv.get(i)
-                        .map(String::as_str)
-                        .ok_or("missing gh read flag value")?
-                }
-            };
-            if value.is_empty() || value.starts_with('-') {
-                return Err("invalid gh read flag value");
-            }
-            match canonical {
-                "--repo" => {
-                    if repo.is_some() {
-                        return Err("duplicate repository flag");
-                    }
-                    repository(value)?;
-                    repo = Some(value.into());
-                }
-                "--limit" if !value.parse::<usize>().is_ok_and(|n| (1..=100).contains(&n)) => {
-                    return Err("limit must be 1 through 100")
-                }
-                "--head" => staging::validate_branch_name(value)
-                    .map_err(|_| "expected a literal branch name for --head")?,
-                "--state"
-                    if !matches!(value, "open" | "closed" | "all")
-                        && !(kind == "pr" && value == "merged") =>
-                {
-                    return Err("invalid state")
-                }
-                "--json"
-                    if !value
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b',') =>
-                {
-                    return Err("invalid JSON fields")
-                }
-                _ => {}
-            }
-            if canonical != "--repo" {
-                result.extend([canonical.into(), value.into()]);
-            }
-        } else {
-            if inline.is_some() {
-                return Err("unexpected gh read flag value");
-            }
-            result.push(canonical.into());
-        }
-        i += 1;
-    }
-    if matches!(verb, "view" | "diff" | "checks") && !number {
-        return Err("a positive issue or pull request number is required");
-    }
-    // gh JSON output has no pending exit status; keep watch on the table path.
-    if watch && result.iter().any(|arg| arg == "--json") {
-        return Err("unsupported gh read argument");
-    }
-    Ok((result, repo, watch))
+    Ok((host, format!("{owner}/{name}")))
 }
 
 fn origin_repository(cwd: &Path, caveats: &Caveats) -> Result<String, staging::Refusal> {
@@ -296,7 +185,14 @@ pub(in crate::agentic::tools) async fn execute(
             ensure_net_granted(caveats, gate, &api, "read forge metadata")?;
             approved.push(api);
         }
-        argv.extend(["--repo".into(), repo]);
+        // Search takes OWNER/REPO only. The staged child always receives the
+        // canonical approved host through GH_HOST and the HTTP transport.
+        let target = if argv[0] == "search" {
+            repo
+        } else {
+            format!("{host}/{repo}")
+        };
+        argv.extend(["--repo".into(), target]);
         // FIRST executable discovery/spawn is after every network decision.
         let read = || async {
             #[cfg(test)]
@@ -312,7 +208,8 @@ pub(in crate::agentic::tools) async fn execute(
             if let Ok(read) = &mut outcome {
                 if read.code == Some(8)
                     && !read.stdout.trim().is_empty()
-                    && argv.iter().any(|word| word == "checks")
+                    && argv[0] == "pr"
+                    && argv[1] == "checks"
                 {
                     read.stdout = format!("{}\n{PENDING_HINT}\n", read.stdout.trim_end());
                 }

@@ -216,6 +216,14 @@ impl<W: Write> Screen<W> {
         for (at, _) in self.disclosures.iter_mut().filter(|(at, _)| *at > here) {
             *at = at.saturating_add_signed(moved);
         }
+        for doc in self
+            .scrollback
+            .documents
+            .iter_mut()
+            .filter(|doc| doc.start > here)
+        {
+            doc.start = doc.start.saturating_add_signed(moved);
+        }
         self.trim_tail();
 
         if in_place {
@@ -255,8 +263,8 @@ impl<W: Write> Screen<W> {
         if body < MIN_WINDOW.min(lines.len()) {
             return Ok(false);
         }
-        let window = if matches!(frame.kind, Kind::Entry(_)) {
-            Window::prompt(lines, body)
+        let window = if let Kind::Entry(Disclosure::Prompt(prompt)) = &frame.kind {
+            Window::prompt(lines, body, prompt.color)
         } else {
             Window::new(lines, body)
         };
@@ -1126,3 +1134,5 @@ mod tests {
         assert_eq!(Vt::replay(&log, 40, 30).history(), rows);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

@@ -445,6 +445,50 @@ mod b0b2 {
         (store, conv)
     }
 
+    /// #2611. Reading attention across workspace fences consumes no offer,
+    /// opens no tab and never takes the live writer's claim.
+    #[test]
+    fn looking_at_an_open_offer_preserves_its_owner_and_decision() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let (store, conv) = store_and_conv(root.path(), ws.path());
+        store.append_turn(&conv, "question", "response").unwrap();
+        store.claim(&conv).unwrap();
+        let id = store
+            .publish_interaction_offer(
+                &conv,
+                &definition(),
+                OfferDanger::High,
+                &[Audience::Terminal],
+            )
+            .unwrap();
+        let rows = ConversationStore::observe_workers(root.path()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].attention,
+            crate::worker_roster::Attention::Open(id.clone())
+        );
+        assert_eq!(rows[0].activity, crate::worker_roster::Activity::Live);
+        let (record, ids, offer) = ConversationStore::observe_session(root.path(), &conv)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.turns[0].assistant, "response");
+        assert_eq!(ids, vec![store.turn_refs(&conv).unwrap()[0].2.clone()]);
+        assert_eq!(offer.unwrap().instance_id, id);
+        assert!(ConversationStore::observe_session(root.path(), &conv[..5])
+            .unwrap()
+            .is_none());
+        assert!(store.live_owner(&conv).unwrap().is_some());
+        assert_eq!(
+            store
+                .pending_interaction_offer(&conv)
+                .unwrap()
+                .unwrap()
+                .instance_id,
+            id
+        );
+    }
+
     /// The whole point of a transport: a DIFFERENT process can read the
     /// offer. B0b-1 could not carry the instance binding across processes
     /// because nothing persisted it.
@@ -815,3 +859,5 @@ mod b0b2 {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

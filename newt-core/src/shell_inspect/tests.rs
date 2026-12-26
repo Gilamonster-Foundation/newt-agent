@@ -1,5 +1,36 @@
 use super::*;
 
+/// #3761: diff3 invokes a native helper that never crosses the Brush
+/// interceptor. Project the literal helper before any redirect opens.
+#[test]
+fn diff3_preflights_its_child_without_treating_data_as_commands() {
+    for (line, expected) in [
+        (
+            "diff3 -m -E left base right > out; echo done",
+            vec!["diff3", "diff"],
+        ),
+        (
+            "/usr/bin/diff3 left base right",
+            vec!["/usr/bin/diff3", "diff"],
+        ),
+        (
+            "diff3 --diff-program='/bin/special' a b c",
+            vec!["diff3", "/bin/special"],
+        ),
+        ("diff3 --diff-program custom a b c", vec!["diff3", "custom"]),
+        ("diff3 -L --diff-program a b c", vec!["diff3", "diff"]),
+        ("diff3 -- --diff-program=x b c", vec!["diff3", "diff"]),
+        ("echo 'diff3 a b c'", vec![]),
+        ("diff3 --help", vec![]),
+        ("diff3 --version", vec![]),
+        ("diff3 --diff-program=$TOOL a b c", vec![]),
+        ("diff3 --diff-program", vec![]),
+        ("diff3 --diff-program= a b c", vec![]),
+    ] {
+        assert_eq!(known_delegated_programs(line), expected, "{line}");
+    }
+}
+
 /// newt's permission diagnostics walk a model-proposed command with the
 /// parser after `inspect_shell` refuses it. Before this fix that walk parsed
 /// outside `contain_parser`, so these sources panicked the caller.
@@ -1493,3 +1524,5 @@ fn projection_serializes_with_stable_field_names() {
     assert!(value["constructs"].is_array());
     assert!(value["warnings"].is_array());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25

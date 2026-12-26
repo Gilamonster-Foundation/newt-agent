@@ -33,6 +33,13 @@ and its wrapped line. New output follows the end until the operator pages
 back. Indicate when older rows have expired and let the operator return to
 the live end. The saved conversation remains available through F8.
 
+The presenter publishes a complete report and then its activity summary.
+Within the recent window, keep the approved Markdown for whole documents
+so the reader can reflow them at the current width less the scrollbar.
+Expire that source as soon as the first row of a document leaves the
+window. The reader never edits the primary terminal's saved rows. Streamed
+output still belongs to the stream that wrote it.
+
 The reader uses the alternate screen. Only committed output belongs in
 native history. Return the primary terminal to foreground commands, which
 may write sensitive output outside the session. Never capture or replay
