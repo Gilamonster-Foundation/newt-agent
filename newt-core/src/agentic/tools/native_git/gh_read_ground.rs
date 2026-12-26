@@ -202,6 +202,22 @@ echo '{}' >&2
         std::fs::read_to_string(&record).unwrap(),
         "pr\nlist\n--head\nfeat/publish\n--state\nall\n--repo\ngithub.com/o/r\n"
     );
+    // #3857: ground the dispatch probe's argv boundaries on a real child.
+    for (query, expected) in [
+        (
+            "gh issue list -m 'Release 4' --search 'bug in:title'",
+            "issue\nlist\n--milestone\nRelease 4\n--search\nbug in:title\n--repo\ngithub.com/o/r\n",
+        ),
+        (
+            "gh search issues 'table border' --repo o/r --state open",
+            "search\nissues\ntable border\n--state\nopen\n--repo\no/r\n",
+        ),
+    ] {
+        let (result, _) =
+            dispatch_run_command_with_gate(repo.path(), query, &caveats, Some(&mut gate));
+        assert!(result.contains("issue 1"), "{result}");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), expected);
+    }
     std::fs::remove_file(&record).unwrap();
     let (out, _) = dispatch_run_command_with_gate(
         repo.path(),
