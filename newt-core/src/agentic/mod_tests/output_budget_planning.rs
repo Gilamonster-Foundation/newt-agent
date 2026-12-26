@@ -40,6 +40,7 @@ async fn output_budget_planning_tracks_cap_and_measures_pinned_range() {
                     cwd: None,
                     base_ref: None,
                     target: Some(pin),
+                    target_paths: None,
                     steps: vec![],
                 },
             );
@@ -99,3 +100,5 @@ async fn output_budget_planning_tracks_cap_and_measures_pinned_range() {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
