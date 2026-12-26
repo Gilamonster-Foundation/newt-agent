@@ -197,6 +197,7 @@ fn app_with_registry(auth_header: Option<String>, reg: Arc<Registry>) -> Router 
         .route("/", get(shell::index))
         .route("/workers", get(workers::index))
         .route("/workers/local/:id", get(workers::local))
+        .route("/workers/dock", get(workers::docked))
         // #1854 step 2: the enrollment page is routed rather than left
         // dangling. It was unrouted, which is precisely why the missing CSP
         // went unnoticed for so long. Its ceremony cannot COMPLETE yet — the
@@ -1045,4 +1046,4 @@ async fn main() {
 #[path = "main_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:25 EST | Date: 2026-12-26
