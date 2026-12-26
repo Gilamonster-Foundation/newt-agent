@@ -1,6 +1,32 @@
 //! Read-only projection of existing worker observations (#2611).
 //! No store, network access, action handles or new worker identifiers.
 
+mod provenance;
+pub use agent_harness::EventOrigin;
+pub use provenance::Provenance;
+
+impl From<EventOrigin> for Provenance {
+    fn from(origin: EventOrigin) -> Self {
+        match origin {
+            EventOrigin::Model => Self::WorkerReport,
+            EventOrigin::Harness
+            | EventOrigin::Tool
+            | EventOrigin::Operator
+            | EventOrigin::Historical => Self::HarnessRecord,
+        }
+    }
+}
+
+impl From<&crate::roadmap_eval::NodeVerdict> for Provenance {
+    fn from(check: &crate::roadmap_eval::NodeVerdict) -> Self {
+        use crate::roadmap_eval::NodeVerdict;
+        match check {
+            NodeVerdict::Done => Self::ObjectiveCheck,
+            NodeVerdict::NotYet(_) | NodeVerdict::Unsupported(_) => Self::HarnessRecord,
+        }
+    }
+}
+
 /// A direct route to an existing session. Dock ids are local to a peer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Source {
@@ -96,6 +122,35 @@ impl WorkerRoster {
 mod tests {
     use super::*;
 
+    /// #2611 I2. Tool success, a model answer or a stored message
+    /// cannot establish a roadmap objective.
+    #[test]
+    fn only_an_observed_objective_can_yield_the_verified_badge() {
+        use crate::roadmap_eval::NodeVerdict;
+        assert_eq!(
+            Provenance::from(EventOrigin::Model),
+            Provenance::WorkerReport
+        );
+        for origin in [
+            EventOrigin::Operator,
+            EventOrigin::Tool,
+            EventOrigin::Harness,
+            EventOrigin::Historical,
+        ] {
+            assert_eq!(Provenance::from(origin), Provenance::HarnessRecord);
+        }
+        for check in [
+            NodeVerdict::Unsupported("not measured".into()),
+            NodeVerdict::NotYet("pending".into()),
+        ] {
+            assert_ne!(Provenance::from(&check), Provenance::ObjectiveCheck);
+        }
+        assert_eq!(
+            Provenance::from(&NodeVerdict::Done),
+            Provenance::ObjectiveCheck
+        );
+    }
+
     /// #2611 I4. A stale heartbeat is insufficient evidence of a failed worker.
     #[test]
     fn stale_ownership_is_unknown() {
@@ -147,4 +202,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25
