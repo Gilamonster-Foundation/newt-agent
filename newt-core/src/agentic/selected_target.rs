@@ -95,7 +95,7 @@ impl PinnedTarget {
     }
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     !path.contains(['\\', ':'])
         && !path.chars().any(char::is_control)
         && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
@@ -205,3 +205,5 @@ impl Projection {
 
 #[cfg(test)]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25

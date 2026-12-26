@@ -69,6 +69,7 @@ const CARRY_CAP: usize = CHECK_OUTPUT_CAP + COMMAND_CAP + 100;
 /// can add to a durable record.
 pub const REASONS_CAP: usize = 4_000;
 
+pub use super::tools::exposure::MemberWrites;
 pub use crate::config::{AtApproval, ShepherdSetting};
 
 // ---------------------------------------------------------------------------
@@ -3385,3 +3386,5 @@ fn check_excerpt(text: &str) -> String {
 #[cfg(test)]
 #[path = "shepherd_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25

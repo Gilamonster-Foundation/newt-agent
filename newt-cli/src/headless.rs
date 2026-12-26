@@ -63,6 +63,8 @@ use newt_core::{
 };
 use newt_policy::caveats::{Caveats, CountBound, Scope};
 
+mod member_files;
+
 use crate::headless_contract;
 
 /// Parsed `newt headless` arguments (mirrors the `Command::Headless` fields).
@@ -726,6 +728,13 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             &dc.caveats,
             args.member_verdict,
         );
+        if let Some(files) = member_files::bind(&canonical_workspace, &mut dc.caveats)? {
+            anyhow::ensure!(
+                args.member_build_grant.is_none() && !args.member_verdict,
+                "a file-only assignment cannot grant a build or a reviewer write"
+            );
+            dc.exposure = dc.exposure.with_member_writes(files);
+        }
     }
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
@@ -944,6 +953,12 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // end open and writes nothing, so the end of the stream means "end now",
     // or that the shepherd is gone. A durable member's shepherd also writes
     // one byte per message (#3569): the instruction file then holds it.
+    if args.member {
+        // The shepherd owns stdin for the rest of this process. A Windows
+        // terminal probe on that pipe can block behind the lifeline read
+        // until the shepherd writes or closes it (#3832).
+        newt_core::tty::enter_protocol_mode();
+    }
     let (cut, ticks) = match args.member.then(|| lifeline(std::io::stdin())) {
         Some((cut, ticks, _)) => (Some(cut), Some(ticks)),
         None => (None, None),
@@ -3513,3 +3528,5 @@ mod tests {
         assert!(!caveats.permits_fs_read("/opt/canvas-token"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25

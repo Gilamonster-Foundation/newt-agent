@@ -4106,6 +4106,16 @@ async fn execute_authorized_tool(
         return host_return(denied.reason);
     }
 
+    // #3832: a stale path or secondary write must fail even when the model
+    // calls the tool directly, before a promotion, a prompt or filesystem I/O.
+    if hidden_tools.is_some_and(|policy| !policy.permits_write_arguments(name, args)) {
+        return host_return(executed((
+            "error: write_file needs an approved path and content only. Nothing was written."
+                .into(),
+            crate::ExecOutcome::Denied,
+        )));
+    }
+
     // A known deferred schema is promoted through the existing exposure
     // controller. Promotion does not execute the call or grant permission;
     // the retry must pass the same dispatch checks and remote gate below.
@@ -4803,7 +4813,7 @@ async fn execute_authorized_tool(
             }
             // FR-1 part 2 (#997): search only what THIS persona may call, so
             // discovery never surfaces a tool the executor would then refuse.
-            let catalog = filter_advertised_tools(
+            let mut catalog = filter_advertised_tools(
                 merged_tool_definitions(
                     &*mcp,
                     note_sink.is_some(),
@@ -4823,6 +4833,9 @@ async fn execute_authorized_tool(
                 ),
                 persona_tools,
             );
+            if let Some(policy) = hidden_tools {
+                policy.scope_search(&mut catalog);
+            }
             // #2332: disposition narrowing happens inside the search, which
             // names what it hides instead of dropping it.
             super::tool_search::execute_tool_search_for_disposition(
@@ -7060,4 +7073,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:03 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:06 EST | Date: 2026-12-25

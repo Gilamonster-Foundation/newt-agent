@@ -12,6 +12,9 @@ mod durable_member;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "headless_cli/flock_plan.rs"]
 mod flock_plan;
+
+#[path = "headless_cli/member_files.rs"]
+mod member_files;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
 
@@ -3223,4 +3226,4 @@ async fn headless_reading_the_ocap_store_never_mints_an_identity_key() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
