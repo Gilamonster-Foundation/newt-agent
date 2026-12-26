@@ -2,6 +2,7 @@
 //! window. Only the reader may repaint rows already in native history.
 
 use super::*;
+use crate::cockpit::ansi::Join;
 use crate::cockpit::{folds::Window, session::Disclosure};
 use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -15,6 +16,7 @@ const SYMBOLS: Symbols = Symbols {
 
 #[derive(Default)]
 pub(super) struct Scrollback {
+    pub(super) documents: VecDeque<crate::cockpit::documents::Published>,
     // Rows clipped by primary-screen relayout are still readable. The
     // combined cache never exceeds TAIL_ROWS, even over repeated resizes.
     pub(super) older: VecDeque<Row>,
@@ -38,7 +40,7 @@ pub(super) struct Scrollback {
     // navigation turns it into a reading position that survives folding.
     expanded_from_live: bool,
     pub(super) targets: Vec<(u16, u64)>,
-    pub(super) page: Vec<(u16, Row, bool, u64)>,
+    pub(super) page: Vec<(u16, Row, Join, u64)>,
 }
 
 impl Scrollback {
@@ -206,6 +208,16 @@ impl<W: Write> Screen<W> {
         if self.showing_command(height) {
             return false;
         }
+        // A widened pane can fit the original rows, but only the reader
+        // can repaint the document using the newly available columns.
+        if self
+            .scrollback
+            .documents
+            .iter()
+            .any(|doc| doc.original_width != usize::from(self.cols - 1))
+        {
+            return true;
+        }
         let mut available = usize::from(height);
         if self.scrollback.older.len() + self.tail.len() + self.covered.len() > available {
             return true;
@@ -253,11 +265,36 @@ impl<W: Write> Screen<W> {
         };
         if base > 0 {
             let note = clip_to_width(b"Earlier rows expired - F8 transcript", width);
-            emit((base - 1, 0), note, false, false);
+            emit((base - 1, 0), note, Join::Newline, false);
         }
+        let mut skip_to = base;
+        let mut documents = self.scrollback.documents.iter_mut().peekable();
         for (i, row) in self.scrollback.older.iter().chain(&self.tail).enumerate() {
             let at = base + i as u64;
-            let entry = self.entry(at);
+            if at < skip_to {
+                continue;
+            }
+            if let Some(document) = documents.next_if(|doc| doc.start == at) {
+                skip_to = at + document.count as u64;
+                document.visit(width, |offset, bytes, continues| {
+                    emit(
+                        (at, offset),
+                        bytes,
+                        if continues {
+                            Join::Adjacent
+                        } else {
+                            Join::Newline
+                        },
+                        false,
+                    );
+                });
+                continue;
+            }
+            let entry = self
+                .disclosures
+                .iter()
+                .find(|(index, _)| *index == at)
+                .map(|(_, entry)| entry);
             if let Some(Disclosure::Prompt(prompt)) =
                 entry.filter(|_| self.scrollback.expanded == Some(at))
             {
@@ -268,17 +305,12 @@ impl<W: Write> Screen<W> {
                 let body = Window::prompt(rest, len, prompt.color).rows(width, false);
                 let last = body.len() - 1;
                 for (n, bytes) in body.into_iter().enumerate() {
-                    emit((at, n), bytes, false, n == last);
+                    emit((at, n), bytes, Join::Newline, n == last);
                 }
                 continue;
             }
-            crate::cockpit::ansi::visit_wrapped_row(row, width, |column, bytes| {
-                emit(
-                    (at, column),
-                    bytes,
-                    column > 0,
-                    column == 0 && entry.is_some(),
-                );
+            crate::cockpit::ansi::visit_wrapped_row(row, width, |column, bytes, join| {
+                emit((at, column), bytes, join, column == 0 && entry.is_some());
             });
         }
         let end = total.saturating_sub(height);

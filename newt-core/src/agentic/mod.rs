@@ -298,6 +298,8 @@ pub use experiential::{
 pub use flock_attest::{flock_authz, flock_step_up_policy, FlockAuthz, Presence};
 pub use git_tool::{check_git_read_scope, git_tool_definition, GitTool};
 pub use markdown::{render_markdown, MarkdownStreamWriter, RenderOpts};
+#[cfg(feature = "markdown")]
+pub use markdown::{render_markdown_with_links, LinkRenderer};
 pub use mcp::{
     classify_mcp_effect, leash_mcp_call, LeasedMcpCall, LeashDenied, McpEffect, McpGrant, McpTools,
     NoMcp,

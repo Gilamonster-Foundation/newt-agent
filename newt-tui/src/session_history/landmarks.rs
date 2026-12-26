@@ -23,20 +23,25 @@ impl History {
         if !send() {
             return Submission::Rejected;
         }
-        if self.landmark(Voice::Human, text, prior) {
+        if self.landmark(Voice::Human, text, prior, None) {
             Submission::Recorded
         } else {
             Submission::Echo
         }
     }
 
-    pub(crate) fn reply(&self, text: &str) {
-        if !text.trim().is_empty() {
-            self.landmark(Voice::Assistant, text, None);
-        }
+    pub(crate) fn reply(&self, text: &str, publish: bool) -> bool {
+        let document = publish.then(|| super::Document::new(text, true, true));
+        !text.trim().is_empty() && self.landmark(Voice::Assistant, text, None, document) && publish
     }
 
-    fn landmark(&self, voice: Voice, text: &str, prior: Option<String>) -> bool {
+    fn landmark(
+        &self,
+        voice: Voice,
+        text: &str,
+        prior: Option<String>,
+        document: Option<super::Document>,
+    ) -> bool {
         let Some(id) = self.archive.upgrade().and_then(|a| a.retain_landmark(text)) else {
             return false;
         };
@@ -54,8 +59,9 @@ impl History {
         let mut entry = log.items.pop_back().expect("inserted landmark");
         entry.voice = Some(voice);
         if voice == Voice::Assistant {
-            // The normal reply renderer already owns its transcript bytes.
-            entry.committed = true;
+            // A streamed reply already has a writer. Queue only whole documents.
+            entry.committed = document.is_none();
+            entry.document = document;
             log.items.push_back(entry);
         } else {
             let at = prior

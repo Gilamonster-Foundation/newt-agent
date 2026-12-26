@@ -225,11 +225,11 @@ impl<W: Write> Screen<W> {
             self.forget_pointer();
             self.scrollback.resize();
         }
-        let mut bytes = Vec::new();
-        erase_block(&mut bytes, 0, rows)?;
-        self.tty.write_all(&bytes)?;
-        self.tty.flush()?;
-        self.rebuild_term()
+        // Even Terminal::resize clears the viewport. Defer both operations
+        // until draw_frame has opened its synchronized write (#3858).
+        self.forget_caret();
+        self.inspection_dirty = true;
+        Ok(())
     }
 
     /// Resume the primary screen before any transcript write, blocking

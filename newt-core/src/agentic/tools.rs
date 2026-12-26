@@ -5563,9 +5563,12 @@ async fn execute_authorized_tool(
                 .then_some(())
                 .and(plan_draft_sink);
             let (result, document) =
-                execute_render_report(args, color, tool_evidence, plan_draft_sink);
+                execute_render_report(args, tool_evidence, plan_draft_sink);
             if let Some(document) = document {
-                presentation.document(&document);
+                if !presentation.retain_report(&document, color) {
+                    let opts = super::RenderOpts { color, cols: super::display::term_cols() };
+                    presentation.document(&super::render_markdown(&document, opts));
+                }
             }
             result
         }

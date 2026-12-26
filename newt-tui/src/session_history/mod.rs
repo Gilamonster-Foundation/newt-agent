@@ -39,7 +39,29 @@ struct Entry {
     voice: Option<Voice>,
     command: Option<String>,
     detail: Detail,
+    document: Option<Document>,
     committed: bool,
+}
+
+/// The permitted display source travels exactly once to the presenter.
+/// Its lifetime there is bounded by the same reader as the rendered rows.
+#[derive(Debug, Clone)]
+pub(crate) struct Document {
+    pub(crate) source: Arc<str>,
+    pub(crate) color: bool,
+    pub(crate) reply: bool,
+}
+
+impl Document {
+    fn new(text: &str, color: bool, reply: bool) -> Self {
+        let mut source = newt_core::redact_secrets(text);
+        source.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        Self {
+            source: source.into(),
+            color,
+            reply,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -53,6 +75,7 @@ enum Detail {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
+    pub(crate) document: Option<Document>,
     pub(crate) id: String,
     pub(crate) summary: String,
     pub(crate) voice: Option<Voice>,
@@ -65,6 +88,15 @@ pub(crate) struct Row {
 }
 
 impl Log {
+    /// Only the settled prefix can leave the viewport. In particular, a
+    /// finished document cannot overtake the command that preceded it.
+    fn settled_prefix(&mut self) -> impl Iterator<Item = &mut Entry> {
+        self.items
+            .iter_mut()
+            .filter(|item| !item.committed)
+            .take_while(|item| !matches!(item.detail, Detail::Live(_)))
+    }
+
     fn insert(
         &mut self,
         invocation: Option<&ContentId>,
@@ -94,6 +126,7 @@ impl Log {
             voice: None,
             command,
             detail,
+            document: None,
             committed: false,
         });
         Some(id)
@@ -170,16 +203,20 @@ impl History {
             .collect()
     }
 
-    /// Only the contiguous, settled prefix can leave the owned viewport.
-    /// A later success cannot overtake the earlier failure in scrollback.
+    pub(crate) fn document_ready(&self) -> bool {
+        self.lock()
+            .settled_prefix()
+            .any(|item| item.document.is_some())
+    }
+
+    /// Move a rendered source and its summary out exactly once.
     pub(crate) fn take_completed(&self) -> Vec<Row> {
         let archive = self.archive.upgrade();
         let mut rows = Vec::new();
-        for item in self.lock().items.iter_mut().filter(|item| !item.committed) {
-            if matches!(item.detail, Detail::Live(_)) {
-                break;
-            }
-            rows.push(item.row(archive.as_deref()));
+        for item in self.lock().settled_prefix() {
+            let mut row = item.row(archive.as_deref());
+            row.document = item.document.take();
+            rows.push(row);
             item.committed = true;
         }
         rows
@@ -197,6 +234,7 @@ impl History {
 impl Entry {
     fn row(&self, archive: Option<&CompletedSpillArchive>) -> Row {
         let mut row = Row {
+            document: None,
             id: self.id.clone(),
             summary: self.summary.clone(),
             voice: self.voice,
@@ -234,3 +272,5 @@ impl Entry {
         row
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26

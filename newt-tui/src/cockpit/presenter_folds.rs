@@ -216,6 +216,14 @@ impl<W: Write> Screen<W> {
         for (at, _) in self.disclosures.iter_mut().filter(|(at, _)| *at > here) {
             *at = at.saturating_add_signed(moved);
         }
+        for doc in self
+            .scrollback
+            .documents
+            .iter_mut()
+            .filter(|doc| doc.start > here)
+        {
+            doc.start = doc.start.saturating_add_signed(moved);
+        }
         self.trim_tail();
 
         if in_place {

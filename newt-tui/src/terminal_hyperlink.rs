@@ -12,8 +12,42 @@ use std::io::IsTerminal;
 
 /// OSC 8 hyperlink escape sequence parameters.
 const OSC8_OPEN: &str = "\x1b]8;;";
-const OSC8_CLOSE: &str = "\x1b]8;;\x07"; // empty URI resets the hyperlink
+pub(crate) const OSC8_CLOSE: &str = "\x1b]8;;\x07"; // empty URI resets the hyperlink
 const ST: char = '\x07'; // BEL — acts as String Terminator
+
+/// Compact only exact issue and PR references. A misleading label, a
+/// different host or an ambiguous path must leave the destination visible.
+#[cfg(any(all(unix, feature = "rich-tui", feature = "live-spill"), test))]
+pub(crate) fn issue_link(label: &str, url: &str) -> Option<(String, String)> {
+    let number = github_number(url)?;
+    if label.strip_prefix('#')? != number {
+        return None;
+    }
+    Some((format!("{OSC8_OPEN}{url}{ST}"), OSC8_CLOSE.to_owned()))
+}
+
+#[cfg(any(feature = "rich-tui", test))]
+pub(crate) fn github_number(url: &str) -> Option<&str> {
+    let mut path = url.strip_prefix("https://github.com/")?.split('/');
+    let (owner, repo, kind, number) = (path.next()?, path.next()?, path.next()?, path.next()?);
+    if path.next().is_some()
+        || !matches!(kind, "issues" | "pull")
+        || owner.is_empty()
+        || !owner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || matches!(repo, "" | "." | "..")
+        || !repo
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        || !number
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0 && n.to_string() == number)
+    {
+        return None;
+    }
+    Some(number)
+}
 
 /// Render `text` as an OSC 8 clickable link to `url`.
 ///
@@ -94,6 +128,22 @@ fn strip_controls(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_labels_cannot_hide_a_different_destination() {
+        let url = "https://github.com/owner/repo/issues/1761";
+        assert!(issue_link("#1761", url).is_some());
+        assert!(issue_link("#1234", url).is_none());
+        for target in [
+            "file:///tmp/1761",
+            "https://github.com.example.com/owner/repo/issues/1761",
+            "https://github.com/owner/../issues/1761",
+            "https://github.com/owner/repo/issues/1761?other",
+            "https://github.com/owner/repo\x07/issues/1761",
+        ] {
+            assert!(issue_link("#1761", target).is_none());
+        }
+    }
 
     #[test]
     fn test_render_link_plain_fallback() {
