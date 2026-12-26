@@ -202,6 +202,17 @@ fn wrap(out: &mut Vec<Position>, n: usize, line: &str, width: usize) {
     }
 }
 
+impl super::Session {
+    pub(in crate::cockpit) fn document_ready(&self) -> bool {
+        !self.starting()
+            && self
+                .actions
+                .log
+                .as_ref()
+                .is_some_and(|log| log.document_ready())
+    }
+}
+
 impl Actions {
     pub(super) fn extend(&mut self, events: &mut Vec<Entry>, ui: &Runtime, cols: u16) {
         let Some(history) = self.log.as_ref() else {
@@ -336,4 +347,4 @@ impl Actions {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:53 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26

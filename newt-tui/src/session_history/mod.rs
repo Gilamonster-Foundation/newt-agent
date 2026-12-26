@@ -88,6 +88,15 @@ pub(crate) struct Row {
 }
 
 impl Log {
+    /// Only the settled prefix can leave the viewport. In particular, a
+    /// finished document cannot overtake the command that preceded it.
+    fn settled_prefix(&mut self) -> impl Iterator<Item = &mut Entry> {
+        self.items
+            .iter_mut()
+            .filter(|item| !item.committed)
+            .take_while(|item| !matches!(item.detail, Detail::Live(_)))
+    }
+
     fn insert(
         &mut self,
         invocation: Option<&ContentId>,
@@ -194,15 +203,17 @@ impl History {
             .collect()
     }
 
-    /// Only the contiguous, settled prefix can leave the owned viewport.
-    /// A later success cannot overtake the earlier failure in scrollback.
+    pub(crate) fn document_ready(&self) -> bool {
+        self.lock()
+            .settled_prefix()
+            .any(|item| item.document.is_some())
+    }
+
+    /// Move a rendered source and its summary out exactly once.
     pub(crate) fn take_completed(&self) -> Vec<Row> {
         let archive = self.archive.upgrade();
         let mut rows = Vec::new();
-        for item in self.lock().items.iter_mut().filter(|item| !item.committed) {
-            if matches!(item.detail, Detail::Live(_)) {
-                break;
-            }
+        for item in self.lock().settled_prefix() {
             let mut row = item.row(archive.as_deref());
             row.document = item.document.take();
             rows.push(row);
@@ -261,3 +272,5 @@ impl Entry {
         row
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
