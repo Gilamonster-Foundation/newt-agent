@@ -25,6 +25,25 @@ Use `gh issue view 7` for a single issue. For several unrelated issues,
 request one view per issue. For a release, the milestone filter reads the
 matching issues in one call.
 
+## Review a personal GitHub read
+
+In a governed session, run each read on its own. Newt asks before sharing the
+result with the model. The prompt shows the GitHub.com host and arguments.
+An existing network grant still requires this decision.
+
+```sh
+gh auth status
+gh api notifications
+gh search issues --involves @me --repo owner/repo
+gh search prs --mentions @me
+```
+
+Authentication status returns only whether GitHub.com authentication was
+confirmed. Personal issue filters include `--involves`, `--mentions`,
+`--author` and `--assignee`. Supply `--repo owner/repo` to restrict a
+personal search to one repository. For another verb or API endpoint, ask
+the operator to share the relevant output.
+
 ## Give Newt the assignment
 
 > Check the current branch against the live origin and look for open, closed
