@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_steps,
+    approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_brief,
     return_turn, run_members, split_open_steps, MemberHost, Roles, SeatRoutes, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
@@ -53,6 +53,8 @@ pub(crate) struct Stopped {
 }
 
 pub(crate) struct ApprovedCheckout {
+    /// The exact file set, checks and seats displayed at approval.
+    pub plan: Box<newt_core::PlanSnapshot>,
     pub host: Arc<dyn MemberHost>,
     /// Original plan selection, retained across retries.
     pub anchor: String,
@@ -93,6 +95,7 @@ pub(crate) fn checkout_for_approval(
         None => anchor.clone(),
     };
     Ok(ApprovedCheckout {
+        plan: Box::new(plan.clone()),
         host,
         anchor,
         start,
@@ -122,6 +125,7 @@ pub(crate) struct ShepherdEnd {
 
 /// Everything a run needs from the session.
 pub(crate) struct ShepherdDeps<'a> {
+    pub approved_plan: Box<newt_core::PlanSnapshot>,
     /// Base commit pinned before approval, even when HEAD has since advanced.
     pub start_commit: Option<String>,
     pub host: Arc<dyn MemberHost>,
@@ -398,6 +402,19 @@ pub(crate) async fn drive(
     say: &mut dyn FnMut(String),
 ) -> ShepherdEnd {
     let before = deps.ledger.snapshot();
+    if before != *deps.approved_plan {
+        let notice =
+            "The plan changed after approval. Review the revised plan before starting members."
+                .to_owned();
+        say(notice.clone());
+        return ShepherdEnd {
+            consult: Some(notice.clone()),
+            notice,
+            then: None,
+            tip: deps.base,
+            task_worktree: None,
+        };
+    }
     let (steps, main_steps) = split_open_steps(&before);
     // Each named role is read once, now, and that copy is what the members
     // run as. A role that does not load stops the run before any member
@@ -447,7 +464,7 @@ pub(crate) async fn drive(
             };
         }
     };
-    let mut plan = plan_from_steps(None, &steps);
+    let mut plan = plan_from_brief(&before, &steps);
     deps.roster.reset();
     let host = Arc::clone(&deps.host);
     let base = deps
@@ -729,3 +746,5 @@ mod tests;
 
 #[cfg(all(test, feature = "rich-tui"))]
 pub(crate) use tests::approved_test_checkout;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
