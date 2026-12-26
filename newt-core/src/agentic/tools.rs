@@ -33,13 +33,13 @@ use newt_policy::permissions::{
 use newt_policy::PermissionAction;
 #[cfg(test)]
 use output_budget::paginate_read;
+use output_budget::read_file_page;
 #[cfg(test)]
 use output_budget::DEFAULT_MAX_OUTPUT_TOKENS;
 #[cfg(test)]
 use output_budget::DEFAULT_OUTPUT_CAP_CHARS_PER_TOKEN;
 #[cfg(test)]
 use output_budget::{cap_model_output, cap_model_output_with_handle};
-use output_budget::{paginate_unspillable, read_file_page};
 // #2672: numeric args as models send them (int, "531", 531.0); fails loudly otherwise.
 use super::tool_args::nonnegative_usize as arg_usize;
 pub use output_budget::{
@@ -5931,12 +5931,13 @@ async fn execute_authorized_tool(
                     Ok(body) => match (arg_usize(args, "offset"), arg_usize(args, "limit"),
                         arg_usize(args, "char_offset"))
                     {
-                        (Ok(offset), Ok(limit), Ok(char_offset)) => paginate_unspillable(
+                        (Ok(offset), Ok(limit), Ok(char_offset)) => read_file_page(
                             address,
                             &body,
                             offset,
                             limit,
                             char_offset,
+                            output_budget::PageBudget { tool_offload: true, room: read_room },
                         ),
                         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => format!("error: read_file: {e}"),
                     },
@@ -7094,4 +7095,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
