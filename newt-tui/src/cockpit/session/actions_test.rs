@@ -53,6 +53,67 @@ fn output() -> String {
         .collect()
 }
 
+/// #3860. Deliver the terminal bytes in pieces, including a read ending
+/// inside a border glyph. A previous live command must still show progress,
+/// and a later command that finishes first must stay after the whole table.
+#[test]
+fn report_and_completion_stay_together_across_reads_in_both_presentations() {
+    use crate::cockpit::ansi::{plain_cells, TranscriptStream};
+
+    let row = format!("| 正常 | {} |\n", "a long report cell ".repeat(12));
+    let markdown = format!(
+        "First\n\n| State | Subject |\n|---|---|\n{}\nLast",
+        row.repeat(21)
+    );
+    for sticky in [true, false] {
+        let (mut session, archive) = setup(8);
+        session.signal(Signal::Configure {
+            sticky,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: ColorMode::Mono,
+        });
+        session.finished_lines();
+        let live = archive.begin_action(None, "run_command", "first").unwrap();
+        live.start(1);
+        let report = archive
+            .begin_action(None, "render_report", "Status")
+            .unwrap();
+        let after = archive.begin_action(None, "run_command", "last").unwrap();
+        after.complete(outcome(true), "done", None);
+        assert!(report.report(&markdown, true));
+        report.complete(outcome(true), "done", None);
+        live.write(1, ToolOutputStream::Stdout, b"working\n");
+        assert!(frame(&mut session, 80, 24).contains("working"));
+        assert!(!session.document_ready());
+        assert!(session.finished_lines().is_empty());
+        live.complete(outcome(true), "done", None);
+        assert!(session.document_ready());
+
+        let output = session.finished_lines().join("\n") + "\n";
+        assert!(!session.document_ready());
+        assert!(session.finished_lines().is_empty());
+        let split = output.find("│").unwrap() + 1;
+        let mut terminal = TranscriptStream::new();
+        let (first, rest) = output.as_bytes().split_at(split);
+        let mut rows = terminal.feed(first).lines;
+        for piece in rest.chunks(8192) {
+            rows.extend(terminal.feed(piece).lines);
+        }
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| plain_cells(row).into_iter().map(|(c, _)| c).collect())
+            .collect();
+        let text = lines.join("\n");
+        assert!(text.starts_with("+ OK Ran first\nFirst\n\n┌"));
+        assert_eq!(text.matches("正常").count(), 21);
+        assert!(!text.contains('�'));
+        assert!(text.ends_with("┘\n\nLast\n+ OK render_report\n+ OK Ran last"));
+        assert_eq!(text.matches("+ OK").count(), 3);
+    }
+}
+
 #[test]
 fn report_and_completion_publish_once_in_their_invocation_order() {
     let (mut session, archive) = setup(8);
@@ -188,3 +249,5 @@ fn only_a_click_on_the_same_visible_header_toggles_its_action() {
 
 mod combined;
 mod landmarks;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
