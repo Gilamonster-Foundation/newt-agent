@@ -21,6 +21,8 @@ mod member_files;
 #[cfg(unix)]
 #[path = "headless_cli/member_grants.rs"]
 mod member_grants;
+#[path = "headless_cli/read_budget.rs"]
+mod read_budget;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
 
@@ -3232,4 +3234,4 @@ async fn headless_reading_the_ocap_store_never_mints_an_identity_key() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
