@@ -49,9 +49,10 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    fn label(self) -> &'static str {
+    fn label(self, color: ColorMode) -> &'static str {
         match self {
             Self::Starting => "Starting session",
+            Self::Ready if color.is_mono() => "Initialization - Session ready",
             Self::Ready => "Initialization · Session ready",
             Self::Failed => "Startup failed",
             Self::Cancelled => "Startup cancelled",
@@ -167,10 +168,12 @@ impl Session {
             actions: actions::Actions::default(),
             #[cfg(feature = "live-spill")]
             pressed: None,
+            // No color still allows Unicode. Only an explicit monochrome
+            // setting on Configure requests ASCII controls.
             color: if color {
                 ColorMode::Auto
             } else {
-                ColorMode::Mono
+                ColorMode::Never
             },
             committed: false,
             height: 1,
@@ -240,9 +243,13 @@ impl Session {
         if first {
             self.committed = true;
             if self.phase == Phase::Ready {
-                lines.push(format!("▶ {}", self.phase.label()));
+                lines.push(format!(
+                    "{} {}",
+                    paint::collapsed(self.color),
+                    self.phase.label(self.color)
+                ));
             } else {
-                lines.push(self.phase.label().into());
+                lines.push(self.phase.label(self.color).into());
                 lines.extend(self.preamble.lines.iter().cloned());
             }
         }
@@ -250,6 +257,7 @@ impl Session {
         self.actions.publish(
             self.preamble.width.unwrap_or(80),
             self.preview_rows(),
+            self.color,
             &mut lines,
         );
         #[cfg(feature = "live-spill")]
@@ -363,7 +371,7 @@ impl Session {
                 ""
             }
         );
-        let startup = Item::new(START, self.phase.label(), &status)
+        let startup = Item::new(START, self.phase.label(self.color), &status)
             .active(self.starting())
             .detail(SOURCE, count);
         // Reopen the startup art with its messages, even after a
@@ -452,3 +460,5 @@ fn publishing_during_setup_does_not_finish_the_session() {
     );
     assert!(session.finished_lines().is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
