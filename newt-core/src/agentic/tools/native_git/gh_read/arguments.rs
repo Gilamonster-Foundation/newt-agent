@@ -66,7 +66,7 @@ pub(super) fn read_verb(kind: &str, verb: &str) -> bool {
 // A repo qualifier or an alternative expression could expand the request
 // beyond --repo. Accept literal terms and field filters, not the full GitHub
 // search language. The operator can select a different repo with -R.
-fn query(text: &str) -> Result<(), &'static str> {
+pub(super) fn query(text: &str) -> Result<(), &'static str> {
     let allowed = |word: &str| {
         if let Some(fields) = word.strip_prefix("in:") {
             return fields
@@ -193,3 +193,5 @@ pub(super) fn arguments(
     }
     Ok((result, repo, watch))
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:49 EST | Date: 2026-12-26
