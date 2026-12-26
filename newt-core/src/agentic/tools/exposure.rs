@@ -163,6 +163,10 @@ const FILL_ORDER: &[ExposureClass] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExposureSettings {
     pub profile: ExposureProfile,
+    /// A default headless run with a declared window can page large results.
+    /// In Auto mode, defer everything beyond files, shell and discovery.
+    /// The operator's policy remains the ceiling for any promotion.
+    pub windowed_headless: bool,
     /// Percent of the live usable budget spent on tool schemas (`auto`).
     pub schema_budget_pct: u16,
     /// Hard cap on exposed tool count (0 = unlimited). A safety rail, not the
@@ -199,6 +203,7 @@ impl Default for ExposureSettings {
     fn default() -> Self {
         Self {
             profile: ExposureProfile::Full,
+            windowed_headless: false,
             schema_budget_pct: 15,
             max_initial_tools: 0,
             allow_list: None,
@@ -219,6 +224,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
     fn from(c: crate::config::ToolExposureConfig) -> Self {
         Self {
             profile: c.profile,
+            windowed_headless: false,
             schema_budget_pct: c.schema_budget_pct,
             max_initial_tools: c.max_initial_tools,
             allow_list: c.allow_list,
@@ -648,7 +654,12 @@ pub fn plan_exposure(
         let Some(name) = entry_name(def) else {
             continue;
         };
-        let mandatory = classify(name) == ExposureClass::Kernel || active.contains(name);
+        let kernel = if settings.windowed_headless {
+            name == "tool_search" || crate::config::PI_PRESET_TOOLS.contains(&name)
+        } else {
+            classify(name) == ExposureClass::Kernel
+        };
+        let mandatory = kernel || active.contains(name);
         if mandatory && kept.insert(name.to_owned()) {
             kept_tokens += crate::agentic::trim::estimate_value_tokens(def, est);
         }
@@ -689,6 +700,22 @@ pub fn plan_exposure(
     plan
 }
 
+/// #1761. With a small catalog the names and arguments already describe
+/// most of the work. Keep the complete argument schemas and the shell's
+/// dynamic policy, which carries the actual deadlines and dialect.
+fn shorten_description(def: &mut Value) {
+    let description = match entry_name(def) {
+        Some("tool_search") => "Search by keyword. Query an exact tool name to request its schema next round. This never runs a tool or grants access.",
+        Some("read_file") => "Read lines. Follow the continuation when shown.",
+        Some("write_file") => "Create or overwrite a file. Use edit_file for partial changes. move_from extracts Rust functions into a new module without copy_from.",
+        Some("edit_file") => "Replace one exact match.",
+        _ => return,
+    };
+    if let Some(text) = def.pointer_mut("/function/description") {
+        *text = description.into();
+    }
+}
+
 /// Apply the exposure policy to an authorized catalog, returning the exposed
 /// subset in original order. `Full` (or a non-array catalog) without operator
 /// filters is identity. This is the single seam the three agentic loops call
@@ -727,6 +754,9 @@ pub fn select_exposed(
     let mut exposed = Vec::new();
     let mut deferred = Vec::new();
     for mut def in arr {
+        if settings.windowed_headless && settings.profile == ExposureProfile::Auto {
+            shorten_description(&mut def);
+        }
         if entry_name(&def) == Some("devops_pane") {
             let intent = if settings.read_only {
                 Default::default()
@@ -1001,6 +1031,52 @@ mod tests {
         assert_eq!(names.len(), OPENAI_COMPATIBLE_MAX_FUNCTION_TOOLS);
         assert!(names.contains(&"run_command"));
         assert!(names.contains(&"tool_search"));
+    }
+
+    /// #1761. A 4K request could still exceed its limit by 65 tokens after
+    /// compaction. Free space without changing a tool's accepted arguments.
+    #[test]
+    fn compact_descriptions_preserve_arguments_and_shell_contract() {
+        let mut catalog = super::super::catalog::tool_definitions();
+        catalog
+            .as_array_mut()
+            .unwrap()
+            .push(crate::agentic::tool_search::tool_search_tool_definition());
+        let settings = ExposureSettings {
+            profile: ExposureProfile::Auto,
+            windowed_headless: true,
+            ..Default::default()
+        };
+        let compact = select_exposed(
+            catalog.clone(),
+            &settings,
+            Some(3276),
+            &BTreeSet::new(),
+            est(),
+        )
+        .0;
+        let entries = compact.as_array().unwrap();
+        assert_eq!(entries.len(), 5);
+        let mut freed = 0;
+        for entry in entries {
+            let name = entry_name(entry).unwrap();
+            let full = catalog
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| entry_name(d) == Some(name))
+                .unwrap();
+            assert_eq!(
+                entry["function"]["parameters"],
+                full["function"]["parameters"]
+            );
+            if name == "run_command" {
+                assert_eq!(entry, full);
+            }
+            freed += crate::agentic::trim::estimate_value_tokens(full, est())
+                - crate::agentic::trim::estimate_value_tokens(entry, est());
+        }
+        assert!(freed > 65);
     }
 
     #[test]
