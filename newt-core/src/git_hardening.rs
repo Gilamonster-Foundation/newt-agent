@@ -353,6 +353,30 @@ fn verified_identity(workspace: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((cached_common, cached_git_dir))
 }
 
+/// #3754. Targets the operator can review for an otherwise ungranted
+/// detached worktree. Never request the primary Git directory or shared refs.
+/// Reuse the held identity rather than trusting the checkout's current gitlink.
+pub(crate) fn linked_git_write_targets(workspace: &Path, objects: bool) -> Vec<String> {
+    let Some((common, admin)) = verified_identity(workspace) else {
+        return Vec::new();
+    };
+    if admin
+        .parent()
+        .is_none_or(|parent| parent != common.join("worktrees"))
+    {
+        return Vec::new();
+    }
+    let mut targets = vec![admin];
+    if objects {
+        targets.push(common.join("objects"));
+    }
+    targets
+        .into_iter()
+        .filter(|dir| dir.is_dir() && dir.canonicalize().as_ref().ok() == Some(dir))
+        .filter_map(|dir| dir.into_os_string().into_string().ok())
+        .collect()
+}
+
 fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -3911,3 +3935,5 @@ mod session_grants_tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:30 EST | Date: 2026-12-25
