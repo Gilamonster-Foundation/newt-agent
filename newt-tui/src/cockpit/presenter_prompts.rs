@@ -492,12 +492,12 @@ pub(crate) fn rich_prompts_case() {
         keys(&mut p, b"\x1b[<64;15;11M");
         let (text, ys) = visible(&mut p);
         assert!(!p.mouse_handed_back, "Docked sent the wheel to the host");
-        if text.matches("| same\n| same\n▸ more...").count() != 2 {
+        if text.matches("| same\n| same\n> more...").count() != 2 {
             continue;
         }
         let row = text
             .lines()
-            .position(|l| l.starts_with("▸ more..."))
+            .position(|l| l.starts_with("> more..."))
             .unwrap();
         let y = ys[row] + 1;
         let start = tty.painted().len();
@@ -506,9 +506,9 @@ pub(crate) fn rich_prompts_case() {
         assert!(tty.painted()[start..].contains("48;5;237"));
         keys(&mut p, format!("\x1b[<0;4;{y}M\x1b[<0;4;{y}m").as_bytes());
         let (open, ys) = visible(&mut p);
-        assert!(open.contains("| earlier\n▾ less..."), "{open}");
+        assert!(open.contains("| earlier\nv less..."), "{open}");
         assert!(!open.contains("| later"), "{open}");
-        let (closed, _) = click_at(&mut p, &open, &ys, "▾ less...");
+        let (closed, _) = click_at(&mut p, &open, &ys, "v less...");
         assert!(!closed.contains("| earlier"), "{closed}");
         seen = true;
         break;
@@ -565,4 +565,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:15 EST | Date: 2026-12-25

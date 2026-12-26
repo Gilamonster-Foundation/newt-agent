@@ -1,6 +1,6 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
-use super::{Address, Entry, Item, Runtime, HISTORY};
+use super::{paint, Address, ColorMode, Entry, Item, Runtime, HISTORY};
 use crate::cockpit::ansi::{clip_to_width, wrap_row};
 use crate::session_history::{History, Row, Voice};
 use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
@@ -36,6 +36,9 @@ impl Disclosure {
 /// A resize changes wrapping, so retain the first unread byte, not a row count.
 #[derive(Clone)]
 pub(in crate::cockpit) struct PromptTail {
+    // Keep the control consistent with the already committed preview,
+    // even when the operator changes settings before reopening it.
+    pub(in crate::cockpit) color: ColorMode,
     id: String,
     lines: std::sync::Weak<[String]>,
     line: usize,
@@ -124,12 +127,17 @@ impl Body {
         }
     }
 
-    fn display(&self, line: usize, window: &EntryWindow) -> Option<String> {
+    fn display(&self, line: usize, window: &EntryWindow, color: ColorMode) -> Option<String> {
         if window
             .disclosure(0, 0, |_| 0)
             .is_some_and(|d| d.row == line)
         {
-            let bytes = clip_to_width("▸ more...".as_bytes(), self.width + 3);
+            let more = if color.is_mono() {
+                "> more..."
+            } else {
+                "▸ more..."
+            };
+            let bytes = clip_to_width(more.as_bytes(), self.width + 3);
             return Some(String::from_utf8_lossy(&bytes).into_owned());
         }
         self.text(line)
@@ -140,6 +148,7 @@ impl Body {
     fn publish(
         self,
         preview_rows: u16,
+        color: ColorMode,
         out: &mut Vec<String>,
         handles: &mut Vec<(usize, Disclosure)>,
     ) {
@@ -160,6 +169,7 @@ impl Body {
                 handles.push((
                     out.len() + d.row,
                     Disclosure::Prompt(PromptTail {
+                        color,
                         id: self.row.id.clone(),
                         lines: Arc::downgrade(&self.row.lines),
                         line: line.saturating_sub(self.row.omitted + 1),
@@ -167,7 +177,12 @@ impl Body {
                     }),
                 ));
             }
-            out.extend(window.rows.clone().filter_map(|i| self.display(i, &window)));
+            out.extend(
+                window
+                    .rows
+                    .clone()
+                    .filter_map(|i| self.display(i, &window, color)),
+            );
         }
     }
 }
@@ -240,23 +255,30 @@ impl Actions {
         index: usize,
         line: usize,
         list: &Accordion,
+        color: ColorMode,
     ) -> Option<(String, Option<Voice>)> {
         let body = self.visible.get(index.checked_sub(1)?)?;
-        let text = body.display(line, &list.entry_window(&body.row.id)?)?;
+        let text = body.display(line, &list.entry_window(&body.row.id)?, color)?;
         Some((text, body.row.voice))
     }
 
-    pub(super) fn publish(&mut self, cols: u16, preview: u16, out: &mut Vec<String>) {
+    pub(super) fn publish(
+        &mut self,
+        cols: u16,
+        preview: u16,
+        color: ColorMode,
+        out: &mut Vec<String>,
+    ) {
         self.disclosures.clear();
         let Some(log) = &self.log else { return };
         let width = usize::from(cols.saturating_sub(3)).max(1);
         for row in log.take_completed() {
             if row.voice == Some(Voice::Human) {
-                Body::measure(row, width, true).publish(preview, out, &mut self.disclosures);
+                Body::measure(row, width, true).publish(preview, color, out, &mut self.disclosures);
             } else if row.decision {
                 self.disclosures
                     .push((out.len(), Disclosure::Decision(row.id)));
-                out.push(format!("▶ {}", row.summary));
+                out.push(format!("{} {}", paint::collapsed(color), row.summary));
             } else {
                 out.push(row.summary);
             }
@@ -299,3 +321,5 @@ impl Actions {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
