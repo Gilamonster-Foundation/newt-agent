@@ -56,7 +56,9 @@ impl Subtask {
         if matches!(kind, Needs::Edit | Needs::EditAndBuild) {
             preset.fs_write = Scope::All;
         }
-        if matches!(kind, Needs::Build | Needs::EditAndBuild) {
+        // #2955. A file assignment leaves the named check with the host.
+        // Apply that limit before computing the team and previewing the seats.
+        if self.context.is_empty() && matches!(kind, Needs::Build | Needs::EditAndBuild) {
             if let Some(command) = self.verify.as_ref().filter(|s| !s.trim().is_empty()) {
                 preset.exec = Scope::only([command.clone()]);
             }
@@ -142,4 +144,4 @@ impl Plan {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
