@@ -304,6 +304,20 @@ main() {
     && ok "SELECT over the MESH mirrors the remote transcript (full dock over agent-mesh)" \
     || bad "mesh select did not mirror the transcript"
 
+  say "Lookout cites evidence from the selected mesh session (#2611)"
+  local roster detail
+  roster="$(hub_get /workers)"
+  [[ "$roster" == *"/workers/dock?peer=meshpeer&amp;conv=$CONV"* ]] \
+    && ok "Lookout links the remote session on the right peer" \
+    || bad "Lookout omitted the mesh evidence link"
+  detail="$(hub_get "/workers/dock?peer=meshpeer&conv=$CONV")"
+  if [[ "$detail" == *"Turn 1 · "* && "$detail" == *"echo: hello from the driver"* &&
+        "$detail" != *"echo: second peer"* && "$detail" != *"<form"* ]]; then
+    ok "the read-only panel cites the selected peer's first turn"
+  else
+    bad "the remote evidence was missing, crossed sessions or offered a control"
+  fi
+
   say "INJECT OVER A DOCK (D2 across the dock: the remote host stays sole writer)"
   code="$(browser_post "$HUB_PORT" "/dock/inject?peer=laptop-b&conv=$CONV" -s -o /dev/null -w '%{http_code}' --data-urlencode "text=DOCK_INJECT check the lints")"
   [ "$code" = "200" ] && ok "hub /dock/inject accepted (re-mirrors the panel)" || bad "dock inject returned $code"
