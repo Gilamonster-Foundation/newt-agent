@@ -37,7 +37,9 @@ use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
 
+mod attempt_count;
 pub mod build_grant;
+mod call_budget;
 mod copied;
 mod lost;
 pub mod mechanical;
@@ -818,6 +820,10 @@ pub struct MemberEnd {
     pub end: Option<TurnEndReason>,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// The host derives this from the complete attempt journal. A
+    /// member_end line alone cannot claim unused calls.
+    #[serde(skip)]
+    pub model_calls: Option<u32>,
     /// Tool calls the member made, and how many of them wrote the workspace.
     /// A member that made many calls and no write is the stall this mode
     /// exists to bound, so both are kept on the trial.
@@ -904,19 +910,23 @@ impl MemberEnd {
     /// stopped is never asked: its step stops.
     #[must_use]
     pub fn never_started(&self) -> bool {
-        self.tool_calls == 0 && self.error.as_deref().is_some_and(crate::retry::is_refusal)
+        self.tool_calls == 0
+            && (self.end == Some(TurnEndReason::RunAllowance)
+                || self.error.as_deref().is_some_and(crate::retry::is_refusal))
     }
 
     /// Read the member's end from its trace (JSON lines). `None` when the
     /// process wrote no end line, which means it did not finish.
     #[must_use]
     pub fn from_trace(trace: &str) -> Option<Self> {
-        trace
+        let mut end: Self = trace
             .lines()
             .rev()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .find(|line| line["kind"] == MEMBER_END_KIND)
-            .and_then(|line| serde_json::from_value(line).ok())
+            .and_then(|line| serde_json::from_value(line).ok())?;
+        end.model_calls = attempt_count::verified(trace);
+        Some(end)
     }
 }
 
@@ -1090,6 +1100,9 @@ impl Check {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberRun {
     pub role: String,
+    /// Distinct model dispatches in the host-verified attempt ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_calls: Option<u32>,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<TurnEndReason>,
@@ -1450,6 +1463,7 @@ pub struct ShepherdRunner {
     established: Presence,
     roster: Arc<Roster>,
     log: Mutex<TrialLog>,
+    spent: Mutex<call_budget::Spent>,
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     approved_checks: std::collections::BTreeMap<String, String>,
     /// The role each step named, by step id, resolved at approval (#3409
@@ -1652,6 +1666,7 @@ impl ShepherdRunner {
             established,
             roster,
             log: Mutex::default(),
+            spent: Mutex::default(),
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
             step_roles: std::collections::BTreeMap::new(),
@@ -1769,7 +1784,7 @@ impl ShepherdRunner {
         (log.lines().to_vec(), log.head())
     }
 
-    async fn seat(&self, seat: Seat<'_>, subject: &str) -> (MemberEnd, bool) {
+    async fn seat(&self, step: &Step<'_>, seat: Seat<'_>, subject: &str) -> (MemberEnd, bool) {
         let Seat {
             role,
             profile,
@@ -1787,7 +1802,7 @@ impl ShepherdRunner {
         let end = if member.stop_requested() {
             MemberEnd::default()
         } else {
-            self.host.run(seat, &mut member).await
+            self.metered_member(step, seat, &mut member).await
         };
         let stopped = member.stop_requested();
         member.set_model(&end.model);
@@ -2056,6 +2071,7 @@ impl ShepherdRunner {
         subject: &str,
     ) -> (MemberEnd, bool) {
         self.seat(
+            step,
             Seat {
                 role: "coder",
                 profile: self.coder_for(step.id),
@@ -2738,6 +2754,7 @@ impl ShepherdRunner {
         );
         let (reviewer, stopped) = self
             .seat(
+                step,
                 Seat {
                     role: "reviewer",
                     profile: &self.roles.reviewer,
@@ -2969,13 +2986,15 @@ struct Step<'a> {
     base: &'a str,
     verify: Option<&'a str>,
     member_check: Option<&'a str>,
+    team_calls: crate::CountBound,
+    step_calls: crate::CountBound,
     scope: Vec<&'a str>,
 }
 
 #[async_trait]
 impl FlockRunner for ShepherdRunner {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
-        self.dispatch_planned(op, args, caveats, &caveats.fs_write)
+        self.dispatch_planned(op, args, caveats, &caveats.fs_write, caveats.max_calls)
             .await
     }
 
@@ -2985,6 +3004,7 @@ impl FlockRunner for ShepherdRunner {
         args: &Value,
         caveats: &Caveats,
         host_write: &Scope<String>,
+        team_calls: crate::CountBound,
     ) -> Result<String, String> {
         if !newt_policy::caveats::permits_path(host_write, &self.host.root()) {
             return Err(format!(
@@ -3040,6 +3060,8 @@ impl FlockRunner for ShepherdRunner {
                     // stands in when it did not.
                     verify: verify.or_else(|| self.approved_checks.get(id).map(String::as_str)),
                     member_check: text("member_check"),
+                    team_calls,
+                    step_calls: caveats.max_calls,
                     scope: list("scope"),
                 };
                 match &self.script {
@@ -3102,6 +3124,7 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
         stopped,
         tokens_in: end.tokens_in,
         tokens_out: end.tokens_out,
+        model_calls: end.model_calls,
         tool_calls: end.tool_calls,
         write_calls: end.write_calls,
     }
@@ -3430,4 +3453,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:52 EST | Date: 2026-12-25

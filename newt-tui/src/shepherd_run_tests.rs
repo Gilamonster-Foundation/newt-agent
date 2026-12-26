@@ -78,6 +78,7 @@ impl MemberHost for Host {
             end: Some(newt_core::TurnEndReason::Completed),
             tokens_in: 1_200,
             tokens_out: 300,
+            model_calls: Some(1),
             tool_calls: 3,
             write_calls: 1,
             reply: "Looks right.".to_string(),
@@ -1688,3 +1689,5 @@ fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() 
     assert_eq!(routes.destinations[0], routes.destinations[1]);
     assert!(routes.destinations[0].is_some());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25

@@ -68,6 +68,8 @@ struct FakeHost {
     /// Told when a [`Checking::Hangs`] command has started waiting.
     hanging: tokio::sync::Notify,
     coder: Vec<Coder>,
+    /// Verified model calls or a missing attempt journal.
+    model_calls: Option<u32>,
     /// Optional per-step script, overriding the per-attempt coder script.
     step_coders: Vec<Coder>,
     /// Exit code of the acceptance command, per attempt.
@@ -174,6 +176,7 @@ impl FakeHost {
             roster: Arc::clone(roster),
             hanging: tokio::sync::Notify::new(),
             coder: vec![Coder::Writes("+one line\n")],
+            model_calls: Some(1),
             step_coders: Vec::new(),
             exits: vec![0],
             check_output: None,
@@ -336,6 +339,7 @@ impl MemberHost for FakeHost {
         }
         MemberEnd {
             model: format!("{}-model", seat.role),
+            model_calls: self.model_calls,
             end: Some(end),
             tokens_in: 1_000,
             tokens_out: 200,
@@ -2529,6 +2533,7 @@ fn a_member_end_round_trips_through_its_trace_line() {
         model: "served-model".to_string(),
         end: Some(TurnEndReason::RoundCap),
         tokens_in: 116_200,
+        model_calls: None,
         tokens_out: 4_100,
         tool_calls: 3,
         write_calls: 1,
@@ -3478,6 +3483,8 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
         base: "HEAD",
         verify: None,
         member_check: None,
+        team_calls: crate::CountBound::Unlimited,
+        step_calls: crate::CountBound::Unlimited,
         scope: vec![],
     };
     std::thread::scope(|scope| {
@@ -3505,6 +3512,8 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
     assert_eq!(said, ["a: attempt 2 of 3 not accepted: Not yet."]);
 }
 
+#[path = "shepherd_tests/call_limits.rs"]
+mod call_limits;
 #[path = "shepherd_tests/plan_limits.rs"]
 mod plan_limits;
 
@@ -3529,4 +3538,4 @@ async fn an_edit_only_leaf_leaves_the_approved_check_with_the_host() {
     assert!(state.repairs.iter().all(|&repair| !repair));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25
