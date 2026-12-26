@@ -503,13 +503,103 @@ async fn tab_strip_lists_agents_and_index_shows_one_panel() {
     );
 }
 
-/// W4 acceptance (BAT tier — a real store in a tempdir stands in for the
-/// box's shared db): a conversation written by ANOTHER writer becomes a
-/// followable read-only tab whose panel mirrors new turns; prompts are
-/// refused (D2: the running session stays the sole writer).
+/// #2611 I1. Opening a follow tab supplies no prompt authority, even
+/// when a caller includes a scope field. An offer must be issued separately.
 #[serial_test::serial(newt_web_env)]
 #[tokio::test(flavor = "multi_thread")]
-async fn store_follow_mirrors_a_conversation_read_only() {
+async fn a_follow_tab_cannot_send_a_prompt() {
+    let state = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    std::env::set_var("NEWT_WEB_STATE_DIR", state.path());
+    std::env::set_var("NEWT_WEB_WORKSPACE", ws.path());
+    let store = newt_core::ConversationStore::new(state.path(), ws.path(), 100).unwrap();
+    let id = store.create("observer", None).unwrap();
+    let app = app();
+    let form = format!(
+        "conv_id={id}&title=observer&workspace={}&scope=mirror-inject",
+        urlencode(&ws.path().to_string_lossy())
+    );
+    let (status, panel) = req(&app, "POST", "/follow", Some(&form)).await;
+    assert_eq!(status, StatusCode::OK);
+    for body in [
+        panel,
+        req(&app, "GET", "/?tab=1", None).await.1,
+        req(&app, "GET", "/agents/1/panel", None).await.1,
+    ] {
+        assert!(!body.contains("/agents/1/prompt"));
+        assert!(body.contains("Read only"));
+    }
+    assert_eq!(
+        req(&app, "POST", "/agents/1/prompt", Some("text=not+approved"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(store.take_injected_prompt(&id).unwrap().is_none());
+    assert!(req(&app, "GET", "/agents/1/pending", None)
+        .await
+        .1
+        .is_empty());
+    assert_eq!(
+        req(
+            &app,
+            "POST",
+            "/agents/1/decision",
+            Some("request_id=missing&verdict=allow_once")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    std::env::remove_var("NEWT_WEB_STATE_DIR");
+    std::env::remove_var("NEWT_WEB_WORKSPACE");
+}
+
+/// #2611 I1. A follow does not expand the audience of an offer.
+#[serial_test::serial(newt_web_env)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_offer_stays_with_the_terminal() {
+    let state = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let app = app();
+    let (store, conv, offered) =
+        seed_followed_pending_decision(&app, state.path(), ws.path()).await;
+    let definition = store
+        .pending_interaction_offer(&conv)
+        .unwrap()
+        .unwrap()
+        .definition()
+        .unwrap();
+    assert!(store.cancel_interaction_offer(&conv, &offered).unwrap());
+    let id = store
+        .publish_interaction_offer(
+            &conv,
+            &definition,
+            newt_core::OfferDanger::High,
+            &[newt_core::Audience::Terminal],
+        )
+        .unwrap();
+    assert!(req(&app, "GET", "/agents/1/pending", None)
+        .await
+        .1
+        .is_empty());
+    let (status, _) = req(
+        &app,
+        "POST",
+        "/agents/1/decision",
+        Some(&format!("request_id={id}&verdict=allow_once")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(store.cancel_interaction_offer(&conv, &id).unwrap());
+    clear_web_env();
+}
+
+/// W4 and #2611 I1. Only an operator-approved local hub can submit to a
+/// follow. The running session owns every turn and revocation is immediate.
+#[serial_test::serial(newt_web_env)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_checks_its_signed_grant_again_at_submission() {
     let state = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
     std::env::set_var("NEWT_WEB_STATE_DIR", state.path());
@@ -522,7 +612,31 @@ async fn store_follow_mirrors_a_conversation_read_only() {
         .append_turn(&conv, "hello from the terminal", "hi from the model")
         .unwrap();
 
-    let app = app();
+    let config = state.path().join("config.toml");
+    let identity = state.path().join("identity.pem");
+    let user = agent_mesh_core::UserKey::generate();
+    user.save(&identity).unwrap();
+    let hub = newt_mesh::dock_agent(&user, newt_mesh::DockRole::Hub, "fixture").public_bytes();
+    let fp = newt_core::dock_registry::agent_fingerprint_of_pubkey(&hub);
+    let paths = (config.clone(), identity.clone());
+    use newt_core::dock_registry::DockScope;
+    assert_eq!(dock::local_scope_for(Some(&paths), &hub), DockScope::Mirror);
+    newt_core::dock_registry::approve_dock_with_identity(
+        &config,
+        &identity,
+        &fp,
+        "local",
+        &hex_lower(&hub),
+        DockScope::MirrorInject,
+        "review-1",
+    )
+    .unwrap();
+    assert_eq!(
+        dock::local_scope_for(Some(&paths), &[55; 32]),
+        DockScope::Mirror
+    );
+    let reg = Registry::new(move || dock::local_scope_for(Some(&paths), &hub));
+    let app = app_with_registry(None, Arc::new(reg));
     // The sessions section lists it.
     let (_, body) = req(&app, "GET", "/", None).await;
     assert!(body.contains("terminal session"), "session listed: {body}");
@@ -556,6 +670,13 @@ async fn store_follow_mirrors_a_conversation_read_only() {
         .unwrap()
         .expect("the attach prompt was enqueued");
     assert_eq!(taken.body, "please fix it");
+    newt_core::dock_registry::revoke_dock_with_identity(&config, &identity, &fp).unwrap();
+    let (status, _) = req(&app, "POST", "/agents/1/prompt", Some("text=revoked")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(store.take_injected_prompt(&conv).unwrap().is_none());
+    let (_, panel) = req(&app, "GET", "/agents/1/panel", None).await;
+    assert!(panel.contains("Read only"));
+    assert!(!panel.contains("/agents/1/prompt"));
     // …and the web wrote NO turn — the transcript is unchanged (D2).
     assert_eq!(
         store.load(&conv).unwrap().turns.len(),
@@ -2185,4 +2306,4 @@ async fn run_server_serves_healthz_before_init_completes() {
     server.abort();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26

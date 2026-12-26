@@ -15,6 +15,7 @@
 # Requires: tmux, node, and a built `newt` + `newt-web`. Exits non-zero on any
 # failed assertion so it can gate CI or a pre-merge check.
 set -uo pipefail
+umask 077
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NEWT_BIN="${NEWT_BIN:-$HOME/bin/newt}"
@@ -62,15 +63,51 @@ tui_capture() { tmux capture-pane -t "$1" -p 2>/dev/null; }
 tui_wait()    { local sess="$1" pat="$2" n="${3:-30}"; for _ in $(seq 1 "$n"); do wait_ms 0.5; tui_capture "$sess" | grep -q "$pat" && return 0; done; return 1; }
 tui_send()    { tmux send-keys -t "$1" "$2" C-m; }
 
+# Confirm only the disposable peer named on this prompt, after comparing
+# the complete six-word display with what the peer printed on startup.
+approve_fixture() {
+  local expected="$1" label="$2" shown
+  tui_wait "$CSESS" 'approve dock with' 60 || { bad "no approval prompt for $label"; exit 1; }
+  shown="$(tui_capture "$CSESS" | sed -nE 's/^ *key words +: ([a-z ]+)$/\1/p')"
+  if [[ ! "$expected" =~ ^[a-z]+(\ [a-z]+){5}$ ]] || [ "$shown" != "$expected" ] ||
+     ! tui_capture "$CSESS" | grep -Fq "approve dock with \`$label\`"; then
+    bad "approval did not match $label and its six words"
+    exit 1
+  fi
+  ok "approval shows all six words for $label"
+  tmux send-keys -t "$CSESS" y C-m
+  for _ in $(seq 1 60); do
+    tmux has-session -t "$CSESS" 2>/dev/null || return 0
+    wait_ms 0.2
+  done
+  bad "approval for $label did not finish"
+  exit 1
+}
+
 start_tui() { # start_tui <tmux-session> <cfg-dir> <ws-dir>
   local sess="$1" cfg="$2" ws="$3"
   mkdir -p "$cfg" "$ws"
-  tmux new-session -d -s "$sess" -x 120 -y 40
-  tmux send-keys -t "$sess" \
-    "cd '$ws' && NEWT_CONFIG_DIR='$cfg' NEWT_DGX_OLLAMA_URL='$STUB_URL' '$NEWT_BIN' 2>&1 | tee '$cfg/tui.log'" C-m
-  tui_wait "$sess" 'start coder' 20 || { echo "newt ($sess) never showed the splash"; tui_capture "$sess"; exit 2; }
-  tmux send-keys -t "$sess" Enter          # dismiss the splash → chat
-  tui_wait "$sess" '❯' 30 || { echo "newt ($sess) never reached the chat prompt"; tui_capture "$sess"; exit 2; }
+  # Provision the local stub before startup. First-run setup can also
+  # display a prompt, but it is not the chat input.
+  cat > "$cfg/config.toml" <<TOML
+default_backend = "fixture"
+[[backends]]
+name = "fixture"
+endpoint = "$STUB_URL"
+model = "stub:latest"
+kind = "ollama"
+[tui.permissions]
+preset = "read_only"
+prompt = false
+extra_exec = []
+net = []
+TOML
+  # #2611. Keep stdout on the actual terminal. A pipe selects plain
+  # chat, and splash preferences are independent of docking.
+  tmux new-session -d -s "$sess" -x 120 -y 40 -c "$ws" \
+    -e "NEWT_CONFIG_DIR=$cfg" -e NEWT_NO_MODEL_PULL=1 \
+    "$NEWT_BIN" --no-splash || exit 2
+  tui_wait "$sess" '❯' 60 || { echo "newt ($sess) never reached the chat prompt"; tui_capture "$sess"; exit 2; }
 }
 
 # --- web (newt-web cockpit) ------------------------------------------------
@@ -79,6 +116,19 @@ start_tui() { # start_tui <tmux-session> <cfg-dir> <ws-dir>
 WEB_PORT=""; WEB_PID=""; PEER2_PORT=""; PEER2_PID=""; HUB_PORT=""; HUB_PID=""; DOCK_PEERS=""
 MESH_PUBKEY=""; MESH_PORT=""; GHUB_PORT=""; GHUB_PID=""
 _wait_web() { local port="$1" what="$2" log="$3"; for _ in $(seq 1 40); do wait_ms 0.3; curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0; done; echo "newt-web ($what) never became ready"; cat "$log"; exit 2; }
+# HTTP starts before mesh initialization. Wait for the host or client
+# needed by this step, even when /healthz answered immediately.
+wait_for_dock() {
+  local log="$1" marker="$2" pid="$3"
+  for _ in $(seq 1 100); do
+    grep -Fq "$marker" "$log" && return 0
+    kill -0 "$pid" 2>/dev/null || break
+    wait_ms 0.2
+  done
+  bad "dock startup did not report $marker"
+  exit 2
+}
+
 start_web() { # peer 1, shares the peer-1 store; ALSO exposes over the mesh
   WEB_PORT="$(free_port)"
   # This peer is the mesh RESPONDER for the mechanics + hub-side-ceremony tests.
@@ -91,8 +141,7 @@ start_web() { # peer 1, shares the peer-1 store; ALSO exposes over the mesh
     NEWT_WEB_MESH_BIND="0" NEWT_INSECURE_DOCK_NO_APPROVAL=1 \
     "$WEB_BIN" > "$WORK/web.log" 2>&1 &
   WEB_PID=$!; _wait_web "$WEB_PORT" peer1 "$WORK/web.log"
-  # The mesh responder binds before the HTTP server accepts, so its line is in
-  # the log by now: "mesh dock service on udp/<port> (agent …, pubkey <hex>)".
+  wait_for_dock "$WORK/web.log" 'dock key words:' "$WEB_PID"
   MESH_PORT="$(grep -oE 'udp/[0-9]+' "$WORK/web.log" | head -1 | cut -d/ -f2)"
   # The SERVICE line's key: since #2613 the dial client logs its own `hub pubkey`
   # first, and dialing/approving that key fails the handshake (UnknownIssuer).
@@ -117,6 +166,7 @@ start_hub() { # docks whatever is in DOCK_PEERS
     NEWT_WEB_DOCK_PEERS="$DOCK_PEERS" \
     "$WEB_BIN" > "$WORK/hub.log" 2>&1 &
   HUB_PID=$!; _wait_web "$HUB_PORT" hub "$WORK/hub.log"
+  wait_for_dock "$WORK/hub.log" 'mesh dock dial client bound' "$HUB_PID"
 }
 # A hub that ENFORCES the approved-dock registry (requirement 5): it will only
 # dial a mesh peer the operator has approved via `newt dock approve`.
@@ -130,6 +180,7 @@ start_gated_hub() {
     NEWT_WEB_DOCK_PEERS="meshpeer=mesh:$MESH_PUBKEY@127.0.0.1:$MESH_PORT" \
     "$WEB_BIN" > "$WORK/ghub.log" 2>&1 &
   GHUB_PID=$!; _wait_web "$GHUB_PORT" ghub "$WORK/ghub.log"
+  wait_for_dock "$WORK/ghub.log" 'mesh dock dial client bound' "$GHUB_PID"
 }
 ghub_get() { curl -fsS "http://127.0.0.1:$GHUB_PORT$1"; }
 hub_get() { curl -fsS "http://127.0.0.1:$HUB_PORT$1"; }
@@ -177,6 +228,19 @@ main() {
   FOLLOW="$(web_post /follow --data-urlencode "conv_id=$CONV" --data-urlencode "title=hello from the driver" --data-urlencode "workspace=$WSP")"
   AID="$(printf '%s' "$FOLLOW" | grep -oE '/agents/[0-9]+/' | head -1 | grep -oE '[0-9]+')"
   [ -n "$AID" ] && ok "web follow/attach created a tab (agent $AID)" || bad "follow did not create a tab"
+  code="$(browser_post "$WEB_PORT" "/agents/$AID/prompt" -s -o /dev/null -w '%{http_code}' --data-urlencode "text=MIRROR_ONLY")"
+  [ "$code" = "403" ] && ok "the default mirror refuses injection" || bad "unapproved follow returned $code"
+  # The disposable hub can inject only after the same signed ceremony
+  # used by Dock. A transport fixture setting confers no browser grant.
+  local_key="$(grep -oE 'hub pubkey [0-9a-f]{64}' "$WORK/web.log" | head -1 | awk '{print $3}')"
+  local_words="$(sed -nE 's/.*hub pubkey [0-9a-f]{64}, words: ([a-z ]+)\)$/\1/p' "$WORK/web.log" | head -1)"
+  tmux new-session -d -s "$CSESS" -x 200 -y 50 -c "$WORK/ws" \
+    "$NEWT_BIN" --config "$WORK/cfg/config.toml" dock approve \
+    --operator-key-path "$WORK/cfg/identity.pem" --pubkey "$local_key" \
+    --label local-web --scope mirror-inject || exit 2
+  approve_fixture "$local_words" local-web
+  FOLLOW="$(web_post /follow --data-urlencode "conv_id=$CONV" --data-urlencode "title=authorized" --data-urlencode "workspace=$WSP")"
+  AID="$(printf '%s' "$FOLLOW" | grep -oE '/agents/[0-9]+/' | head -1 | grep -oE '[0-9]+')"
   code="$(browser_post "$WEB_PORT" "/agents/$AID/prompt" -s -o /dev/null -w '%{http_code}' --data-urlencode "text=INJECTED_VIA_WEB run the tests")"
   [ "$code" = "204" ] && ok "inject accepted (204)" || bad "inject returned $code"
   [ "$(store_inbox "$WORK/cfg")" -ge 1 ] && ok "inbox row landed in the shared store" || bad "no inbox row"
@@ -187,10 +251,10 @@ main() {
     ok "TUI consumed the inject WHILE IDLE — Phase 1b is live"
   else
     skip "TUI did NOT consume the inject while idle (pre-1b: only drains at a turn boundary)"
-    tui_send "$SESS" ""   # a keypress triggers the turn-boundary drain
+    tui_send "$SESS" "/dock status"   # an empty Enter stays in the editor
     tui_wait "$SESS" 'echo: INJECTED_VIA_WEB' 30 \
-      && ok "…and the inject is consumed after a keypress (baseline mirror+inject works)" \
-      || bad "inject never consumed even after a keypress"
+      && ok "the terminal consumes the prompt at the next turn boundary" \
+      || bad "the terminal did not consume the prompt at the turn boundary"
   fi
 
   say "DOCK (MVP, HTTP transport): the peer exposes /api/sessions"
@@ -246,7 +310,7 @@ main() {
   [ "$(store_inbox "$WORK/cfg")" -ge 2 ] \
     && ok "the inject landed in the REMOTE peer's store inbox (the hub only enqueued)" \
     || bad "remote inbox did not receive the dock inject"
-  tui_send "$SESS" ""   # nudge the remote TUI to drain its inbox
+  tui_send "$SESS" "/dock status"   # cross a turn boundary without a model call
   tui_wait "$SESS" 'echo: DOCK_INJECT' 30 \
     && ok "the REMOTE host ran the injected prompt (it — not the hub — wrote the turn)" \
     || bad "remote did not run the dock inject"
@@ -260,7 +324,7 @@ main() {
   say "UNDOCK / kill-switch (req 7: the TUI forcibly stops exposing to any hub)"
   # Driven through the REAL TUI slash command — `/dock disable` writes the marker
   # the co-located newt-web + its mesh responder both honor (shared config dir).
-  if tui_send "$SESS" "/dock disable" && tui_wait "$SESS" 'DISABLED' 15; then
+  if tui_send "$SESS" "/dock disable" && tui_wait "$SESS" 'DISABLED' 60; then
     ok "the TUI '/dock disable' command runs (req-7 kill-switch surface)"
   else
     bad "the TUI '/dock disable' command did not confirm"
@@ -310,24 +374,12 @@ main() {
     #    approve pane shows must be the SAME words the peer's own newt-web printed
     #    when it bound its dock service — a genuine cross-check (both derive from
     #    the shared pubkey), not a one-sided mnemonic.
-    PEER_WORD="$(grep -oE 'dock key words: [a-z]+' "$WORK/web.log" | head -1 | awk '{print $4}')"
-    tmux new-session -d -s "$CSESS" -x 200 -y 50 \
-      "'$NEWT_BIN' --config '$WORK/ghub/config.toml' dock approve --operator-key-path '$WORK/ghub/identity.pem' --pubkey '$MESH_PUBKEY' --label meshpeer; echo CEREMONY_EXIT=\$? >> '$WORK/ghub/approve.out'"
-    # The confirm is the shared choice picker ("[y]es, approve it"), not a y/N line.
-    if tui_wait "$CSESS" 'approve dock with' 20; then
-      tui_capture "$CSESS" | grep -q 'key words' \
-        && ok "approve shows the peer pubkey's 6-word mnemonic" \
-        || bad "approve did not display the key words"
-      if [ -n "$PEER_WORD" ] && tui_capture "$CSESS" | grep -q "$PEER_WORD"; then
-        ok "the approve words MATCH the peer's own newt-web display (real cross-check, not one-sided)"
-      else
-        bad "approve words did not match the peer's printed key words"
-      fi
-      tmux send-keys -t "$CSESS" 'y' C-m
-      tui_wait "$CSESS" 'CEREMONY_EXIT=0' 15 || wait_ms 1.0
-    else
-      bad "approve did not reach the confirm prompt"
-    fi
+    peer_words="$(sed -nE 's/.*dock key words: ([a-z ]+)$/\1/p' "$WORK/web.log" | head -1)"
+    tmux new-session -d -s "$CSESS" -x 200 -y 50 -c "$WORK/ws" \
+      "$NEWT_BIN" --config "$WORK/ghub/config.toml" dock approve \
+      --operator-key-path "$WORK/ghub/identity.pem" --pubkey "$MESH_PUBKEY" \
+      --label meshpeer || exit 2
+    approve_fixture "$peer_words" meshpeer
     "$NEWT_BIN" --config "$WORK/ghub/config.toml" dock list --operator-key-path "$WORK/ghub/identity.pem" 2>/dev/null | grep -q 'meshpeer' \
       && ok "the signed approval is recorded (newt dock list shows meshpeer)" \
       || bad "the approval was not recorded in the registry"
@@ -341,7 +393,7 @@ main() {
     # 4. `/undock all` re-closes the gate (req 7). Terminal-gated, so drive it
     #    through a real TTY too.
     tmux kill-session -t "$CSESS" 2>/dev/null || true
-    tmux new-session -d -s "$CSESS" -x 200 -y 50 \
+    tmux new-session -d -s "$CSESS" -x 200 -y 50 -c "$WORK/ws" \
       "'$NEWT_BIN' --config '$WORK/ghub/config.toml' dock revoke-all --operator-key-path '$WORK/ghub/identity.pem'; echo REVOKE_EXIT=\$? >> '$WORK/ghub/approve.out'"
     tui_wait "$CSESS" 'revoke ALL live docks' 15 && tmux send-keys -t "$CSESS" 'y' C-m
     tui_wait "$CSESS" 'REVOKE_EXIT=' 15 || wait_ms 1.0
@@ -362,3 +414,5 @@ main() {
   [ "$FAIL" -eq 0 ]
 }
 main "$@"
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26

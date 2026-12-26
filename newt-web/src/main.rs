@@ -161,7 +161,10 @@ fn app() -> Router {
 /// `/healthz` behind that trusted identity header (fail-closed, #1355); `None`
 /// leaves the surface open — the loopback-dev + fully-mocked-test posture.
 fn app_with_auth(auth_header: Option<String>) -> Router {
-    let reg = Arc::new(Registry::default());
+    app_with_registry(auth_header, Arc::new(Registry::default()))
+}
+
+fn app_with_registry(auth_header: Option<String>, reg: Arc<Registry>) -> Router {
     // Resolved ONCE, at composition, not per request — the same reason
     // `normalized_auth_header` is pure: an env read on the hot path is a read
     // that races whatever a parallel test is writing, and #1853's lock covers
@@ -278,7 +281,7 @@ async fn spawn_agent(
         id,
         &form.name,
         &form.model,
-        false,
+        None,
         &agents::Snapshot::default(),
         &csrf_of(&headers),
     );
@@ -294,11 +297,11 @@ async fn agent_panel_route(
     headers: axum::http::HeaderMap,
 ) -> Result<Html<String>, StatusCode> {
     let agents = reg.list();
-    let (aid, name, model, readonly, snap) = agents
+    let (aid, name, model, scope, snap) = agents
         .iter()
         .find(|(aid, ..)| *aid == id)
         .ok_or(StatusCode::NOT_FOUND)?;
-    let panel = shell::agent_panel(*aid, name, model, *readonly, snap, &csrf_of(&headers));
+    let panel = shell::agent_panel(*aid, name, model, *scope, snap, &csrf_of(&headers));
     let strip = shell::tab_strip(&agents, Some(id));
     Ok(Html(format!("{panel}\n{strip}")))
 }
@@ -308,12 +311,8 @@ struct PromptForm {
     text: String,
 }
 
-/// POST /agents/:id/prompt — submit a prompt. For a followed (attach) tab this
-/// INJECTS into the running session's store inbox (A3/W6) — the web never
-/// writes a turn, so the running session stays the sole writer (D2); the mirror
-/// shows the result once that session consumes it. For a pump-backed spawned
-/// agent it drives the in-process driver. 204 either way (the SSE stream
-/// carries the visible effect), 404 for an unknown agent.
+/// A scratch tab can prompt its own driver. A follow may enqueue only
+/// with a live injection grant. The owning session writes the turn.
 async fn prompt_agent(
     State(reg): State<Arc<Registry>>,
     Path(id): Path<u64>,
@@ -321,6 +320,9 @@ async fn prompt_agent(
     Form(form): Form<PromptForm>,
 ) -> axum::response::Response {
     if let Some(attach) = reg.attach_of(id) {
+        if !reg.current_scope(&attach).allows_inject() {
+            return (StatusCode::FORBIDDEN, "This follow is read only").into_response();
+        }
         let (state, _) = store_paths();
         let text = form.text;
         let injected = tokio::task::spawn_blocking(move || {
@@ -365,10 +367,21 @@ async fn pending_decision_route(
     .await
     .ok()
     .flatten();
-    Html(match pending {
-        Some(p) => shell::pending_permission_card(id, &p, &csrf_of(&headers)),
-        None => String::new(),
-    })
+    // A separate, explicitly issued Web offer can be answered by the
+    // operator on a read-only follow. Merely observing it grants nothing.
+    Html(
+        match pending.filter(|offer| {
+            offer.instance().is_some_and(|instance| {
+                instance
+                    .responder_policy
+                    .audiences
+                    .contains(&newt_core::Audience::Web)
+            })
+        }) {
+            Some(p) => shell::pending_permission_card(id, &p, &csrf_of(&headers)),
+            None => String::new(),
+        },
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -863,7 +876,12 @@ async fn follow_session(
         id,
         &form.title,
         "follow",
-        true,
+        Some(
+            reg.attach_of(id)
+                .map_or(newt_core::dock_registry::DockScope::Mirror, |a| {
+                    reg.current_scope(&a)
+                }),
+        ),
         &agents::Snapshot::default(),
         &csrf_of(&headers),
     );
@@ -929,7 +947,7 @@ async fn init_mesh_dock() -> Option<newt_mesh::NewtDockService> {
                     client.local_port()
                 );
             }
-            dock::set_dock_client(std::sync::Arc::new(client));
+            dock::set_dock_client(std::sync::Arc::new(client), hub_pubkey);
             // Stable across restarts now (K8.4), so a host can approve it once:
             // `newt dock approve` there takes this pubkey and shows these words.
             eprintln!(
@@ -1027,4 +1045,4 @@ async fn main() {
 #[path = "main_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26

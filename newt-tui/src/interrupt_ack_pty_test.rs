@@ -76,6 +76,8 @@ fn interrupt_ack_child() {
     );
 }
 
+/// #2010: each live press changes the grid. The last report can still be
+/// in the PTY reader when the child exits, even after the fourth frame.
 #[test]
 fn every_interrupt_press_changes_the_grid_while_the_turn_still_runs() {
     let pty = Pty::open();
@@ -130,10 +132,14 @@ fn every_interrupt_press_changes_the_grid_while_the_turn_still_runs() {
     pty.type_in("\u{3}");
     let status =
         wait_for_child(&mut child, EXIT_TIMEOUT).expect("the child exited within the timeout");
-    transcript.push_str(&pty.screen());
+    // The exit status only covers the writer. Join the reader before
+    // deciding whether the child reported all four presses.
+    transcript.push_str(&pty.screen_to_eof());
+    assert!(status.success(), "child failed: {status:?}\n{transcript}");
     assert!(
-        status.success() && transcript.contains(&format!("{TAG} presses=4 cancel=true")),
-        "the child's turn did not see all three presses: {status:?}\ngrid:\n{grid}\n\
-         transcript:\n{transcript}"
+        transcript.contains(&format!("{TAG} presses={RELEASE_PRESS} cancel=true")),
+        "missing interrupt report after release\ngrid:\n{grid}\ntranscript:\n{transcript}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:50 EST | Date: 2026-12-26

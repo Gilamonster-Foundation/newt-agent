@@ -19,6 +19,7 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
+use newt_core::dock_registry::DockScope;
 use serde::{Deserialize, Serialize};
 
 /// One remote session (the wire twin of `newt_mesh::DockSessionInfo` and of a
@@ -87,15 +88,35 @@ impl DockPeer {
 }
 
 // ── the shared mesh dial client (bound once at startup) ─────────────────────
-static DOCK_CLIENT: OnceLock<Arc<newt_mesh::DockClient>> = OnceLock::new();
+static DOCK_CLIENT: OnceLock<(Arc<newt_mesh::DockClient>, [u8; 32])> = OnceLock::new();
 
 /// Install the process-wide mesh dial client (called once at startup when the
 /// operator identity is available). A second call is ignored.
-pub(crate) fn set_dock_client(client: Arc<newt_mesh::DockClient>) {
-    let _ = DOCK_CLIENT.set(client);
+pub(crate) fn set_dock_client(client: Arc<newt_mesh::DockClient>, hub: [u8; 32]) {
+    let _ = DOCK_CLIENT.set((client, hub));
 }
 fn dock_client() -> Option<Arc<newt_mesh::DockClient>> {
-    DOCK_CLIENT.get().cloned()
+    DOCK_CLIENT.get().map(|(client, _)| Arc::clone(client))
+}
+
+/// A local follow represents this running hub. Only a live, signed
+/// registry entry for its exact key can permit injection. The raw mesh
+/// transport's development setting has no bearing on a browser grant.
+pub(crate) fn local_scope() -> DockScope {
+    DOCK_CLIENT.get().map_or(DockScope::Mirror, |(_, key)| {
+        local_scope_for(DOCK_IDENTITY.get(), key)
+    })
+}
+
+pub(crate) fn local_scope_for(
+    identity: Option<&(std::path::PathBuf, std::path::PathBuf)>,
+    hub: &[u8; 32],
+) -> DockScope {
+    if check_dock_approval(true, identity, hub, DockOp::Inject).is_ok() {
+        DockScope::MirrorInject
+    } else {
+        DockScope::Mirror
+    }
 }
 
 // ── the approved-dock gate (requirement 5) ──────────────────────────────────
@@ -829,4 +850,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26

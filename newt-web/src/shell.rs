@@ -497,7 +497,7 @@ pub(crate) fn agent_panel(
     id: u64,
     name: &str,
     model: &str,
-    readonly: bool,
+    scope: Option<newt_core::dock_registry::DockScope>,
     snap: &Snapshot,
     csrf: &str,
 ) -> String {
@@ -514,20 +514,23 @@ pub(crate) fn agent_panel(
 </form>"##
         )
     };
-    let body = if readonly {
-        // A3/W6: a followed tab injects into the running session's inbox
-        // (D2 — it stays the writer; the mirror shows the reply once the
-        // session consumes it). Same POST target; the route routes it.
+    let body = if let Some(scope) = scope {
+        let control = if scope.allows_inject() {
+            format!(
+                r#"<p class="empty inject-note">This prompt injects into the running session.</p>{}"#,
+                prompt_form(
+                    &format!("/agents/{id}/prompt"),
+                    "inject a prompt…",
+                    "inject"
+                )
+            )
+        } else {
+            r#"<p class="empty inject-note">Read only · Send prompts directly to the running session.</p>"#.to_string()
+        };
         format!(
             r##"<div id="pending-{id}" hx-get="/agents/{id}/pending" hx-trigger="load, every 2s" hx-swap="innerHTML"></div>
 <noscript><p class="inject-note"><a href="/agents/{id}/pending">check for a pending permission request</a></p></noscript>
-<p class="empty inject-note">→ injects into the running session (it stays the writer — D2)</p>
-{form}"##,
-            form = prompt_form(
-                &format!("/agents/{id}/prompt"),
-                "inject a prompt…",
-                "inject"
-            )
+{control}"##
         )
     } else {
         prompt_form(&format!("/agents/{id}/prompt"), "prompt…", "send")
@@ -554,12 +557,9 @@ pub(crate) fn agent_panel(
 /// registry. Switching tabs replaces the panel, which closes the old panel's
 /// EventSource (its transcript node vanishes) and opens the new one — the
 /// per-view attach/detach the ladder asks for.
-pub(crate) fn tab_strip(
-    agents: &[(u64, String, String, bool, Snapshot)],
-    active: Option<u64>,
-) -> String {
+pub(crate) fn tab_strip(agents: &[crate::agents::Tab], active: Option<u64>) -> String {
     let mut out = String::from(r#"<nav id="tabs" aria-label="agents" hx-swap-oob="true">"#);
-    for (id, name, _model, readonly, snap) in agents {
+    for (id, name, _model, scope, snap) in agents {
         // A tab switch is NAVIGATION, so it is an anchor. `hx-get` swaps the
         // panel in place when HTMX is present; `href` loads the same tab as a
         // page when it is not. A <button> with only `hx-get` was inert without
@@ -571,7 +571,7 @@ pub(crate) fn tab_strip(
         };
         let dot = if snap.busy {
             "● "
-        } else if *readonly {
+        } else if scope.is_some() {
             "◫ "
         } else {
             ""
@@ -670,8 +670,8 @@ pub(crate) async fn index(
         .or_else(|| agents.first().map(|(id, ..)| *id));
     let strip = tab_strip(&agents, active).replace(r#" hx-swap-oob="true""#, ""); // in-page render, not OOB
     let panel = match agents.iter().find(|(id, ..)| Some(*id) == active) {
-        Some((id, name, model, readonly, snap)) => {
-            agent_panel(*id, name, model, *readonly, snap, &csrf)
+        Some((id, name, model, scope, snap)) => {
+            agent_panel(*id, name, model, *scope, snap, &csrf)
         }
         None => r#"<p class="empty">No agent open. Attach a session or start a scratch agent from the sidebar.</p>"#.to_string(),
     };
@@ -948,7 +948,7 @@ mod tests {
     /// inline is the point of the move.
     #[test]
     fn live_panel_declares_its_stream_without_inline_script() {
-        let panel = agent_panel(7, "a", "m", false, &Snapshot::default(), "tok");
+        let panel = agent_panel(7, "a", "m", None, &Snapshot::default(), "tok");
         assert!(
             panel.contains(r#"data-agent-stream="/agents/7/events""#),
             "the panel must declare its stream as data: {panel}"
@@ -1605,4 +1605,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26

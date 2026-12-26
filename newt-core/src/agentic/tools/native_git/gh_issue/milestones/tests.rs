@@ -1,5 +1,8 @@
 //! Script the transport below the parser and approval boundary. No live writes.
 use super::*;
+use newt_policy::permissions::{
+    ChoiceSpec, HumanQuestionOutcome, PermissionDecision, PermissionRequest,
+};
 use serde_json::json;
 use std::collections::VecDeque;
 
@@ -7,14 +10,14 @@ const CMD: &str = "gh issue edit 7 11 19 --milestone 'Release 9' 2>&1";
 const REPO: &str = "Owner/Repo";
 
 fn milestone(number: u64, title: &str) -> Value {
-    json!({"number":number, "id": 123456, "title":title, "state":"open",
+    json!({"number":number, "id": number + 500, "title":title, "state":"open",
         "html_url": format!("https://github.com/{REPO}/milestone/{number}")})
 }
 fn target() -> Value {
     milestone(4, "Release 9")
 }
 fn issue(number: u64, milestone: Value) -> Value {
-    json!({"number":number, "milestone":milestone, "state":"closed",
+    json!({"number":number, "id": number + 1000, "milestone":milestone, "state":"closed",
         "html_url":format!("https://github.com/{REPO}/issues/{number}")})
 }
 
@@ -62,17 +65,55 @@ fn edits_accept_only_one_explicit_batch_and_no_other_fields() {
     assert!(Draft::parse(&format!("gh issue edit {many} -m r")).is_err());
 }
 
+struct Review {
+    answer: HumanQuestionOutcome,
+    prompts: Vec<String>,
+}
+
+impl PermissionGate for Review {
+    fn ask_dependency_fetch(&mut self, _: &Caveats, _: &PermissionRequest) -> PermissionDecision {
+        panic!("unexpected dependency fetch")
+    }
+
+    fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+        panic!("ordinary tool access cannot approve a batch")
+    }
+
+    fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+        panic!("the approval needs a named choice")
+    }
+
+    fn ask_choice(&mut self, question: &str, choices: &[ChoiceSpec]) -> HumanQuestionOutcome {
+        assert_eq!(
+            choices.iter().map(|c| c.id).collect::<Vec<_>>(),
+            ["allow_once", "deny"]
+        );
+        self.prompts.push(question.to_owned());
+        self.answer.clone()
+    }
+}
+
 struct Trace {
     review: Vec<String>,
     writes: Vec<String>,
+    requests: Vec<String>,
     report: String,
     result: Result<(), Failure>,
 }
 
-async fn run(allow: bool, replies: Vec<Value>) -> Trace {
+async fn approve(replies: Vec<Value>) -> Trace {
+    run_with_answer(HumanQuestionOutcome::Answer("allow_once".into()), replies).await
+}
+
+async fn run_with_answer(answer: HumanQuestionOutcome, replies: Vec<Value>) -> Trace {
     let mut replies = VecDeque::from(replies);
-    let (mut review, mut writes, mut report) = (vec![], vec![], String::new());
+    let mut review = Review {
+        answer,
+        prompts: vec![],
+    };
+    let (mut writes, mut report) = (vec![], String::new());
     let client = issue_client().unwrap();
+    let mut requests = vec![];
     let mut forge = Forge {
         repo: REPO,
         client: &client,
@@ -81,6 +122,7 @@ async fn run(allow: bool, replies: Vec<Value>) -> Trace {
             assert_eq!(url.scheme(), "https");
             assert_eq!(url.host_str(), Some("api.github.com"));
             let path = url.path().strip_prefix("/repos/Owner/Repo/").unwrap();
+            requests.push(format!("{} {path}", request.method()));
             match *request.method() {
                 Method::GET => {
                     assert!(request.body().is_none());
@@ -112,17 +154,15 @@ async fn run(allow: bool, replies: Vec<Value>) -> Trace {
     let result = forge
         .apply(
             Draft::parse(CMD).unwrap(),
-            |question| {
-                review.push(question.to_owned());
-                allow
-            },
+            |question| gh_merge::confirm(&mut review, question),
             &mut report,
         )
         .await;
     assert!(replies.is_empty(), "unused script entries: {replies:?}");
     Trace {
-        review,
+        review: review.prompts,
         writes,
+        requests,
         report,
         result,
     }
@@ -144,10 +184,15 @@ async fn one_review_shows_all_transitions_including_moves_and_skips_unchanged() 
         target(),
         script[1].clone(),
         script[2].clone(),
+        script[3].clone(),
         issue(7, target()),
+        issue(7, target()),
+        target(),
+        script[2].clone(),
+        issue(11, target()),
         issue(11, target()),
     ]);
-    let trace = run(true, script).await;
+    let trace = approve(script).await;
     assert_eq!(trace.result, Ok(()));
     assert_eq!(trace.review.len(), 1);
     let review = &trace.review[0];
@@ -158,23 +203,48 @@ async fn one_review_shows_all_transitions_including_moves_and_skips_unchanged() 
     assert!(review.contains("#19    \"Release 9\" (#4) -> \"Release 9\" (#4) (unchanged)"));
     assert_eq!(trace.writes, ["issues/7", "issues/11"]);
     assert!(trace.report.contains("#19 unchanged"));
+    assert_eq!(
+        trace.requests,
+        [
+            "GET milestones",
+            "GET issues/7",
+            "GET issues/11",
+            "GET issues/19",
+            "GET milestones/4",
+            "GET issues/7",
+            "GET issues/11",
+            "GET issues/19",
+            "PATCH issues/7",
+            "GET issues/7",
+            "GET milestones/4",
+            "GET issues/11",
+            "PATCH issues/11",
+            "GET issues/11",
+        ]
+    );
 }
 
 #[tokio::test]
 async fn decline_and_already_current_batches_never_write() {
-    let trace = run(false, initial()).await;
-    assert_eq!(trace.review.len(), 1);
-    assert_eq!(trace.result.unwrap_err().1, ExecOutcome::Denied);
-    assert!(trace.writes.is_empty());
-    let trace = run(
-        true,
-        vec![
-            json!([target()]),
-            issue(7, target()),
-            issue(11, target()),
-            issue(19, target()),
-        ],
-    )
+    for answer in [
+        HumanQuestionOutcome::Cancelled,
+        HumanQuestionOutcome::ExitRequested,
+        HumanQuestionOutcome::Unavailable,
+        HumanQuestionOutcome::InputClosed,
+        HumanQuestionOutcome::Answer("deny".into()),
+        HumanQuestionOutcome::Answer("yes".into()),
+    ] {
+        let trace = run_with_answer(answer, initial()).await;
+        assert_eq!(trace.review.len(), 1);
+        assert_eq!(trace.result.unwrap_err().1, ExecOutcome::Denied);
+        assert!(trace.writes.is_empty());
+    }
+    let trace = approve(vec![
+        json!([target()]),
+        issue(7, target()),
+        issue(11, target()),
+        issue(19, target()),
+    ])
     .await;
     assert_eq!(trace.result, Ok(()));
     assert!(trace.review.is_empty() && trace.writes.is_empty());
@@ -187,7 +257,7 @@ async fn missing_ambiguous_or_unbound_data_cannot_reach_approval() {
         json!([target(), target()]),
         json!([milestone(2, "other")]),
     ] {
-        let trace = run(true, vec![list]).await;
+        let trace = approve(vec![list]).await;
         assert!(trace.result.is_err() && trace.review.is_empty() && trace.writes.is_empty());
     }
     let mut pr = issue(7, Value::Null);
@@ -197,14 +267,26 @@ async fn missing_ambiguous_or_unbound_data_cannot_reach_approval() {
     let mut missing = issue(7, Value::Null);
     missing.as_object_mut().unwrap().remove("milestone");
     for response in [pr, other, missing, issue(11, target()), issue(7, json!({}))] {
-        let trace = run(true, vec![json!([target()]), response]).await;
+        let trace = approve(vec![json!([target()]), response]).await;
         assert!(trace.result.is_err() && trace.review.is_empty() && trace.writes.is_empty());
     }
 }
 
 #[tokio::test]
 async fn a_stale_preview_stops_before_any_patch() {
+    let mut replaced = initial()[1].clone();
+    replaced["id"] = json!(9999);
+    let mut new_target = target();
+    new_target["id"] = json!(9999);
     for extra in [
+        vec![new_target],
+        vec![target(), replaced],
+        vec![
+            target(),
+            initial()[1].clone(),
+            initial()[2].clone(),
+            issue(19, Value::Null),
+        ],
         vec![milestone(4, "renamed")],
         vec![
             target(),
@@ -214,7 +296,7 @@ async fn a_stale_preview_stops_before_any_patch() {
     ] {
         let mut script = initial();
         script.extend(extra);
-        let trace = run(true, script).await;
+        let trace = approve(script).await;
         assert_eq!(trace.result, Err(STALE));
         assert_eq!(trace.review.len(), 1);
         assert!(trace.writes.is_empty());
@@ -223,7 +305,14 @@ async fn a_stale_preview_stops_before_any_patch() {
 
 #[tokio::test]
 async fn unconfirmed_writes_stop_and_report_all_three_outcomes() {
-    for bad in [Value::Null, issue(11, Value::Null), issue(19, target())] {
+    let mut replaced = issue(11, target());
+    replaced["id"] = json!(7777);
+    for bad in [
+        Value::Null,
+        issue(11, Value::Null),
+        issue(19, target()),
+        replaced,
+    ] {
         let mut script = initial();
         script[3] = issue(19, Value::Null);
         script.extend([
@@ -232,9 +321,13 @@ async fn unconfirmed_writes_stop_and_report_all_three_outcomes() {
             script[2].clone(),
             script[3].clone(),
             issue(7, target()),
+            issue(7, target()),
+            target(),
+            script[2].clone(),
+            issue(11, target()),
             bad,
         ]);
-        let trace = run(true, script).await;
+        let trace = approve(script).await;
         assert!(trace.result.is_err());
         assert_eq!(trace.writes, ["issues/7", "issues/11"]);
         for line in ["#7 assigned", "#11 unconfirmed", "#19 not attempted"] {
@@ -242,3 +335,57 @@ async fn unconfirmed_writes_stop_and_report_all_three_outcomes() {
         }
     }
 }
+
+/// #3862: an earlier change must never authorize a later stale assignment.
+#[tokio::test]
+async fn stop_after_one_verified_write_if_the_next_assignment_or_target_changes() {
+    for drift in [
+        vec![milestone(4, "renamed")],
+        vec![target(), issue(11, milestone(8, "Elsewhere"))],
+        vec![target(), Value::Null],
+    ] {
+        let mut script = initial();
+        script.extend([
+            target(),
+            script[1].clone(),
+            script[2].clone(),
+            script[3].clone(),
+            issue(7, target()),
+            issue(7, target()),
+        ]);
+        script.extend(drift);
+        let trace = approve(script).await;
+        assert!(trace.result.is_err());
+        assert_eq!(trace.writes, ["issues/7"]);
+        assert!(trace.report.contains("#7 assigned"));
+        assert!(trace.report.contains("#11 not attempted"));
+    }
+}
+
+/// #3862: a lost PATCH result must trigger a GET, never another write.
+#[tokio::test]
+async fn a_lost_write_result_is_reported_from_an_independent_read() {
+    for (checked, label) in [
+        (issue(7, target()), "#7 verified by readback only"),
+        (issue(7, Value::Null), "#7 unconfirmed"),
+        (Value::Null, "#7 unconfirmed"),
+    ] {
+        let mut script = initial();
+        script.extend([
+            target(),
+            script[1].clone(),
+            script[2].clone(),
+            script[3].clone(),
+            Value::Null,
+            checked,
+        ]);
+        let trace = approve(script).await;
+        assert!(trace.result.is_err());
+        assert_eq!(trace.writes, ["issues/7"]);
+        assert!(trace.report.contains(label), "{}", trace.report);
+        assert_eq!(trace.requests.last().unwrap(), "GET issues/7");
+        assert!(trace.report.contains("#11 not attempted"));
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
