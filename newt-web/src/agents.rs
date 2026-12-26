@@ -230,6 +230,33 @@ impl Registry {
             .map(|a| a.snapshots.clone())
     }
 
+    /// Only scratch agents live in memory. Follow tabs already occur in
+    /// the store. Copy no transcript, sender or approval handle into Lookout.
+    pub(crate) fn scratch_workers(&self) -> Vec<newt_core::worker_roster::Worker> {
+        use newt_core::worker_roster::{Activity, Attention, Source, Worker};
+
+        let agents = self.agents.lock().unwrap();
+        let mut rows: Vec<_> = agents
+            .iter()
+            .filter(|(_, a)| a.attach.is_none())
+            .map(|(&id, agent)| {
+                let snap = agent.snapshots.borrow();
+                (
+                    id,
+                    Worker {
+                        source: Source::Scratch(id),
+                        title: agent.name.clone(),
+                        location: agent.model.clone(),
+                        activity: Activity::scratch(snap.closed, snap.busy),
+                        attention: Attention::Clear,
+                    },
+                )
+            })
+            .collect();
+        rows.sort_by_key(|(id, _)| *id);
+        rows.into_iter().map(|(_, worker)| worker).collect()
+    }
+
     /// `(id, name, model, readonly, snapshot)` for every live tab, id-ordered
     /// — the render source for strip + panels.
     pub(crate) fn list(&self) -> Vec<(u64, String, String, bool, Snapshot)> {
@@ -326,3 +353,5 @@ fn role_name(role: &Role) -> &'static str {
         _ => "system",
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
