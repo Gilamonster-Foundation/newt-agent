@@ -925,6 +925,7 @@ struct PlanApprovalRequest<'a> {
     entry: newt_core::agentic::PlanEntry,
     parent: Option<&'a newt_core::TurnPromptContext>,
     seed: PlanApprovalSeed<'a>,
+    file_limited: bool,
     auto_approve: bool,
     shepherd: ShepherdAt,
 }
@@ -947,6 +948,7 @@ fn finish_plan_approval(
         entry,
         parent,
         seed,
+        file_limited,
         auto_approve,
         mut shepherd,
     } = request;
@@ -955,6 +957,20 @@ fn finish_plan_approval(
             Ok(checkout) => Some((seated, checkout)),
             Err(why) => return (unresolved_plan_checkout(states, parent, &why), None),
         },
+        PlanApprovalRoute::ThisSession if file_limited => {
+            use newt_core::agentic::PlanModeControl as _;
+            let notice = match states.plan.set_plan_mode(true) {
+                Ok(()) => "File-limited plans require an available flock. Use /flock shepherd on and review the plan again. No work started.".to_owned(),
+                Err(error) => format!("File-limited plan stopped. {error}"),
+            };
+            return (
+                PlanApprovalEffects {
+                    notice,
+                    ..Default::default()
+                },
+                None,
+            );
+        }
         PlanApprovalRoute::ThisSession => {
             shepherd.at = newt_core::config::AtApproval::Implement;
             None
@@ -962,6 +978,11 @@ fn finish_plan_approval(
         #[cfg(feature = "rich-tui")]
         PlanApprovalRoute::KeepPlanning => return (PlanApprovalEffects::default(), None),
     };
+    let brief = flock
+        .as_ref()
+        .map(|(_, checkout)| checkout.plan.as_ref())
+        .filter(|plan| plan.target_paths.is_some());
+    let auto_approve = auto_approve && brief.is_none();
     let mut effects = run_plan_approval_with(
         gate,
         entry,
@@ -971,6 +992,7 @@ fn finish_plan_approval(
         seed,
         auto_approve,
         shepherd,
+        brief,
     );
     let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), flock) {
         Some(crate::shepherd_run::ShepherdStart {
@@ -1033,7 +1055,7 @@ impl ShepherdAt {
             // in the operator's checkout.
             if !host || members.is_empty() && !continuing {
                 AtApproval::Implement
-            } else if continuing {
+            } else if continuing || plan.target_paths.is_some() {
                 setting.continuing()
             } else {
                 setting.at_approval(members.len() + main.len())
@@ -1137,6 +1159,7 @@ fn plan_check_notices(
         }
     }
     let mut notice = Vec::new();
+    let commands_shown = commands_shown && plan.target_paths.is_none();
     let mut unchecked = Vec::new();
     let mut uses_default = Vec::new();
     let mut kinds = Vec::new();
@@ -1210,7 +1233,15 @@ fn plan_check_notices(
             None => advice,
         })
     };
-    if let Some(coder) = coder {
+    if let Some(files) = &plan.target_paths {
+        notice.insert(
+            0,
+            format!(
+                "Members may edit only {}. The host runs the checks.",
+                serde_json::json!(files)
+            ),
+        );
+    } else if let Some(coder) = coder {
         if let Some(line) = build_grant::approval_notice(coder, human, has_checks) {
             notice.push(line.to_owned());
         }
@@ -1259,6 +1290,7 @@ fn run_plan_approval(
         seed,
         auto_approve,
         ShepherdAt::OFF,
+        None,
     )
 }
 
@@ -1279,6 +1311,7 @@ fn run_plan_approval_with(
     // still shown, the question is answered for them, and the seed runs.
     auto_approve: bool,
     shepherd: ShepherdAt,
+    brief: Option<&newt_core::PlanSnapshot>,
 ) -> PlanApprovalEffects {
     let PlanApprovalSeed {
         exit_guidance,
@@ -1305,6 +1338,35 @@ fn run_plan_approval_with(
     let question = if shepherd.hint {
         hinted = format!("{}\n{question}", newt_core::config::SHEPHERDING_HINT);
         hinted.as_str()
+    } else {
+        question
+    };
+    // The question can cover the transcript. Keep every granted file and
+    // every exact command inside the modal as well as in the history.
+    let review;
+    let question = if let Some(brief) = brief {
+        let checks = brief
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.status != newt_core::StepStatus::Done)
+            .map(|(i, step)| {
+                format!(
+                    "Step {} · {}",
+                    i + 1,
+                    step.verify.as_ref().map_or_else(
+                        || "no explicit check".to_owned(),
+                        |command| format!("{command:?}")
+                    )
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        review = format!(
+            "Edit only {}\nHost checks\n{checks}\n{question}",
+            serde_json::json!(brief.target_paths)
+        );
+        review.as_str()
     } else {
         question
     };
@@ -4715,6 +4777,7 @@ fn session_body(
                         ),
                         ledger_plan,
                     },
+                    file_limited: ledger_now.target_paths.is_some(),
                     auto_approve: active_operating_mode == OperatingMode::FullAuto,
                     shepherd: shepherd_at,
                 },
@@ -5123,6 +5186,7 @@ fn session_body(
                 host,
                 anchor,
                 start: commit,
+                plan: approved_plan,
             } = start.checkout;
             // The host retains landing checks and the last task worktree across
             // attempts. A new plan for this repository uses those same records.
@@ -5152,6 +5216,7 @@ fn session_body(
             #[cfg(not(feature = "live-spill"))]
             let keep_log = |_: &str| None::<String>;
             let deps = crate::shepherd_run::ShepherdDeps {
+                approved_plan,
                 retain: Some(&keep_log),
                 host: std::sync::Arc::clone(&host),
                 start_commit: Some(commit),
@@ -12874,4 +12939,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

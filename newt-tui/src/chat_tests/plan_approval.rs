@@ -430,6 +430,7 @@ fn assert_discussion_reaches_planner(feedback: &str) {
             },
             false,
             ShepherdAt { at, hint: false },
+            None,
         );
         assert_eq!(gate.asked.len(), 2);
         assert!(states.plan.is_plan_mode());
@@ -1160,6 +1161,7 @@ fn awaiting_flock<'a>(
             exit_guidance: "GUIDANCE",
             ledger_plan: None,
         },
+        file_limited: false,
         auto_approve: false,
         shepherd: ShepherdAt {
             at: newt_core::config::AtApproval::Shepherd,
@@ -1378,3 +1380,28 @@ fn repaired_seats_still_need_a_resolved_checkout_before_flock_approval() {
     );
     assert!(turn.text.contains("the PR head is not available locally"));
 }
+
+/// #3834. A disabled or unavailable worker cannot release a file-limited
+/// task to the general session, even when automatic approval is enabled.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn scoped_approval_cannot_fall_through_to_this_session() {
+    use newt_core::agentic::PlanModeControl as _;
+    let states = ConversationModeStates::default();
+    let parent = objective("trim parser");
+    let mut request = awaiting_flock(&states, &parent);
+    request.auto_approve = true;
+    request.file_limited = true;
+    let (effects, start) = finish_plan_approval(
+        None,
+        request,
+        PlanApprovalRoute::ThisSession,
+        || panic!("no checkout"),
+        || panic!("no grant"),
+    );
+    assert!(start.is_none() && effects.queued.is_none());
+    assert!(states.plan.is_plan_mode());
+    assert!(effects.notice.contains("No work started"));
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
