@@ -11,6 +11,7 @@
 //! caveats. Tightening the web-spawned grant (a caveat form / preset picker)
 //! is W8 hardening, per D2/D3.
 
+use newt_core::dock_registry::DockScope;
 use newt_core::{BackendKind, Role, TurnDriver, TurnDriverConfig};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,12 +40,7 @@ pub(crate) enum Cmd {
 pub(crate) struct AgentHandle {
     pub name: String,
     pub model: String,
-    /// W4: a store-follow tab — a mirror of a conversation on the box. It never
-    /// drives a local pump; a prompt on this tab INJECTS into the running
-    /// session's store inbox (`attach`, A3/W6) rather than writing a turn (D2).
-    pub readonly: bool,
-    /// A3/W6: the store target a followed tab injects into. `None` for a
-    /// pump-backed spawned agent (its prompts go to the in-process driver).
+    /// Only a scratch tab owns a pump. A follow carries its own maximum scope.
     pub attach: Option<Attach>,
     pub cmd: mpsc::UnboundedSender<Cmd>,
     pub snapshots: watch::Receiver<Snapshot>,
@@ -56,12 +52,21 @@ pub(crate) struct AgentHandle {
 pub(crate) struct Attach {
     pub conv_id: String,
     pub workspace: std::path::PathBuf,
+    pub scope: DockScope,
 }
 
-#[derive(Default)]
+pub(crate) type Tab = (u64, String, String, Option<DockScope>, Snapshot);
+
 pub(crate) struct Registry {
     next_id: AtomicU64,
     agents: Mutex<HashMap<u64, AgentHandle>>,
+    follow_scope: Box<dyn Fn() -> DockScope + Send + Sync>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new(crate::dock::local_scope)
+    }
 }
 
 /// Spawn parameters, straight off the HTMX form.
@@ -74,6 +79,24 @@ pub(crate) struct Spec {
 }
 
 impl Registry {
+    pub(crate) fn new(scope: impl Fn() -> DockScope + Send + Sync + 'static) -> Self {
+        Self {
+            next_id: AtomicU64::default(),
+            agents: Mutex::default(),
+            follow_scope: Box::new(scope),
+        }
+    }
+
+    /// Never upgrade an open mirror. Recheck an existing grant before
+    /// every submission so revoking it also revokes an already open tab.
+    pub(crate) fn current_scope(&self, attach: &Attach) -> DockScope {
+        if attach.scope.allows_inject() {
+            (self.follow_scope)()
+        } else {
+            DockScope::Mirror
+        }
+    }
+
     /// Spawn an agent: build the driver config, start the pump task, register
     /// the handle. Returns the new agent id.
     pub(crate) fn spawn(self: &Arc<Self>, spec: Spec) -> u64 {
@@ -87,7 +110,6 @@ impl Registry {
             AgentHandle {
                 name: spec.name,
                 model: spec.model,
-                readonly: false,
                 attach: None,
                 cmd: cmd_tx,
                 snapshots: snap_rx,
@@ -101,7 +123,7 @@ impl Registry {
     /// pump — D2: the running session stays the sole writer).
     pub(crate) fn prompt(&self, id: u64, text: String) -> bool {
         match self.agents.lock().unwrap().get(&id) {
-            Some(a) if !a.readonly => a.cmd.send(Cmd::Prompt(text)).is_ok(),
+            Some(a) if a.attach.is_none() => a.cmd.send(Cmd::Prompt(text)).is_ok(),
             _ => false,
         }
     }
@@ -134,6 +156,7 @@ impl Registry {
         let attach = Attach {
             conv_id: conv_id.clone(),
             workspace: workspace.clone(),
+            scope: (self.follow_scope)(),
         };
         std::thread::spawn(move || {
             let store = match newt_core::ConversationStore::new(&state_dir, &workspace, 1000) {
@@ -200,7 +223,6 @@ impl Registry {
             AgentHandle {
                 name: title,
                 model: "follow".to_string(),
-                readonly: true,
                 attach: Some(attach),
                 cmd: cmd_tx,
                 snapshots: snap_rx,
@@ -257,9 +279,9 @@ impl Registry {
         rows.into_iter().map(|(_, worker)| worker).collect()
     }
 
-    /// `(id, name, model, readonly, snapshot)` for every live tab, id-ordered
+    /// `(id, name, model, follow scope, snapshot)` for every live tab, id-ordered
     /// — the render source for strip + panels.
-    pub(crate) fn list(&self) -> Vec<(u64, String, String, bool, Snapshot)> {
+    pub(crate) fn list(&self) -> Vec<Tab> {
         let mut v: Vec<_> = self
             .agents
             .lock()
@@ -270,11 +292,22 @@ impl Registry {
                     *id,
                     a.name.clone(),
                     a.model.clone(),
-                    a.readonly,
+                    a.attach.as_ref().map(|a| a.scope),
                     a.snapshots.borrow().clone(),
                 )
             })
             .collect();
+        // Read the registry once outside the tab lock, regardless of
+        // how many follows are open.
+        if v.iter().any(|t| t.3.is_some_and(DockScope::allows_inject))
+            && !(self.follow_scope)().allows_inject()
+        {
+            for tab in &mut v {
+                if tab.3.is_some() {
+                    tab.3 = Some(DockScope::Mirror);
+                }
+            }
+        }
         v.sort_by_key(|(id, ..)| *id);
         v
     }
@@ -354,4 +387,4 @@ fn role_name(role: &Role) -> &'static str {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:33 EST | Date: 2026-12-26
