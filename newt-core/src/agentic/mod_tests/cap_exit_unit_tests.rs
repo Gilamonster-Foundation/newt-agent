@@ -690,6 +690,7 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -734,6 +735,7 @@ fn pending_plan_completion_nudge_is_state_driven() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -800,6 +802,7 @@ fn pending_plan_completion_nudge_is_state_driven() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![Step {
             role: None,
             result: None,
@@ -1256,3 +1259,5 @@ fn action_nudges_name_only_operator_visible_tools() {
     );
     assert!(!escalated.contains("run_command"), "{escalated}");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
