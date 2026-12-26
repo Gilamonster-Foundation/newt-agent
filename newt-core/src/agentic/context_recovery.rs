@@ -4,6 +4,23 @@ use serde_json::Value;
 
 use super::{observability, smart_harness, trim};
 
+/// #1761. If an ordinary compaction still exceeds a declared small window,
+/// use the same bounded recovery as a provider rejection before giving up.
+/// Soft triggers, append-only history and endpoint replay keep their contracts.
+pub(super) async fn before_dispatch(
+    request: super::compress::CompressRequest<'_>,
+    summarizer: Option<&super::compress::SummarizeFn>,
+    state: &mut super::CompressState,
+    harness: Option<&smart_harness::SmartHarness>,
+    windowed_headless: bool,
+) -> anyhow::Result<super::compress::CompressOutcome> {
+    if windowed_headless && request.authoritative && request.hard_budget {
+        compress(request, summarizer, state, harness).await
+    } else {
+        smart_harness::compress(request, summarizer, state, harness).await
+    }
+}
+
 /// Exhaust the legacy pipeline's optional tail before calling a window
 /// irreducible. Its ordinary three-message tail is a convenience; a rejected
 /// request may retain only the protocol-protected call/result suffix. The
@@ -136,3 +153,5 @@ pub(super) fn terminal_optional(
 #[cfg(test)]
 #[path = "context_recovery_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:38 EST | Date: 2026-12-25
