@@ -18,8 +18,16 @@
 .lookout .attention, .lookout .unavailable { color: var(--attn); }
 .workers .offer { display: block; font-family: var(--mono); }
 .lookout .msg { margin-top: 1.25rem; }
+.lookout .why { margin: 1rem 0 2rem; padding: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.why h2 { margin: 0 0 0.5rem; }
+.why summary { cursor: pointer; padding: 0.45rem 0; }
+.why .claim { display: grid; gap: 0.3rem; padding: 0.7rem 0; border-top: 1px solid var(--line); }
+.why .claim strong { font-size: 0.85rem; color: var(--dim); }
+.why .claim blockquote { margin: 0; padding-left: 0.7rem; border-left: 3px solid var(--line); }
+.why .claim code { font: 0.78rem var(--mono); color: var(--dim); white-space: normal; overflow-wrap: anywhere; }
+.why .claim p { margin: 0; }
 @media (max-width: 24rem) {
   .workers li { padding: 0.85rem; }
 }
 
-/* Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25 */
+/* Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25 */
