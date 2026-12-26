@@ -31,7 +31,7 @@ fn step(investigate: bool) -> Step<'static> {
         member_check: None,
         team_calls: crate::CountBound::Unlimited,
         step_calls: crate::CountBound::Unlimited,
-        scope: vec![],
+        scope: None,
     }
 }
 
@@ -249,4 +249,4 @@ async fn a_close_that_disagrees_with_the_reviewer_stops_the_step() {
         .any(|(_, kept)| *kept));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
