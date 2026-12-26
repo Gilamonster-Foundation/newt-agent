@@ -81,6 +81,8 @@ pub fn run() {
             if std::env::args().any(|arg| arg == "--review-git-loop") {
                 review_git_loop().await;
                 changed_script_during_review().await;
+                #[cfg(target_os = "linux")]
+                diff3_child_precedes_redirect().await;
             } else if std::env::args().any(|arg| arg == "--gh-config-3374") {
                 gh_config_3374(home.path()).await;
             } else if std::env::args().any(|arg| arg == "--creation-3273") {
@@ -1193,3 +1195,41 @@ async fn approved_creation_from_read_only_workspace() {
     assert!(!main.join(".git/FETCH_HEAD").exists());
     println!("PASS read_only_fetch_refused_before_network_or_git_writes");
 }
+
+/// #3761: declining the child of an approved diff3 must leave the
+/// destination intact. Granting only that helper enables the next run.
+#[cfg(target_os = "linux")]
+async fn diff3_child_precedes_redirect() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let output = root.join("merged.tmp");
+    std::fs::write(root.join("seed"), "sample\n").unwrap();
+    std::fs::write(&output, "prior\n").unwrap();
+    let mut caveats =
+        newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
+    caveats.fs_write = Scope::only([root.to_str().unwrap().to_owned()]);
+    caveats.exec = Scope::only(["/usr/bin/diff3".into()]);
+    let session = WorktreeSession::default();
+    let command = "diff3 -m -E seed seed seed > merged.tmp; echo done";
+    let mut deny = Operator::new(false);
+    let out = chat::dispatch_gated(&session, &root, &caveats, command, None, Some(&mut deny)).await;
+    assert_eq!(deny.asked, ["/usr/bin/diff"], "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "prior\n",
+        "{out}"
+    );
+
+    caveats.exec = Scope::only(["/usr/bin/diff3".into(), "/usr/bin/diff".into()]);
+    let mut no_more = Operator::new(false);
+    let out =
+        chat::dispatch_gated(&session, &root, &caveats, command, None, Some(&mut no_more)).await;
+    assert!(no_more.asked.is_empty(), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(output).unwrap(),
+        "sample\n",
+        "{out}"
+    );
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25
