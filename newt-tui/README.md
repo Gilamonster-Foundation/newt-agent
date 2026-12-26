@@ -136,11 +136,15 @@ While you read, Newt keeps your place as output arrives or the pane resizes.
 If older rows leave the window, a marker points to **F8** for the transcript.
 **End** or **Esc** returns to the latest reply. Typing resumes your draft.
 
-In a formatted report or reply, a linked issue number such as **#1761**
-keeps its GitHub destination when you scroll up in Newt or resize the pane.
+Formatted reports and replies rendered in full keep links on GitHub issue
+numbers such as **#1761** when you scroll up in Newt or resize the pane.
 Use your terminal's link gesture. In Herdr with mouse capture, **Ctrl-click**
-the number. If your terminal lacks OSC 8 support, set `NEWT_NO_OSC8=1`
-before starting Newt to show copyable URLs alongside the labels.
+the number. Streamed replies show the URL in the text. To see copyable
+URLs beside the labels in reports too, set `NEWT_NO_OSC8=1` before startup.
+
+In narrow panes, tables can drop the spaces beside cell borders to make
+room for wide characters. If the borders and one character per column
+still cannot fit, widen the pane to read the table in the history viewer.
 
 For older lines or the original output of a shell command, use **Alt+wheel
 up**, then scroll in your terminal. Terminal history is plain text. Press
@@ -732,4 +736,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
