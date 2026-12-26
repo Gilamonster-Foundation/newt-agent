@@ -45,11 +45,35 @@ native history. Return the primary terminal to foreground commands, which
 may write sensitive output outside the session. Never capture or replay
 those bytes. Restore terminal modes and the primary screen on exit.
 
-For an inline approval in either presentation, redraw only the portion of
+A blocking window opens [inside the frame](#blocking-windows). Where it
+cannot, and for an inline approval in Docked mode, redraw only the portion of
 the terminal that the presenter can reconstruct from its retained rows.
 Reserve that space in place and restore it when the approval closes.
 When a dialog reaches older shell output, scroll to make room and leave
 that output to the terminal.
+
+## Blocking windows
+
+A permission request, a question or a command window such as `/settings`
+borrows the rows at the foot of the history. The header above it, and the
+plan and the prompt below it, stay on screen. The working row does not: the
+turn waits for the operator. A header of several lines folds to one while the
+window needs its rows. F6 folds a request to one row and gives the others
+back to the history.
+
+The presenter waits in the window, so the frame around it is a still picture.
+The footer's clock and the list of sub-agents move again when it closes.
+
+A window that opens over the full-screen history view shows the newest output
+above it. The view comes back where its reader left it. An excerpt unfolded in
+place folds, and stays folded.
+
+A window keeps its Docked placement during startup, and when the history has
+fewer rows than the window asks for and fewer than the 12 a decision needs.
+So does a request that arrives while the session does not hold the mouse.
+Many terminals then send the wheel to the alternate screen as arrow keys, and
+those would move the selection in a permission request. A command window the
+operator opened has no such risk.
 
 ## Scope and fallback
 

@@ -418,37 +418,42 @@ fn draw(frame: &mut ratatui::Frame, area: Rect, batch: &str, input: &Dialog) -> 
 /// it dead (measured on the Windows CI leg). The classic [`present`] opens
 /// its own frame per pass and drives [`read_until_resize`] directly.
 #[cfg(unix)]
-fn run(terminal: &mut InlineTerm, batch: &str, options: &[String]) -> io::Result<ReadOutcome> {
+fn run(
+    mut terminal: InlineTerm,
+    batch: &str,
+    options: &[String],
+    mut resize: impl FnMut(u16) -> io::Result<InlineTerm>,
+) -> io::Result<ReadOutcome> {
     let mut input = Dialog::new(options);
     let mut layout = Layout::question(true);
     let mut window = layout.open();
     loop {
-        if let Some(outcome) = read_until_resize(terminal, batch, &mut input, &mut window)? {
+        let outcome = read_until_resize(&mut terminal, batch, &mut input, &mut window, true)?;
+        if let Some(outcome) = outcome {
             return Ok(outcome);
         }
-        // The presenter lent these rows at the old width, where the batch
-        // wrapped differently. Take what it needs now from the bottom of the
-        // new screen, as `interaction_view`'s reader does; the presenter
-        // cleans up after a dialog that moved (`Presenter::finish_modal_rows`).
-        let (cols, rows) = crossterm::terminal::size()?;
-        let height = requested_rows(batch, options, cols).min(rows);
-        terminal.clear()?;
-        terminal.resize(ratatui::layout::Rect::new(
-            0,
-            rows.saturating_sub(height),
-            cols,
-            height,
-        ))?;
+        // The presenter lends what the dialog needs now, as it does for
+        // `interaction_view`'s reader: another width wraps the batch
+        // differently, and a folded dialog keeps its header row.
+        let (cols, _) = crossterm::terminal::size()?;
+        terminal = resize(if window.folded() {
+            1
+        } else {
+            requested_rows(batch, options, cols)
+        })?;
     }
 }
 
 /// Draw and read until the operator is done, or `None` when the terminal was
-/// resized, so the caller can re-open the frame at the new size.
+/// resized, so the caller can re-open the frame at the new size. A fold ends
+/// the pass too for a caller that can `refit` the frame without asking the
+/// terminal where it is.
 fn read_until_resize(
     terminal: &mut InlineTerm,
     batch: &str,
     input: &mut Dialog,
     window: &mut Window<'_>,
+    refit: bool,
 ) -> io::Result<Option<ReadOutcome>> {
     loop {
         let mut page = Page::default();
@@ -463,8 +468,12 @@ fn read_until_resize(
                 return Ok(None);
             }
             event => {
+                let folded = window.folded();
                 if let Step::Done(outcome) = input.window_event(&page, event, window) {
                     return Ok(Some(outcome));
+                }
+                if refit && window.folded() != folded {
+                    return Ok(None);
                 }
             }
         }
@@ -490,12 +499,13 @@ fn read_until_resize(
 /// already up, and load-bearing if it was not. RAII restores on every exit
 /// path (return, `?`, panic) — item 5.
 pub(crate) fn present_in(
-    terminal: &mut InlineTerm,
+    terminal: InlineTerm,
     batch: &str,
     options: &[String],
+    resize: impl FnMut(u16) -> io::Result<InlineTerm>,
 ) -> io::Result<ReadOutcome> {
     let _raw = RawModeGuard::enter()?;
-    run(terminal, batch, options)
+    run(terminal, batch, options, resize)
 }
 
 /// Present the modal on a freshly leased region of the classic (non-cockpit)
@@ -526,7 +536,7 @@ pub(crate) fn present(batch: &str, options: &[String]) -> io::Result<ReadOutcome
         if erase_here {
             terminal.clear()?;
         }
-        let outcome = read_until_resize(&mut terminal, batch, &mut input, &mut window);
+        let outcome = read_until_resize(&mut terminal, batch, &mut input, &mut window, false);
         if erase_here {
             let _ = terminal.clear();
         }

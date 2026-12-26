@@ -151,6 +151,24 @@ impl TestTty {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
+    /// Everything the application has painted, once this terminal has read
+    /// all of it. A length sampled after a paint can still be short of it:
+    /// the reader is a thread a caller can outrun. The mark is written after
+    /// the paint, and a pty delivers in order.
+    #[cfg(feature = "live-spill")]
+    pub(crate) fn settled(&self) -> String {
+        static MARKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        // A control sequence no terminal acts on, and no other call writes.
+        let mark = format!("\x1b[{}|", MARKS.fetch_add(1, Ordering::Relaxed));
+        // SAFETY: fd 0 is this fixture's slave, which `openpty` opens for
+        // writing as well.
+        let n = unsafe { libc::write(0, mark.as_ptr().cast(), mark.len()) };
+        assert_eq!(n as usize, mark.len(), "write to pty slave");
+        let patience = std::time::Duration::from_secs(2);
+        assert!(self.wait_for_painted_after(0, &mark, patience));
+        self.painted()
+    }
+
     /// Run `then` on another thread once `needle` has reached the emulated
     /// operator's screen, or once two seconds have passed without it, and
     /// hand back whether it was seen and what `then` returned. For a change

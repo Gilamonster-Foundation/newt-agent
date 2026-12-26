@@ -459,6 +459,37 @@ fn arrows_wheel_and_thumb_stop_at_the_live_footer() {
     assert_eq!(s.viewport_rect().bottom(), 12);
 }
 
+/// A dialog used to take the bottom rows of the screen, over the prompt
+/// and, when tall, over the header. Hosted in the frame it borrows the foot
+/// of the transcript window instead: the page ends above it, a short
+/// transcript stays beside it, and the rows come back when it closes.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_hosted_dialog_borrows_the_foot_of_the_transcript_window() {
+    let (mut s, _) = screen_with_block(22, 12, 9, 3, &[], (0, 9));
+    s.tail
+        .extend((0..20).map(|i| format!("T{i:02}").into_bytes()));
+    let page = |s: &mut Screen<_>, lent| {
+        s.scrollback.lent = lent;
+        s.scrollback.invalidate();
+        s.read_page(2, 21);
+        let rows = s.scrollback.page.iter();
+        rows.map(|(y, row, ..)| (*y, visible_text(row)))
+            .collect::<Vec<_>>()
+    };
+    let rows = |from: u16, texts: &[&str]| -> Vec<(u16, String)> {
+        (from..).zip(texts.iter().map(|t| t.to_string())).collect()
+    };
+    assert_eq!(page(&mut s, 4), rows(2, &["T17", "T18", "T19"]));
+    assert_eq!(s.scrollback.bar.unwrap().area().height, 3);
+    // The whole window lent: nothing is read into rows the dialog holds.
+    assert_eq!(page(&mut s, 7), []);
+    assert_eq!(page(&mut s, 0).last(), Some(&(8, "T19".into())));
+    s.tail.truncate(2);
+    assert_eq!(page(&mut s, 4), rows(3, &["T00", "T01"]));
+    assert_eq!(page(&mut s, 0), rows(2, &["T00", "T01"]));
+}
+
 /// Retaining a second unbounded transcript or forgetting the clipped
 /// suffix on resize would make older prompt rows disappear or move.
 #[test]

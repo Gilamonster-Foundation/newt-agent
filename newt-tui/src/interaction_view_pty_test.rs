@@ -52,7 +52,22 @@ fn interaction_view_child() {
     let Some(mode) = std::env::var_os("NEWT_INTERACTION_PTY_CHILD") else {
         return;
     };
-    match mode.to_string_lossy().as_ref() {
+    // The parent reads the terminal under test, and stderr is not on it. Say
+    // there what failed, once the case has unwound and given stdout back.
+    static REPORT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        *REPORT.lock().unwrap_or_else(|p| p.into_inner()) += &format!("{info}\n");
+    }));
+    if let Err(error) = std::panic::catch_unwind(|| child_case(&mode.to_string_lossy())) {
+        println!("CHILD_FAILURE: {}", REPORT.lock().unwrap());
+        std::panic::resume_unwind(error);
+    }
+}
+
+fn child_case(mode: &str) {
+    match mode {
         // The ordinary path: the frame closes and the scope ends.
         "clean" => {
             let _guard = InlineGuard::enter().expect("enter raw mode");
@@ -200,6 +215,8 @@ fn interaction_view_child() {
         "rich_actions" => crate::cockpit::presenter::rich_actions_case(),
         #[cfg(feature = "live-spill")]
         "rich_prompts" => crate::cockpit::presenter::rich_prompts_case(),
+        #[cfg(feature = "live-spill")]
+        "rich_dialog" => crate::cockpit::presenter::rich_dialog_case(),
         #[cfg(feature = "live-spill")]
         "rich_scrollback" => crate::cockpit::presenter::rich_scrollback_case(),
         "rich_startup" => crate::cockpit::presenter::rich_startup_case(),
@@ -501,6 +518,7 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
         "rich_startup"
             | "rich_actions"
             | "rich_prompts"
+            | "rich_dialog"
             | "rich_scrollback"
             | "cockpit_bang"
             | "cockpit_buffered_input"

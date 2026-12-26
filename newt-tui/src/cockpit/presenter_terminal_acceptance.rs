@@ -393,21 +393,6 @@ fn buffered_paste_enter_and_interrupt_do_not_need_another_key() {
 }
 
 pub(crate) fn cockpit_buffered_input_case() {
-    let result = std::panic::catch_unwind(buffered_input_case);
-    if let Err(error) = result {
-        // The owned tty/capture have now restored stdout. Keep the actual
-        // failing assertion visible to the parent disposable-process harness.
-        let message = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied())
-            .unwrap_or("non-text panic");
-        println!("BUFFERED_INPUT_FAILURE:{message}");
-        std::panic::resume_unwind(error);
-    }
-}
-
-fn buffered_input_case() {
     let tty = TestTty::install();
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
     let mut cockpit = Presenter::open(surface).expect("cockpit");
@@ -692,19 +677,6 @@ fn the_sub_agent_list_updates_under_a_usable_prompt_and_stops_what_is_selected()
 }
 
 pub(crate) fn cockpit_agent_list_case() {
-    let result = std::panic::catch_unwind(agent_list_case);
-    if let Err(error) = result {
-        let message = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied())
-            .unwrap_or("non-text panic");
-        println!("AGENT_LIST_FAILURE:{message}");
-        std::panic::resume_unwind(error);
-    }
-}
-
-fn agent_list_case() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use newt_core::agentic::roster::{MemberState, Roster};
 
@@ -933,19 +905,6 @@ fn the_clarification_modal_can_be_answered_pasted_into_and_escaped() {
 }
 
 pub(crate) fn cockpit_clarification_input_case() {
-    let result = std::panic::catch_unwind(clarification_input_case);
-    if let Err(error) = result {
-        let message = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied())
-            .unwrap_or("non-text panic");
-        println!("CLARIFICATION_INPUT_FAILURE:{message}");
-        std::panic::resume_unwind(error);
-    }
-}
-
-fn clarification_input_case() {
     let tty = TestTty::install();
     let before = termios_of(0);
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
@@ -1656,22 +1615,6 @@ fn the_cockpit_owns_the_terminal_correctly_and_gives_it_back() {
 // from libtest's parallel result writer: a blocked write to the undrained
 // capture can otherwise keep dup2 from restoring fd 1 during teardown.
 pub(crate) fn cockpit_acceptance_case() {
-    let result = std::panic::catch_unwind(acceptance_case);
-    if let Err(error) = result {
-        // The inner fixture has restored stdout after unwinding its owned
-        // terminal. Preserve the assertion for the parent, whose child stderr
-        // is intentionally disconnected from the terminal under test.
-        let message = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied())
-            .unwrap_or("non-text panic");
-        println!("COCKPIT_ACCEPTANCE_FAILURE:{message}");
-        std::panic::resume_unwind(error);
-    }
-}
-
-fn acceptance_case() {
     let tty = TestTty::install();
     // This disposable child owns the tty queried by Crossterm's geometry API.
     //

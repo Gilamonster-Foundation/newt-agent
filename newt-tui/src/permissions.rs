@@ -1695,9 +1695,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 w,
                 &mut WebWaitIo {
                     reacquire: &mut || {
-                        let terminal = panel.as_ref().map(|p| p.terminal()).transpose()?;
                         crate::interaction_view::reader_for_shared_decision(
-                            terminal,
+                            panel.as_ref(),
                             &interaction,
                             &windows,
                         )

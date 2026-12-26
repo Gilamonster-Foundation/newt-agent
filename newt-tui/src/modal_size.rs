@@ -1,6 +1,6 @@
-//! NewtUI owns modal sizing. The presenter grants the requested rows,
-//! keeps inline windows below the transcript and lends operator panels
-//! the alternate screen.
+//! NewtUI owns modal sizing. The presenter grants the requested rows: in
+//! the frame of a session with a pinned header, else below the transcript,
+//! or on the alternate screen for an operator panel.
 
 #[cfg(test)]
 pub(crate) use newtui::layout::FILL;

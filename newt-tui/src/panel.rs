@@ -322,7 +322,7 @@ pub(crate) fn drive(
             );
             let mut layout = crate::modal::window::Layout::panel();
             let mut dialog = layout.open();
-            let mut automatic = window.is_some_and(PanelWindow::alternate);
+            let mut automatic = window.is_some_and(PanelWindow::fills);
             let mut fit = automatic;
             let mut mouse = pointer::Mouse::default();
             clear_own_rows(&mut terminal)?;

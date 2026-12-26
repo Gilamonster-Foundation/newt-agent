@@ -118,6 +118,26 @@ fn zoom_after_a_grip_resize_uses_the_loan_and_restores_the_window() {
     assert_eq!(grown.area.width, small.width);
 }
 
+/// F6 leaves a hosted request one row. Fitting the dialog into that row
+/// replaced the size the operator had given it.
+#[test]
+fn a_fold_to_one_row_keeps_the_operators_size() {
+    let _guard = default_choice_fixture();
+    let mut runtime = setup();
+    let mut window = runtime.open();
+    let area = Rect::new(0, 38, 102, 19);
+    let grip = window.project(area, Some(1), |_| 80).grip.unwrap();
+    window.pointer(event(Down(Left), grip.x, grip.y));
+    window.pointer(event(Drag(Left), grip.x - 22, grip.y - 5));
+    window.pointer(event(Up(Left), grip.x - 22, grip.y - 5));
+    let sized = window.project(area, Some(1), |_| 80).area;
+    let f6 = KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE);
+    assert!(window.disclosure(f6) && window.folded());
+    window.project(Rect::new(0, 56, 102, 1), Some(1), |_| 80);
+    assert!(window.disclosure(f6) && !window.folded());
+    assert_eq!(window.project(area, None, |_| 80).area, sized);
+}
+
 /// Underlining a whole response cell painted a horizontal rule across
 /// every inactive choice in a column, including the empty trailing cells.
 #[test]
