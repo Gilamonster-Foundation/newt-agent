@@ -223,6 +223,30 @@ test("BAT: a diagram renders server-side in the page's own ink @bat", async ({ p
   expect(ink.text).toBe(ink.page_ink);
 });
 
+test("Shakedown: Lookout observes workers and links to their panels @bat", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(baseURL);
+  await page.getByText("+ new scratch agent").click();
+  await page.getByLabel("name", { exact: true }).fill("Lookout sample");
+  await page.getByLabel("backend url", { exact: true }).fill(backendURL);
+  await page.getByLabel("model", { exact: true }).fill("sample-model");
+  await page.getByLabel("workspace", { exact: true }).fill(repoRoot);
+  await page.getByRole("button", { name: "spawn" }).click();
+  await expect(page.locator(".agent h2")).toContainText("Lookout sample");
+
+  await page.getByRole("link", { name: "Lookout", exact: true }).click();
+  await expect(page).toHaveURL(baseURL + "/workers");
+  await expect(page.getByRole("heading", { name: "Lookout", exact: true })).toBeVisible();
+  await expect(page.locator("form, button, [hx-post]")).toHaveCount(0);
+  const row = page.getByRole("listitem").filter({ hasText: "Lookout sample" });
+  await expect(page.getByText("1 worker · 0 awaiting a decision")).toBeVisible();
+  await expect(row).toContainText("Ready");
+  await page.screenshot({ path: test.info().outputPath("lookout-phone.png"), fullPage: true });
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+  await row.getByRole("link", { name: "Lookout sample" }).click();
+  await expect(page.locator(".agent h2")).toContainText("Lookout sample");
+});
+
 test("UAT: a phone-sized user drives a Markdown turn with no CSP violations @uat", async ({ page }) => {
   // Every CSP violation the page provokes, so a policy that silently breaks
   // the surface cannot pass. Before C3b this page had no policy at all.
@@ -287,3 +311,5 @@ test("UAT: a phone-sized user drives a Markdown turn with no CSP violations @uat
   }));
   expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth + 1);
 });
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
