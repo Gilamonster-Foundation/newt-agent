@@ -89,6 +89,13 @@ pub(super) fn preflight_irreducible_request(
     Ok(())
 }
 
+/// Match the compactor's operator anchor. Its own summaries and continuation
+/// hints use the user role, but can be replaced. Charging one as the operator
+/// and also reserving its replacement can leave no room for a page (#1761).
+fn live_user(message: &serde_json::Value) -> bool {
+    message["role"].as_str() == Some("user") && !super::compress::is_compaction_message(message)
+}
+
 /// Estimated tokens no compaction can take out of a Chat-style request: the
 /// protected prompt head, the advertised tool schemas and the newest live
 /// user message. Priced exactly as [`preflight_irreducible_request`] prices it.
@@ -101,7 +108,7 @@ fn irreducible_request_tokens(
     let newest_live_user = messages[head..]
         .iter()
         .rev()
-        .find(|message| message["role"].as_str() == Some("user"));
+        .find(|message| live_user(message));
     estimate_request_tokens(&messages[..head], tools, estimation)
         + newest_live_user
             .map(|message| estimate_value_tokens(message, estimation))
@@ -133,8 +140,7 @@ pub(super) fn committed_request_tokens(
     // Compaction can replace any older message but the newest live user one.
     let head = protected_prompt_head_len(messages, prompt_read::ACTIVE_PROMPT_PREFIX);
     let older = messages.get(head..round_start).unwrap_or_default();
-    let is_user = |m: &serde_json::Value| m["role"].as_str() == Some("user");
-    let kept_user = !messages[round_start..].iter().any(is_user) && older.iter().any(is_user);
+    let kept_user = !messages[round_start..].iter().any(live_user) && older.iter().any(live_user);
     let droppable = older.len() > usize::from(kept_user);
     // Calls of this round still owed a result, besides the one being sized:
     // tool_calls / tool messages, or Anthropic tool_use / tool_result blocks.
@@ -210,6 +216,12 @@ pub(super) fn full_message_request_pressure_tokens(
     ))
 }
 
+/// A local stop before sending a request. Only a turn that already used tools
+/// counts as an attempted task when this limit ends it (#1761).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct InputBudgetExceeded(pub(super) String);
+
 pub(super) fn preflight_full_message_request(
     messages: &[serde_json::Value],
     tools: Option<&serde_json::Value>,
@@ -223,11 +235,11 @@ pub(super) fn preflight_full_message_request(
     };
     let required = full_message_request_real_tokens(messages, tools, calibration, estimation);
     if required > budget {
-        anyhow::bail!(
+        anyhow::bail!(InputBudgetExceeded(format!(
             "the complete inference request needs ~{required} input tokens, which cannot fit \
              model `{model}`'s authoritative {budget}-token input budget; refusing before \
              inference dispatch — the exact operator prompt and tool results were not truncated"
-        );
+        )));
     }
     Ok(())
 }
@@ -252,7 +264,7 @@ pub(super) fn committed_responses_tokens(
     let newest_user = input[head..round_start]
         .iter()
         .rev()
-        .find(|item| item["role"].as_str() == Some("user"));
+        .find(|item| live_user(item));
     let irreducible: Vec<serde_json::Value> =
         input[..head].iter().chain(newest_user).cloned().collect();
     let committed: Vec<serde_json::Value> = irreducible
@@ -472,11 +484,11 @@ pub(super) fn preflight_responses_request(
     let required =
         estimate_responses_request_real_tokens(instructions, input, tools, estimation, calibration);
     if required > budget {
-        anyhow::bail!(
+        anyhow::bail!(InputBudgetExceeded(format!(
             "the Responses request needs ~{required} input tokens, which cannot fit model \
              `{model}`'s authoritative {budget}-token input budget; refusing before inference \
              dispatch — the exact operator prompt and function outputs were not truncated"
-        );
+        )));
     }
     Ok(())
 }
@@ -998,3 +1010,5 @@ impl ResponsesBudgetState {
 #[cfg(test)]
 #[path = "send_budget_tests/mod.rs"]
 mod send_budget_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25
