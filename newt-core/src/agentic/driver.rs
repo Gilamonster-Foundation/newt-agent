@@ -757,6 +757,16 @@ async fn run_one_turn(
     // #2932: `read_only` narrows authority here, at the turn boundary, so the
     // hidden write tools and the shell share one `fs_write` floor.
     let turn_caveats = config.exposure.attenuate(config.caveats.clone());
+    // An explicit window can be smaller than one command's output (#1761).
+    // Keep redacted results for this turn only. There is no access to notes
+    // or conversations, and callers with an explicit tool set keep it.
+    let retained = config
+        .exposure
+        .windowed_headless
+        .then(|| crate::SessionSpillStore::new(*uuid::Uuid::new_v4().as_bytes()));
+    let memory = retained
+        .as_ref()
+        .map(|store| crate::StoreMemorySource::from_stores(None, None).with_spill_store(store));
     let ctx = ChatCtx {
         shell_dialect: config.shell_dialect,
         command_budget: config.command_budget,
@@ -787,9 +797,10 @@ async fn run_one_turn(
         // Cowork renders into the consumer's frame, not the scroller — no
         // markdown ANSI here (it would fight the host UI).
         markdown: false,
-        // Headless: no tool-offload (26.3); scratchpad (26.4) only by opt-in.
-        tool_offload: false,
-        spill_store: None,
+        tool_offload: retained.is_some(),
+        spill_store: retained
+            .as_ref()
+            .map(|store| store as &dyn crate::SpillStore),
         disclosure: Some(&session_disclosure),
         completed_spill_renderer: None,
         compaction_store: None,
@@ -859,7 +870,9 @@ async fn run_one_turn(
         note_sink: None,
         note_nudge: None,
         recall_source: None,
-        memory_source: None,
+        memory_source: memory
+            .as_ref()
+            .map(|source| source as &dyn crate::MemorySource),
         summarizer: None,
         compress_state: Some(&mut compress_state),
         tool_events: Some(&mut tool_events),
@@ -981,6 +994,14 @@ async fn run_one_turn(
                 c.downcast_ref::<super::run_allowance::RunAllowanceExhausted>()
                     .is_some()
             });
+            // A preflight stop without a tool attempt remains a harness error.
+            // Classify a failed continuation by its typed budget refusal only.
+            let after_tool_limit = !tool_events.is_empty()
+                && (e.is::<super::send_budget::InputBudgetExceeded>()
+                    || matches!(
+                        e.downcast_ref::<super::responses_wire_validation::WireValidationError>(),
+                        Some(super::responses_wire_validation::WireValidationError::OverBudget(_))
+                    ));
             Ok(TurnOutcome {
                 reply: if exhausted {
                     RUN_ALLOWANCE_NOTICE.to_string()
@@ -1004,6 +1025,9 @@ async fn run_one_turn(
                 // with no dispatch classification is OURS — harness_error,
                 // fail-closed, never a guess from the message text.
                 error_class: (!exhausted).then(|| {
+                    if after_tool_limit {
+                        return crate::ErrorClass::ContextExceeded;
+                    }
                     crate::agentic::observability::error_class(&e)
                         .unwrap_or(crate::agentic::observability::ErrorClass::Harness)
                 }),
@@ -2076,3 +2100,5 @@ mod tests {
         assert_eq!(driver.transcript()[0].content, "start a slow turn");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25
