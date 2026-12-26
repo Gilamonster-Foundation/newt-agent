@@ -117,6 +117,10 @@ the banner's presence and pinning. Change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the
 header back. Remove the `banner` node to start without a header.
 
+When Newt accepts a prompt, **working…** and an elapsed timer appear above
+the editor. This row shows live output while it arrives and returns to the
+timer during pauses. The timer disappears when the turn ends.
+
 ### Scroll back and open older prompts
 
 In a Rich session with mouse support and live spills, wheel up to read
@@ -722,4 +726,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

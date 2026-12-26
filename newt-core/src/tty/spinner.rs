@@ -121,7 +121,7 @@ pub fn interrupt_presses() -> u32 {
 /// The stage label a frame should actually show: the caller's label normally,
 /// the interrupt acknowledgment (with its press count) while a cancel is
 /// pending. Pure for testing.
-fn effective_label(label: &str, presses: u32) -> Cow<'_, str> {
+pub fn effective_label(label: &str, presses: u32) -> Cow<'_, str> {
     if presses == 0 {
         Cow::Borrowed(label)
     } else {
@@ -772,3 +772,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

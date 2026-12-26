@@ -105,3 +105,14 @@ Esc and Ctrl-C changed the spinner, but a native grep kept scanning for
 minutes and delivered a successful result after cancellation (#3676)."""
 guard = { file = "newt-core/src/agentic/tools/grep_tool.rs", test = "grep_stops_reading_after_interrupt" }
 ground = { file = "newt-core/src/agentic/tools_tests/execute_grep.rs", test = "grep_interrupt_stops_the_walk_and_discards_partial_hits" }
+
+[[regression]]
+id = "silent-first-token-wait"
+seen = "2026-12-18"
+symptom = """
+After accepting a prompt, the TUI looked idle for about 40 seconds while
+the backend prepared its first response (#3781)."""
+guard = { file = "newt-tui/src/cockpit/presenter_activity.rs", test = "a_silent_turn_has_a_live_status_until_it_ends" }
+ground = { file = "newt-tui/src/cockpit/presenter_terminal_acceptance.rs", test = "the_cockpit_owns_the_terminal_correctly_and_gives_it_back" }
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
