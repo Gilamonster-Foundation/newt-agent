@@ -11,8 +11,17 @@ use std::path::Path;
 
 /// Paths from an approved brief, in the spelling shown to the operator.
 /// A directory grant never implicitly supplies this set.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "Vec<String>")]
 pub struct MemberWrites(BTreeSet<String>);
+
+impl TryFrom<Vec<String>> for MemberWrites {
+    type Error = &'static str;
+
+    fn try_from(files: Vec<String>) -> Result<Self, Self::Error> {
+        Self::new(files)
+    }
+}
 
 impl MemberWrites {
     /// Only portable repository-relative file names can be shown or accepted.
@@ -135,4 +144,4 @@ impl HiddenTools {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
