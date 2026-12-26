@@ -885,8 +885,8 @@ pub enum Command {
         /// result in a sibling <file>.run.toml.
         #[arg(long, default_value_t = false, conflicts_with = "goal")]
         execute: bool,
-        /// Author and execute a goal or run an unreviewed file. Use an
-        /// independent check and grant each step worktree access.
+        /// Run a goal or file with an independent check. A file keeps its
+        /// read and write limits. A goal requests access by step type.
         #[arg(long = "one-shot", default_value_t = false)]
         one_shot: bool,
         /// Maximum autonomous leaves to author or run without raising the cap.
@@ -3525,4 +3525,4 @@ mod windows_cmd_flag_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

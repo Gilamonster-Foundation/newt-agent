@@ -47,10 +47,16 @@ async fn a_step_that_names_a_role_runs_its_coder_as_that_role() {
     assert_eq!(state.prompts[coders[0]], "You are the auditor.");
     assert_ne!(state.prompts[coders[1]], "You are the auditor.");
     assert!(
-        !state.seats[coders[0]].1.permits_exec("cargo"),
+        !state.seats[coders[0]].1.permits_exec("cargo check"),
         "the role's exec = none narrows the seat"
     );
-    assert!(state.seats[coders[1]].1.permits_exec("cargo"));
+    assert!(state.seats[coders[1]].1.permits_exec("cargo check"));
+    for i in coders {
+        assert!(
+            !state.seats[i].1.permits_exec("cargo"),
+            "the approved check never grants arbitrary cargo commands"
+        );
+    }
     drop(state);
     let trials = runner.trials().0;
     let roles: Vec<Option<TrialRole>> =
@@ -107,3 +113,5 @@ fn roles_resolve_from_the_operator_directory_or_name_what_is_wrong() {
     assert!(error.contains("Audit the docs: role `ghost`"), "{error}");
     assert!(error.contains("Write the fix: role `broken`"), "{error}");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

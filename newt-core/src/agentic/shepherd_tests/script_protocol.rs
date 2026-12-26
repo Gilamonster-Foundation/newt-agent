@@ -28,6 +28,7 @@ fn step(investigate: bool) -> Step<'static> {
         },
         base: "HEAD",
         verify: None,
+        member_check: None,
         scope: vec![],
     }
 }
@@ -245,3 +246,5 @@ async fn a_close_that_disagrees_with_the_reviewer_stops_the_step() {
         .iter()
         .any(|(_, kept)| *kept));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

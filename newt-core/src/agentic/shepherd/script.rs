@@ -107,7 +107,7 @@ impl ShepherdRunner {
         if let Some(refused) = self.refused(step) {
             return Err(refused);
         }
-        let mut round = Round::new(step, session, self.investigation(step));
+        let mut round = Round::new(step, session, self.investigation(step, session));
         let mut child = match Child::spawn(IMPLEMENT) {
             Ok(child) => child,
             Err(why) => return Err(self.script_failed(&round, &why)),
@@ -314,7 +314,8 @@ impl ShepherdRunner {
                     );
                 }
                 if request.get("format") == Some(&Value::Bool(true)) {
-                    self.format(step, &workspace).await;
+                    let (_, setup) = round.opened.as_ref().expect("opened above");
+                    self.format(step, &workspace, setup).await;
                 }
                 (round.gated, round.review, round.first_review) = (0, None, None);
                 Served::Reply(match self.host.change(&workspace) {
@@ -328,8 +329,7 @@ impl ShepherdRunner {
             }
             ("gates", None) if request.get("after") != Some(&Value::Bool(true)) => {
                 let (_, setup) = round.opened.as_ref().expect("opened above");
-                let (problem, copies) =
-                    self.gates_before(step, &workspace, &round.change, setup.commands.is_empty());
+                let (problem, copies) = self.gates_before(step, &workspace, &round.change, setup);
                 round.copies = copies;
                 round.gated = u8::from(problem.is_none());
                 Served::Reply(json!({"problem": problem}))
@@ -527,9 +527,14 @@ impl ShepherdRunner {
     /// The step's move, made by the harness in place of the first coder.
     fn mover(&self, round: &mut Round<'_>, workspace: &str) -> Served {
         let step = round.step;
-        let Some(mv) =
-            mechanical::directive(step.task).filter(|_| round.attempt == 1 && !round.investigation)
-        else {
+        let Some(mv) = mechanical::directive(step.task).filter(|_| {
+            round.attempt == 1
+                && !round.investigation
+                && round
+                    .opened
+                    .as_ref()
+                    .is_some_and(|(_, setup)| setup.may_edit_tree(workspace))
+        }) else {
             return Served::Reply(json!({"moved": false}));
         };
         match self.host.move_items(workspace, &mv) {
@@ -741,3 +746,5 @@ impl Child {
 #[cfg(test)]
 #[path = "script_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

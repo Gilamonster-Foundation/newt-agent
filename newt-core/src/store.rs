@@ -1,5 +1,4 @@
 //! SQLite-backed conversation store — Phase 17.1a/17.1b (issue #246).
-// Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 18:33 EDT | Date: 2026-08-12
 //!
 //! The only conversation backend: the same public API the JSON-file store
 //! established (`create` / `create_with_id` / `exists` / `append_turn` /
@@ -195,6 +194,7 @@ use liveness::{
 };
 pub use liveness::{ClaimOutcome, LivenessFn, StoredOwner};
 
+mod observation;
 mod prompts;
 #[cfg(test)]
 use prompts::{insert_prompt_receipt, MAX_PROMPT_LINEAGE_DEPTH};
@@ -2598,3 +2598,5 @@ mod roadmaps_tests;
 #[cfg(test)]
 #[path = "store_tests/schema.rs"]
 mod schema_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25

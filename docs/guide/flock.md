@@ -33,6 +33,41 @@ review the combined changes.
 The former `--shepherd` switch is accepted for one release. It has no
 effect. Passing it with a file alone still previews that file.
 
+## Limit each member's permissions
+
+Use `needs` to limit a step. A `read_only` member returns findings for
+review. A `build` member can read and run its named check. Neither may
+edit files. Use `edit` for reading and writing, or `edit_and_build` for
+editing and running the named check. The host runs the final check.
+
+A file must grant the corresponding permissions in `caveat_policy`.
+Omitted permissions stay denied. An unknown `needs` value means `deny`.
+Older files without `needs` use the permissions they explicitly request.
+A step with no permissions stops before opening a worktree.
+
+```toml
+[team_ceiling]
+fs_read = "all"
+fs_write = ["src/parser.rs"]
+
+[[subtask]]
+id = "parser"
+instruction = "Handle an empty record"
+needs = "edit"
+verify = "cargo test"
+[subtask.caveat_policy]
+fs_read = "all"
+fs_write = ["src/parser.rs"]
+```
+
+Here only the host runs `cargo test`. It needs workspace write permission
+to set up the worktree. The member can edit only `src/parser.rs` inside
+that worktree. Session and role limits still apply. None of these steps
+requests network access.
+
+Omit `team_ceiling` to derive it from the leaves. Preview and execution both
+reject a wider ceiling and name the excess permissions.
+
 ## Run once with an independent check
 
 ```sh
@@ -44,11 +79,12 @@ Pick one of these commands. The first authors and runs a plan, then records
 the run in `plan.run.toml` in the current directory. The second runs an
 existing plan with the same one-shot policy and writes `steps.run.toml`.
 
-One-shot grants each step worktree read and write access. The step grants
-deny execution and network access. The host runs the acceptance check
-separately. Newt discards `verify` commands supplied by the plan in this
-mode. Use `--execute` after reviewing a file if its own restrictions and
-checks are essential.
+With `--goal`, one-shot grants worktree reads and writes within each
+step's declared needs. With a file, it preserves the file's read and write
+limits, including omitted permissions. Both modes deny member execution
+and network access. Newt discards the plan's `verify` commands and the
+host runs the independent check. Use `--execute` to run a reviewed file's
+own checks.
 
 Newt chooses the first available check in this order.
 
@@ -105,4 +141,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

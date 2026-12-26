@@ -101,4 +101,36 @@ fs_write = "all"
     assert!(peer.received_requests().await.unwrap().len() >= 4);
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+/// #757. Even preview can diagnose a team grant no leaf needs. Finish before
+/// authoring, backend setup, creating a worktree or opening a run log.
+#[test]
+fn preview_explains_a_team_ceiling_that_no_step_needs() {
+    let root = common::isolated_root();
+    let home = root.path();
+    let file = home.join("broad.toml");
+    std::fs::write(
+        &file,
+        r#"
+[team_ceiling]
+net = "all"
+[[subtask]]
+id = "check"
+needs = "read_only"
+instruction = "Inspect the provided text"
+"#,
+    )
+    .unwrap();
+    for execute in [false, true] {
+        let mut cmd = common::newt_at(home);
+        cmd.args(["plan", "broad.toml"]);
+        if execute {
+            cmd.arg("--execute");
+        }
+        cmd.assert().failure().stderr(predicates::str::contains(
+            "team_ceiling exceeds the leaf requests on net",
+        ));
+        assert!(!home.join("broad.run.toml").exists());
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

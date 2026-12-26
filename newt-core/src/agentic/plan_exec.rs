@@ -13,6 +13,18 @@ use newt_policy::CaveatsExt;
 #[async_trait]
 pub trait FlockRunner: Send + Sync {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String>;
+
+    /// The host may need its own workspace write permission to create
+    /// and consolidate worktrees. Only the step grant goes to a member.
+    async fn dispatch_planned(
+        &self,
+        op: &str,
+        args: &Value,
+        member: &Caveats,
+        _host_write: &crate::Scope<String>,
+    ) -> Result<String, String> {
+        self.dispatch(op, args, member).await
+    }
 }
 
 /// The outcome of driving a [`Plan`] through a [`FlockRunner`] with [`run_plan`].
@@ -107,6 +119,22 @@ pub async fn run_plan_with_reground(
     runner: &dyn FlockRunner,
     reground: &dyn Reground,
 ) -> PlanRun {
+    let requested = match plan.team_request() {
+        Ok(ceiling) => ceiling,
+        Err(why) => {
+            return PlanRun {
+                failed: Some(why),
+                remaining: plan
+                    .leaves()
+                    .into_iter()
+                    .filter(|s| s.status == SubtaskStatus::Pending)
+                    .map(|s| s.id.clone())
+                    .collect(),
+                ..Default::default()
+            }
+        }
+    };
+    let team = requested.meet(parent);
     let mut dispatched = Vec::new();
     let mut failed = None;
     let mut consolidated = None;
@@ -119,7 +147,11 @@ pub async fn run_plan_with_reground(
     // hand-edited / merged plans too.)
     let max_iters = plan.subtasks.len() + MAX_REGROUND;
     let mut iters = 0usize;
-    while let Some((id, task)) = plan.next_dispatch(parent) {
+    while let Some(leaf) = plan.next_ready_leaf() {
+        let (id, task) = (leaf.id.clone(), leaf.to_flock_task(&team));
+        // A separately approved Build grant is independent of session Exec.
+        // Even that grant must fit the plan's explicit step and team limits.
+        let member_check = leaf.requested_check(&requested);
         iters += 1;
         if iters > max_iters {
             failed = Some(
@@ -132,6 +164,9 @@ pub async fn run_plan_with_reground(
         // `step` is the plan's own id for the leaf: a runner that keeps a record
         // per step keys it on this, since two leaves may share a goal.
         let mut args = json!({ "task": task.goal, "step": id });
+        if let Some(command) = member_check {
+            args["member_check"] = Value::String(command);
+        }
         // The executor owns dependency order, so it supplies placement
         // explicitly. A runner must never keep a mutable process-local cursor:
         // two runners can start from the same HEAD and both legitimately land.
@@ -165,7 +200,10 @@ pub async fn run_plan_with_reground(
             many => {
                 let branches: Vec<&str> = many.iter().map(|(branch, _)| branch.as_str()).collect();
                 let merge_args = json!({ "base_ref": "HEAD", "branches": branches });
-                match runner.dispatch("consolidate", &merge_args, parent).await {
+                match runner
+                    .dispatch_planned("consolidate", &merge_args, &team, &parent.fs_write)
+                    .await
+                {
                     Ok(report) => match landed_artifact(&report) {
                         Some((_, commit)) => commit,
                         None => {
@@ -206,7 +244,10 @@ pub async fn run_plan_with_reground(
         if !task.context.is_empty() {
             args["scope"] = json!(task.context);
         }
-        match runner.dispatch("flock", &args, &task.caveats).await {
+        match runner
+            .dispatch_planned("flock", &args, &task.caveats, &parent.fs_write)
+            .await
+        {
             Ok(result) => {
                 if let Some((branch, commit)) = landed_artifact(&result) {
                     plan.set_artifact_commit(&id, &commit, Some(&branch));
@@ -253,7 +294,10 @@ pub async fn run_plan_with_reground(
             .collect();
         if !branches.is_empty() {
             let args = json!({ "base_ref": "HEAD", "branches": branches });
-            match runner.dispatch("consolidate", &args, parent).await {
+            match runner
+                .dispatch_planned("consolidate", &args, &team, &parent.fs_write)
+                .await
+            {
                 Ok(report) => consolidated = Some(report),
                 Err(error) => failed = Some(format!("consolidation failed: {error}")),
             }
@@ -705,4 +749,4 @@ context = ["src/wrong.rs"]
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
