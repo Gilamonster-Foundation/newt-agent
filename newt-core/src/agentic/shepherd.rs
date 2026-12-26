@@ -37,6 +37,7 @@ use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
 
+mod assignment;
 mod attempt_count;
 pub mod build_grant;
 mod call_budget;
@@ -146,6 +147,19 @@ pub fn approved_checks(steps: &[StepSpec]) -> std::collections::BTreeMap<String,
         .enumerate()
         .filter_map(|(index, step)| Some((step_id(index), step.verify.clone()?)))
         .collect()
+}
+
+/// Bind a reviewed ledger assignment to all of its member steps. The role,
+/// worktree and session limits still apply when the step opens.
+#[must_use]
+pub fn plan_from_brief(brief: &PlanSnapshot, steps: &[StepSpec]) -> Plan {
+    let mut plan = plan_from_steps(None, steps);
+    if let Some(files) = &brief.target_paths {
+        for leaf in &mut plan.subtasks {
+            leaf.context = files.paths().map(str::to_owned).collect();
+        }
+    }
+    plan
 }
 
 /// The file an approved ledger plan is about, when the plan pins one and the
@@ -975,6 +989,10 @@ pub trait MemberHost: Send + Sync {
     }
     /// A fresh workspace at `base_ref`. Returns its handle.
     fn open(&self, base_ref: &str) -> Result<String, String>;
+    /// A file-only assignment needs a host that can verify each opened file.
+    fn check_files(&self, _workspace: &str, _files: &MemberWrites) -> Result<(), String> {
+        Err("this host cannot validate an assigned file".into())
+    }
     /// Run one member to its end, reporting through `member`.
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
     /// The acceptance command for a step that names none.
@@ -1830,8 +1848,7 @@ impl ShepherdRunner {
             return Err(refused);
         }
         let investigation = self.investigation(step, session);
-        let workspace = host.open(step.base)?;
-        let setup = self.setup(step, session, &workspace, investigation);
+        let (workspace, setup) = self.open_step(step, session, investigation)?;
         // A move the step spells out is made by the harness, once, in place
         // of the first coder. What it leaves is judged like any attempt.
         let mut moved_to = None;
@@ -1846,9 +1863,12 @@ impl ShepherdRunner {
             if let Some(halted) = self.attempt_start(step, &workspace, attempt) {
                 return Err(halted);
             }
-            let made = match mechanical::directive(step.task)
-                .filter(|_| attempt == 1 && !investigation && setup.may_edit_tree(&workspace))
-            {
+            let made = match mechanical::directive(step.task).filter(|_| {
+                attempt == 1
+                    && !investigation
+                    && step.scope.is_none()
+                    && setup.may_edit_tree(&workspace)
+            }) {
                 Some(mv) => match host.move_items(&workspace, &mv) {
                     Ok(made) => made.map(|made| (mv, made)),
                     Err(error) => return Err(self.move_failed(step, &workspace, &error)),
@@ -1989,7 +2009,7 @@ impl ShepherdRunner {
             .approved_checks
             .get(step.id)
             .filter(|command| step.member_check == Some(command.as_str()))
-            .filter(|command| commands.contains(command));
+            .filter(|command| step.scope.is_none() && commands.contains(command));
         let build_grant =
             MemberBuildGrant::for_seat(workspace, coder, false, approved.map(String::as_str))
                 // The coder seat may build too: a step's role never adds authority.
@@ -2102,6 +2122,11 @@ impl ShepherdRunner {
         verdict: Verdict,
     ) -> Trial {
         let (files, added, removed) = diff_stat(&change.diff);
+        let files = if step.scope.is_some() {
+            change.paths.clone()
+        } else {
+            files
+        };
         Trial {
             schema: TRIAL_SCHEMA_V1.to_string(),
             step: step.id.to_string(),
@@ -2457,7 +2482,8 @@ impl ShepherdRunner {
     /// Run the host's formatters on the workspace, when the step's role
     /// formats.
     async fn format(&self, step: &Step<'_>, workspace: &str, setup: &Setup) {
-        let formatters = if setup.may_edit_tree(workspace)
+        let formatters = if step.scope.is_none()
+            && setup.may_edit_tree(workspace)
             && self.coder_for(step.id).runs_gate(PostGate::Format)
         {
             self.host.formatters(workspace)
@@ -2497,6 +2523,15 @@ impl ShepherdRunner {
         let no_commands = setup.commands.is_empty();
         let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
         let again = |why: String| verdict(VerdictKind::Continue, why);
+        if !step.contains_change(change) {
+            return (
+                Some(verdict(
+                    VerdictKind::Blocked,
+                    "the change is outside the approved file assignment".into(),
+                )),
+                Vec::new(),
+            );
+        }
         // Code the change adds that still stands where it was. A step that
         // moves code is sent back for it before any command runs: commands
         // build only what is declared, and a new file nothing declares
@@ -2988,7 +3023,7 @@ struct Step<'a> {
     member_check: Option<&'a str>,
     team_calls: crate::CountBound,
     step_calls: crate::CountBound,
-    scope: Vec<&'a str>,
+    scope: Option<MemberWrites>,
 }
 
 #[async_trait]
@@ -3062,7 +3097,7 @@ impl FlockRunner for ShepherdRunner {
                     member_check: text("member_check"),
                     team_calls,
                     step_calls: caveats.max_calls,
-                    scope: list("scope"),
+                    scope: assignment::from_args(args)?,
                 };
                 match &self.script {
                     Ok(false) => self.round(&step, caveats).await,
@@ -3151,8 +3186,9 @@ fn coder_brief(
     investigation: bool,
 ) -> String {
     let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
-    if !step.scope.is_empty() {
-        brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
+    if let Some(scope) = &step.scope {
+        let names = scope.paths().collect::<Vec<_>>();
+        brief.push_str(&format!("Change only: {}\n", serde_json::json!(names)));
     }
     if investigation {
         brief.push_str("Investigate read-only. Return findings and specific supporting evidence in your closing reply. A reviewer checks that report.\n");
@@ -3453,4 +3489,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:52 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:01 EST | Date: 2026-12-26
