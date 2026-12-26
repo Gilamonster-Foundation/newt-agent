@@ -956,6 +956,39 @@ async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refuse
 }
 
 #[tokio::test]
+async fn milestone_edits_use_the_issue_broker_and_never_a_shell() {
+    let mut caps = granted();
+    caps.exec = crate::Scope::none();
+    for (command, hint) in [
+        (
+            "gh issue edit 1 2 --milestone v0.9.0 2>&1",
+            "gh execution authority is required",
+        ),
+        (
+            "gh issue edit 1 2 \\\n  3 4 \\\n  --milestone 'Release 9' --repo owner/repo",
+            "gh execution authority is required",
+        ),
+        ("gh issue edit 1 --body other", "only --milestone"),
+        ("gh issue edit 1 -m v1 | head -1", "standalone"),
+        (
+            "gh issue edit 1 -m v1 && gh issue edit 2 -m v2",
+            "standalone",
+        ),
+        ("gh issue edit 1 --milestone $(echo v1)", "substitutions"),
+        (
+            "gh api -X PATCH repos/o/r/issues/1 -F milestone=4",
+            "gh issue edit",
+        ),
+    ] {
+        let probe = Probe::default();
+        let out = dispatch(command, &caps, &probe, &mut Gate::default()).await;
+        assert!(out.contains(hint), "{command}: {out}");
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn gh_issue_create_is_routed_to_its_broker_and_never_runs_a_shell_wrapper() {
     for (command, hint) in [
         (

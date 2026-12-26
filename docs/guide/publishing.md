@@ -68,6 +68,33 @@ PR leaves an already pushed branch on the remote. A dry run still runs the
 hook and checks remote access, but creates no remote branch. Headless
 sessions keep their existing capability policy.
 
+## Assign a milestone to several issues
+
+Ask Newt to name the issues and the exact open milestone in the task
+repository. For example, from the workspace root or its active task worktree,
+Newt can request one review with the following command.
+
+```sh
+gh issue edit 7 11 19 --milestone 'Release 9'
+```
+
+Check the repository, the number of changes and every **Current → Proposed**
+entry, especially issues moving from a different release. Use **Page Down**
+and **Page Up** to read a long list. **Allow once** covers just this list.
+A saved GitHub network grant still requires this review. Issues
+already assigned to the target are skipped. If all match, no approval or
+write is needed.
+
+Newt rechecks the target and affected assignments before writing. GitHub
+applies each update separately. If a write cannot be confirmed, Newt stops
+and lists confirmed changes, the uncertain issue and any issues left to
+attempt. Check the uncertain issue on GitHub before retrying.
+
+Specify up to 100 distinct issue numbers. You can use a backslash at the
+end of a line between arguments to continue the same command. The optional
+`--repo` must match the GitHub origin. Pull requests, other fields, shell
+loops and raw API writes are outside this operation.
+
 ## Remove a remote branch after a merge
 
 First review the PR and confirm nobody still needs the branch. In an

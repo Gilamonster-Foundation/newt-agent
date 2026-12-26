@@ -31,6 +31,17 @@ pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
 );
 
 pub(in crate::agentic::tools) fn refusal(source: &str) -> String {
+    if GovernedCommand::parse(source).is_ok_and(|cmd| {
+        let args = &cmd.argv;
+        args.get(1).is_some_and(|a| a == "api")
+            && args.iter().any(|a| a.contains("/issues/"))
+            && args.iter().any(|a| a.starts_with("milestone="))
+    }) {
+        return format!(
+            "refused: raw API calls are unavailable. {}",
+            super::gh_issue::milestones::USAGE
+        );
+    }
     // Only offer deletion guidance for an actual branch-deletion request.
     // No API arguments are executed, forwarded, or reflected in the answer.
     if GovernedCommand::parse(source).is_ok_and(|command| {
