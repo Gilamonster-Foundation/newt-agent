@@ -5,7 +5,6 @@
 //! (see `newt config`). Additional features and the multi-agent matrix live in
 //! the downstream `gilamonster-agent`, which inherits these crates.
 //!
-//! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:53 EDT | Date: 2026-08-12
 
 mod approve;
 mod auth_command;
@@ -13,6 +12,7 @@ mod brand;
 mod chat;
 mod codex_env;
 mod color;
+mod context_browser;
 mod context_window;
 mod devops;
 mod flock_intake;
@@ -10881,11 +10881,9 @@ mod env_resolution_tests;
 #[path = "lib_tests/http_loop.rs"]
 mod http_loop_tests;
 
-// Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:18 EDT | Date: 2026-08-12
-
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:23 EDT | Date: 2026-09-15
-
 /// Native-test adapter for exercising the real permission gate in a provider loop.
 #[cfg(feature = "native-permission-test")]
 #[doc(hidden)]
 pub mod native_permission_test;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
