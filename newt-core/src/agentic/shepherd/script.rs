@@ -190,11 +190,11 @@ impl ShepherdRunner {
                     "the workflow script opened a second or a different base".into(),
                 );
             }
-            let workspace = match self.host.open(round.step.base) {
-                Ok(workspace) => workspace,
-                Err(error) => return Served::Ended(Err(error)),
-            };
-            let setup = self.setup(round.step, round.session, &workspace, round.investigation);
+            let (workspace, setup) =
+                match self.open_step(round.step, round.session, round.investigation) {
+                    Ok(opened) => opened,
+                    Err(error) => return Served::Ended(Err(error)),
+                };
             let reply = json!({"ws": workspace, "commands": setup.commands});
             round.opened = Some((workspace, setup));
             return Served::Reply(reply);
@@ -530,6 +530,7 @@ impl ShepherdRunner {
         let Some(mv) = mechanical::directive(step.task).filter(|_| {
             round.attempt == 1
                 && !round.investigation
+                && step.scope.is_none()
                 && round
                     .opened
                     .as_ref()
@@ -747,4 +748,4 @@ impl Child {
 #[path = "script_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
