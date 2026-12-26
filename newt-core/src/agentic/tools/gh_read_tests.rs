@@ -532,8 +532,8 @@ fn gh_read_unlisted_verbs_are_not_brokered() {
         "gh api -X DELETE repos/o/r/git/refs/heads/topic",
         "gh alias list",
         "gh extension list",
-        "gh auth status",
-        "gh search prs",
+        "gh auth login",
+        "gh search commits",
         "gh repo clone o/r",
         "gh issue edit 1",
         "gh pr create",
@@ -549,7 +549,7 @@ fn gh_read_unlisted_verbs_are_not_brokered() {
 #[tokio::test]
 async fn unbrokered_gh_refuses_before_dispatch() {
     for command in [
-        "gh auth status",
+        "gh auth login",
         "gh api user",
         "'/tools/gh.exe' alias list",
         "true; find . -exec gh pr merge 7 {} +",
@@ -1221,4 +1221,176 @@ async fn gh_issue_create_is_routed_to_its_broker_and_never_runs_a_shell_wrapper(
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
+/// #3756. A standing grant for gh and the service still requires one explicit
+/// choice for a personal read. The harness executes only rebuilt arguments.
+#[tokio::test]
+async fn additional_forge_reads_are_reviewed_once_per_request() {
+    use newt_policy::permissions::ChoiceSpec;
+    #[derive(Default)]
+    struct Operator {
+        previews: Vec<String>,
+        allow: bool,
+    }
+    impl PermissionGate for Operator {
+        fn ask_dependency_fetch(
+            &mut self,
+            _: &crate::Caveats,
+            _: &PermissionRequest,
+        ) -> PermissionDecision {
+            PermissionDecision::Deny
+        }
+        fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+            PermissionDecision::Deny
+        }
+        fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+            panic!("use a named decision")
+        }
+        fn ask_choice(&mut self, question: &str, choices: &[ChoiceSpec]) -> HumanQuestionOutcome {
+            self.previews.push(question.to_owned());
+            assert_eq!(
+                choices.iter().map(|c| c.id).collect::<Vec<_>>(),
+                ["allow_once", "deny"]
+            );
+            if self.allow {
+                HumanQuestionOutcome::Answer("allow_once".into())
+            } else {
+                HumanQuestionOutcome::Unavailable
+            }
+        }
+    }
+    for (cmd, expected) in [
+        ("gh api notifications", vec!["api", "notifications"]),
+        (
+            "gh search issues --mentions=@me",
+            vec!["search", "issues", "--mentions", "@me"],
+        ),
+        (
+            "gh search issues --involves @me --repo org/project -L 4",
+            vec![
+                "search",
+                "issues",
+                "--involves",
+                "@me",
+                "--repo",
+                "org/project",
+                "--limit",
+                "4",
+            ],
+        ),
+        (
+            "gh search prs 'is:open reviewed-by:@me'",
+            vec!["search", "prs", "is:open reviewed-by:@me"],
+        ),
+        (
+            "gh auth status",
+            vec!["auth", "status", "--hostname", "github.com", "--active"],
+        ),
+    ] {
+        let probe = Probe {
+            output: "fixture response".into(),
+            ..Default::default()
+        };
+        let mut gate = Operator::default();
+        let out = dispatch(cmd, &granted(), &probe, &mut gate).await;
+        assert_eq!(gate.previews.len(), 1, "{cmd}: {out}");
+        assert!(gate.previews[0].contains("github.com"));
+        assert!(gate.previews[0].contains(expected[1]));
+        assert!(out.contains("refused"), "{out}");
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+        gate.allow = true;
+        let out = dispatch(cmd, &granted(), &probe, &mut gate).await;
+        assert_eq!(gate.previews.len(), 2);
+        assert_eq!(probe.host.load(Ordering::SeqCst), 1, "{out}");
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.calls.lock().unwrap()[0].1, expected);
+        if cmd == "gh auth status" {
+            assert!(out.contains("authenticated"), "{out}");
+            assert!(!out.contains("fixture response"), "{out}");
+        } else {
+            assert!(out.contains("fixture response"), "{out}");
+        }
+        gate.allow = false;
+        dispatch(cmd, &granted(), &probe, &mut gate).await;
+        assert_eq!(gate.previews.len(), 3);
+        assert_eq!(probe.host.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// #3756. Standing network and exec grants cannot replace an interactive
+/// decision to disclose an account read to the model.
+#[tokio::test]
+async fn account_reads_without_a_confirmation_channel_stay_closed() {
+    let _env = crate::process_env::lock();
+    let probe = Probe::default();
+    for command in [
+        "gh auth status",
+        "gh api notifications",
+        "gh search issues --involves @me",
+        "gh search prs --mentions @me",
+    ] {
+        let mut display = ToolDisplay::new(Vec::<u8>::new(), false, 80, 20, false);
+        let out = execute_tool_inner(
+            &mut display,
+            "run_command",
+            &serde_json::json!({"command": command}),
+            "/virtual-workspace",
+            false,
+            20,
+            &granted(),
+            &mut crate::agentic::NoMcp,
+            ToolCollaborators {
+                command_probe: Some(&probe),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+        )
+        .await;
+        assert!(out.contains("did not approve"), "{command}: {out}");
+    }
+    assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn gh_guidance_lists_all_standalone_reads_and_keeps_unknown_operations_closed() {
+    for command in [
+        "gh unknown",
+        "gh api notifications --method POST",
+        "gh search issues --web",
+        "gh search prs --limit 5000",
+        "gh search issues --involves @me -R otherhost/o/r",
+        "gh search issues --mentions @me -R org/repo 'repo:other/project'",
+        "gh auth status --show-token",
+        "git remote -v && gh auth status 2>&1 | head -20",
+    ] {
+        let probe = Probe::default();
+        let mut gate = Gate::default();
+        let out = dispatch(command, &granted(), &probe, &mut gate).await;
+        assert!(
+            out.contains("ask the operator to share"),
+            "{command}: {out}"
+        );
+        for verb in [
+            "issue view",
+            "issue list",
+            "issue status",
+            "pr view",
+            "pr list",
+            "pr status",
+            "pr checks",
+            "pr diff",
+            "api notifications",
+            "search issues",
+            "search prs",
+            "auth status",
+        ] {
+            assert!(out.contains(&format!("gh {verb}")), "{command}: {out}");
+        }
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+        assert!(gate.0.is_empty());
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:49 EST | Date: 2026-12-26

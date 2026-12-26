@@ -20,7 +20,8 @@ const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
 mod arguments;
 mod history;
-use arguments::{arguments, read_verb};
+mod reviewed;
+use arguments::arguments;
 pub(super) use history::push_context;
 
 pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
@@ -32,7 +33,10 @@ pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
     "`gh pr create` to request a PR, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, ",
     "or `gh pr merge <n>` to request a governed squash merge of this session's PR. ",
     "To request issue publication, use standalone `gh issue create --title '<title>' --body '<body>'` ",
-    "from the workspace root or its active task worktree."
+    "from the workspace root or its active task worktree. ",
+    "Request a single reviewed read with gh auth status, gh api notifications, ",
+    "gh search issues --involves @me or gh search prs. ",
+    "For any other verb, ask the operator to share the relevant output."
 );
 
 pub(in crate::agentic::tools) fn refusal(source: &str) -> String {
@@ -90,6 +94,10 @@ pub(in crate::agentic::tools) fn has_unsupported_gh(inspection: &ShellInspection
 pub(in crate::agentic::tools) struct ReadOutcome {
     pub stdout: String,
     pub code: Option<i32>,
+}
+
+fn read_verb(kind: &str, verb: &str) -> bool {
+    reviewed::recognizes(kind, verb) || arguments::read_verb(kind, verb)
 }
 
 /// The same loose trigger / strict executor split as PR-create: unsupported
@@ -160,11 +168,29 @@ pub(in crate::agentic::tools) async fn execute(
     use crate::ExecOutcome::{Denied, Failed, Passed};
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
-        Err(reason) => return (format!("refused: {reason}"), Denied),
+        Err(reason) => {
+            return (
+                format!(
+                    "refused: {reason}. {}",
+                    UNAVAILABLE.trim_start_matches("refused: ")
+                ),
+                Denied,
+            )
+        }
     };
     let mut note = None;
     let run = async {
-        let (mut argv, repo, watch) = arguments(&command.argv).map_err(str::to_owned)?;
+        let review = reviewed::prepare(&command.argv)?;
+        let (mut argv, repo, watch) = match &review {
+            Some(read) => (read.args.clone(), None, false),
+            None => arguments(&command.argv).map_err(|reason| {
+                if command.argv.get(1).is_some_and(|kind| kind == "search") {
+                    format!("{reason}. {}", UNAVAILABLE.trim_start_matches("refused: "))
+                } else {
+                    reason.to_owned()
+                }
+            })?,
+        };
         if !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd.to_string_lossy())
             || !super::exec_granted(caveats, gate, "gh")
         {
@@ -176,8 +202,22 @@ pub(in crate::agentic::tools) async fn execute(
         };
         #[cfg(test)]
         let resolve = || probe.map_or_else(resolve, |p| Ok(p.remote.clone()));
-        let repo = repo.map_or_else(resolve, Ok)?;
-        let (host, repo) = repository(&repo).map_err(str::to_owned)?;
+        let host = if let Some(read) = &review {
+            read.confirm(gate)?;
+            reviewed::HOST.to_owned()
+        } else {
+            let repo = repo.map_or_else(resolve, Ok)?;
+            let (host, repo) = repository(&repo).map_err(str::to_owned)?;
+            // Search takes OWNER/REPO only. The staged child receives the
+            // approved host through GH_HOST and the HTTP transport.
+            let target = if argv[0] == "search" {
+                repo
+            } else {
+                format!("{host}/{repo}")
+            };
+            argv.extend(["--repo".into(), target]);
+            host
+        };
         let mut approved = vec![host.clone()];
         ensure_net_granted(caveats, gate, &host, "read forge metadata")?;
         if cloud_host(&host) {
@@ -185,14 +225,6 @@ pub(in crate::agentic::tools) async fn execute(
             ensure_net_granted(caveats, gate, &api, "read forge metadata")?;
             approved.push(api);
         }
-        // Search takes OWNER/REPO only. The staged child always receives the
-        // canonical approved host through GH_HOST and the HTTP transport.
-        let target = if argv[0] == "search" {
-            repo
-        } else {
-            format!("{host}/{repo}")
-        };
-        argv.extend(["--repo".into(), target]);
         // FIRST executable discovery/spawn is after every network decision.
         let read = || async {
             #[cfg(test)]
@@ -203,6 +235,9 @@ pub(in crate::agentic::tools) async fn execute(
         };
         if !watch {
             let mut outcome = read().await;
+            if let (Some(read), Ok(result)) = (&review, &mut outcome) {
+                read.summarize(result);
+            }
             // A model polls by instinct, and identical pending tables are no
             // progress: say what waits instead.
             if let Ok(read) = &mut outcome {
@@ -543,3 +578,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:49 EST | Date: 2026-12-26
