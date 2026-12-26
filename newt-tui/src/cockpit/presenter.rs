@@ -693,12 +693,15 @@ impl<W: Write> Screen<W> {
         self.moved_cursor()?;
         let cols = self.cols as usize;
         let phys: Vec<Row> = rows.iter().flat_map(|r| wrap_row(r, cols)).collect();
-        if phys.is_empty() || phys.len() > u16::MAX as usize {
+        if phys.is_empty() {
             return Ok(());
         }
+        // A report is no longer bounded by one PTY read. Only terminal
+        // coordinates saturate. Keep every row and the closing summary.
+        let height = u16::try_from(phys.len()).unwrap_or(u16::MAX);
         // An unfolded excerpt these rows would push off the screen is folded first.
         #[cfg(feature = "live-spill")]
-        self.make_room(phys.len() as u16)?;
+        self.make_room(height)?;
         self.tail.extend(rows);
         self.trim_tail();
         // A blank status row left at the block's top (see `relayout`) is free space
@@ -707,7 +710,7 @@ impl<W: Write> Screen<W> {
         let block_h = self.block_h - u16::from(lingering);
         let mut buf = Vec::new();
         self.release_startup_banner(&mut buf)?;
-        let push = (phys.len() as u16).saturating_sub(self.rows - self.top - block_h);
+        let push = height.saturating_sub(self.rows - self.top - block_h);
         let removed = self.consume_padding(&mut buf, self.banner.height(), push)?;
         let (insert, plan) = self
             .banner
@@ -1176,7 +1179,7 @@ fn render_insert(
     rows: u16,
     phys: &[Row],
 ) -> io::Result<(Vec<u8>, InsertPlan)> {
-    let k = phys.len() as u16;
+    let k = u16::try_from(phys.len()).unwrap_or(u16::MAX);
     let plan = plan_insert(top, block_h, rows, k);
     let mut buf = Vec::with_capacity(phys.iter().map(Vec::len).sum::<usize>() + 64);
     erase_block(&mut buf, top, rows)?;
@@ -2864,8 +2867,7 @@ impl Presenter {
         });
         drop(window);
         let cleanup = self.finish_modal(None);
-        // In the pieces the pty is drained in: the screen takes at most so
-        // many rows at once.
+        // Bound decoder work to the same pieces as a normal PTY read.
         for piece in held.chunks(8192) {
             self.show(piece)?;
         }
@@ -3073,6 +3075,12 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        // The report no longer writes to the capture PTY. Show it on
+        // the next paint, even while waiting for a later model turn.
+        #[cfg(feature = "live-spill")]
+        if self.session.as_ref().is_some_and(Session::document_ready) {
+            self.publish_session()?;
+        }
         // #3334: the list shows the roster as of this frame. The clock tick
         // already redraws, so a running sub-agent's row moves by itself.
         if let Some(roster) = self.surface.roster().cloned() {
@@ -3248,6 +3256,22 @@ mod tests {
                 new_top: 13
             }
         );
+    }
+
+    /// #3860. A whole report can exceed a terminal coordinate. The old
+    /// per-read limit dropped the entire document and the following summary.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn report_and_completion_survive_more_rows_than_a_terminal_coordinate() {
+        let (mut screen, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+        let mut rows = vec![vec![]; usize::from(u16::MAX)];
+        rows[0] = b"Report start".to_vec();
+        rows.push(b"+ OK render_report".to_vec());
+        screen.insert_rows(rows).unwrap();
+        let text = log.text();
+        assert_eq!(text.matches("Report start").count(), 1);
+        assert_eq!(text.matches("+ OK render_report").count(), 1);
+        assert_eq!(screen.top, 21);
     }
 
     #[test]
@@ -4920,4 +4944,4 @@ pub(crate) use migration_acceptance::{
     cockpit_migration_case, persona_migration_case, startup_migration_case,
 };
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
