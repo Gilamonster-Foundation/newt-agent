@@ -211,7 +211,7 @@ fn approved_peer(kind: &DockKind, op: DockOp) -> Result<newt_mesh::DockPeer, Str
 }
 
 /// Percent-encode a value for a query string (peer label / conversation id).
-fn pct(s: &str) -> String {
+pub(crate) fn pct(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -340,7 +340,7 @@ fn mesh_to_docked(s: newt_mesh::DockSessionInfo) -> DockedSession {
 }
 
 /// A peer's sessions, over whichever transport the peer uses.
-async fn peer_sessions(peer: &DockPeer) -> Result<Vec<DockedSession>, String> {
+pub(crate) async fn peer_sessions(peer: &DockPeer) -> Result<Vec<DockedSession>, String> {
     match &peer.kind {
         DockKind::Http { base_url } => {
             let url = format!("{base_url}/api/sessions");
@@ -484,12 +484,17 @@ pub(crate) fn dock_panel(
     )
 }
 
+pub(crate) fn peers() -> Vec<DockPeer> {
+    let mut peers = configured_peers();
+    peers.extend(uplinked_peers());
+    peers
+}
+
 /// Render the "docked peers" cockpit section: each configured peer with its
 /// remote sessions (read-only + selectable). An unreachable peer renders a
 /// notice, not a gap. Fetched over each peer's own transport.
 pub(crate) async fn docked_section(_csrf: &str) -> String {
-    let mut peers = configured_peers();
-    peers.extend(uplinked_peers());
+    let peers = peers();
     if peers.is_empty() {
         return String::new();
     }
@@ -823,3 +828,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
