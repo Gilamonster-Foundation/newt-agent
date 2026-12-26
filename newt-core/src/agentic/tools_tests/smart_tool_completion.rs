@@ -73,6 +73,9 @@ async fn failed_return<W: std::io::Write + Send>(writer: W) -> (anyhow::Error, W
 #[tokio::test]
 #[serial_test::serial]
 async fn persistence_failure_preserves_result_with_captured_or_discarded_display() {
+    // Pin the confined session in this fixture. Parallel launch-option tests
+    // can otherwise change the process default during a checkpoint write.
+    let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
     let (error, rendered) = failed_return(Vec::new()).await;
     let rendered = String::from_utf8(rendered).unwrap();
     assert!(
@@ -96,6 +99,9 @@ async fn persistence_failure_preserves_result_with_captured_or_discarded_display
 #[tokio::test]
 #[serial_test::serial]
 async fn posture_and_permission_refusals_retain_host_origin() {
+    // Pin the confined session in this fixture. Parallel launch-option tests
+    // can otherwise change the process default during a checkpoint write.
+    let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
     for name in ["write_file", "fixture__read"] {
         let workspace = tempfile::tempdir().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -171,3 +177,5 @@ async fn posture_and_permission_refusals_retain_host_origin() {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

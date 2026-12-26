@@ -217,6 +217,7 @@ harness-python:
 [unix]
 check:
     #!/usr/bin/env bash
+    # Pin checks run here. CI runs just mutations in a separate workspace copy.
     set -uo pipefail
     rc=0
     npm --prefix npm test || rc=1
@@ -325,6 +326,11 @@ check:
 [windows]
 check:
     $rc = 0; npm --prefix npm test; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo fmt --all -- --check; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo clippy --workspace --all-targets --features newt-data/kernel,newt-interaction/schema -- -D warnings; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo test --workspace --features newt-data/kernel,newt-interaction/schema; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo clippy -p newt-agent --no-default-features --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo test -p newt-agent --no-default-features; if ($LASTEXITCODE -ne 0) { $rc = 1 }; cargo test -p newt-tui; if ($LASTEXITCODE -ne 0) { $rc = 1 }; python3 scripts/docs_check.py --self-test; if ($LASTEXITCODE -ne 0) { $rc = 1 }; python3 scripts/docs_check.py --quiet; if ($LASTEXITCODE -ne 0) { $rc = 1 }; exit $rc
+
+# CI runs these known defects separately from the normal checks.
+mutations:
+    cargo test -p newt-core --test mutation_pins
+    cargo test -p newt-core --test mutations -- --ignored --nocapture
 
 # Mirrors ci.yml's npm installer matrix on the current host. No npm install:
 # the shim sources and tests use only Node's standard library.
@@ -669,3 +675,5 @@ formal:
     bash formal/check-libraries.sh
     bash formal/test-check-libraries.sh
     TLA_SPEC_DIR="$PWD/formal/tla" bash spec/tla/check.sh ContentAddressableLog
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

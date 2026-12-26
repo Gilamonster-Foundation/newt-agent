@@ -3,6 +3,9 @@ mod fixture;
 
 use super::*;
 
+#[path = "frame_properties.rs"]
+mod frame_properties;
+
 #[tokio::test]
 async fn management_tool_annotations_are_inspectable_but_never_provider_authority() {
     let transport = MockTransport::new([
@@ -1296,8 +1299,6 @@ async fn request_gives_up_after_the_configured_timeout() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:24 EDT | Date: 2026-09-15
-
 // Exercise the real MCP adapter and Responses loop together: core cannot depend
 // on this crate, and its private validator/flattener must stay private.
 #[async_trait::async_trait]
@@ -1388,3 +1389,5 @@ async fn mcp_closed_schema_dispatches_on_responses_without_strict() {
     assert!(tool.get("strict").is_none(), "strictness was not invented");
     assert_eq!(tool["parameters"], remote.input_schema);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

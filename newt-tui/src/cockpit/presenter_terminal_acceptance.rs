@@ -482,6 +482,10 @@ fn buffered_input_case() {
         matches!(received.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "atomic paste"),
         "buffered paste and Enter must submit without another terminal byte"
     );
+    // #3781: preparing the accepted prompt can itself take several seconds.
+    // The cancellation handle has not reached the presenter yet.
+    cockpit.draw().unwrap();
+    assert!(String::from_utf8_lossy(&cockpit.screen.status).contains("working…"));
 
     let cancel = Arc::new(AtomicBool::new(false));
     cockpit
@@ -1817,6 +1821,19 @@ fn acceptance_case() {
             })
             .expect("a turn starts");
 
+        // #3781: the first model request may be silent for many seconds.
+        // Show liveness before any provider bytes, yield the row to actual
+        // output, and resume as soon as a complete line reaches history.
+        let shown = tty.painted().len();
+        cockpit.draw().unwrap();
+        assert!(tty.wait_for_painted_after(shown, "working…", Duration::from_secs(2)));
+        cockpit.show(b"mid-stream").unwrap();
+        cockpit.draw().unwrap();
+        assert_eq!(cockpit.screen.status, b"mid-stream");
+        cockpit.show(b"\r\n").unwrap();
+        cockpit.draw().unwrap();
+        assert!(String::from_utf8_lossy(&cockpit.screen.status).contains("working…"));
+
         tty.type_bytes(CTRL_C);
         cockpit.poll_keys().expect("first Ctrl-C");
         assert!(
@@ -1830,6 +1847,8 @@ fn acceptance_case() {
             1,
             "first press raises the acknowledgment the operator sees"
         );
+        cockpit.draw().unwrap();
+        assert!(String::from_utf8_lossy(&cockpit.screen.status).contains("interrupting…"));
 
         tty.type_bytes(CTRL_C);
         cockpit.poll_keys().expect("second Ctrl-C");
@@ -1845,6 +1864,8 @@ fn acceptance_case() {
         cockpit
             .handle_request(SurfaceRequest::TurnEnded)
             .expect("the turn ends");
+        cockpit.draw().unwrap();
+        assert!(cockpit.screen.status.is_empty());
         assert!(
             !newt_core::tty::interrupt_pending(),
             "ending the turn clears the acknowledgment, so the next turn \
@@ -2537,3 +2558,5 @@ fn a_panic_restores_the_real_termios_through_the_modes_guard() {
         mode_diff(&before, &termios_of(0))
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

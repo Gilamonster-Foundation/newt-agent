@@ -475,6 +475,8 @@ fn modal_cleanup_bytes(start: u16, rows: u16) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+#[path = "presenter_activity.rs"]
+mod activity;
 #[path = "presenter_banner.rs"]
 mod banner;
 #[path = "presenter_session_rows.rs"]
@@ -1425,6 +1427,8 @@ pub(crate) struct Presenter {
     mouse_handed_back: bool,
     queued: super::backlog::Backlog,
     turn: Option<Turn>,
+    /// #3781: prompt preparation can start before the cancellation flag arrives.
+    working_since: Option<Instant>,
     /// The operator asked to leave, and when: see [`Self::close`].
     closing: Option<Instant>,
     /// The `suspended` edge detector for re-asserting raw mode after a modal.
@@ -1647,6 +1651,7 @@ impl Presenter {
             queued: Default::default(),
             closing: None,
             turn: None,
+            working_since: None,
             arbiter,
             _arbiter_target: ephemeral,
             was_suspended: false,
@@ -1761,6 +1766,10 @@ impl Presenter {
             }
             SurfaceRequest::ReadLine { prompt: _, reply } => {
                 self.serving_command = false;
+                // A rejected prompt can return to the editor without a turn.
+                if self.turn.is_none() {
+                    self.working_since = None;
+                }
                 // A confirmed `:wq` submitted its turn last time; now that the
                 // turn has run, end the conversation and exit before reading
                 // anything new — same order as the classic surface.
@@ -1922,6 +1931,11 @@ impl Presenter {
                 // before the MCP worker registered its interrupt flag.
                 if self.closing.is_some() {
                     cancel.store(true, Ordering::SeqCst);
+                }
+                // Startup owns its own progress view. Commands may start a
+                // turn without first handing over a model prompt.
+                if !self.session.as_ref().is_some_and(Session::starting) {
+                    self.working_since.get_or_insert_with(Instant::now);
                 }
                 self.turn = Some(Turn { cancel });
                 // #2006: the mode hint may advertise `^C interrupt` exactly
@@ -2149,6 +2163,7 @@ impl Presenter {
                 self.drain_pty()?;
                 self.publish_session()?;
                 self.turn = None;
+                self.working_since = None;
                 // What the turn never read is the next prompt (#3772).
                 self.queued.reclaim();
                 self.editor.set_turn_running(false);
@@ -2910,7 +2925,11 @@ impl Presenter {
     /// The session is about to serve `line`. It runs it as a command when it reads it as one,
     /// and then the windows it opens are the operator's (#3056).
     fn hand_over(&mut self, line: &str) {
-        self.serving_command = crate::chat::operator_task(line).starts_with('/');
+        let task = crate::chat::operator_task(line);
+        self.serving_command = task.starts_with('/');
+        if !matches!(task.as_str(), "" | "exit" | "quit") && !crate::chat::is_command(&task) {
+            self.working_since.get_or_insert_with(Instant::now);
+        }
     }
 
     /// A submitted line: the session's if it is waiting for one, otherwise
@@ -2932,6 +2951,9 @@ impl Presenter {
             self.hand_over(&body);
             if reply.send(Ok(ReadOutcome::Line(body))).is_err() {
                 self.serving_command = false;
+                if self.turn.is_none() {
+                    self.working_since = None;
+                }
                 return false;
             }
         } else {
@@ -2978,7 +3000,12 @@ impl Presenter {
     }
 
     fn status_rows(&self) -> u16 {
-        u16::from(!self.screen.status.is_empty() || !self.queued.is_empty())
+        u16::from(
+            self.working_since.is_some()
+                || self.closing.is_some()
+                || activity::has_output(self.stream.partial())
+                || !self.queued.is_empty(),
+        )
     }
 
     /// The modal's raw-mode guard restores cooked mode when a `PromptWindow`
@@ -3035,15 +3062,13 @@ impl Presenter {
         }
         self.editor.set_agents(agents);
         // Whatever the session is still printing on its own line comes first.
-        if let (Some(since), true) = (self.closing, self.stream.partial().is_empty()) {
-            let spent = since.elapsed();
-            self.screen.status = newt_core::tty::format_spinner(
-                (spent.as_millis() / CLOCK_TICK.as_millis()) as usize,
-                spent.as_secs_f32(),
-                "shutting down…",
-                0,
-            )
-            .into_bytes();
+        if !activity::has_output(self.stream.partial()) {
+            self.screen.status = activity::row(
+                self.working_since,
+                self.closing,
+                Instant::now(),
+                newt_core::tty::interrupt_presses(),
+            );
         }
         let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
         let reading = self.session.as_ref().is_some_and(Session::reading_history);
@@ -4868,4 +4893,4 @@ pub(crate) use migration_acceptance::{
     cockpit_migration_case, persona_migration_case, startup_migration_case,
 };
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

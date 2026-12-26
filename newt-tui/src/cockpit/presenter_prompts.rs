@@ -9,6 +9,7 @@ use std::sync::mpsc::sync_channel;
 
 /// #3806. Scrolling back must keep the earlier disclosure clickable,
 /// even when more recent prompts have the same two preview lines.
+/// #3781. Ground the activity-row transitions against a mounted editor.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_prompts_plan_and_draft_keep_separate_focus() {
@@ -86,6 +87,36 @@ pub(crate) fn rich_prompts_case() {
     assert!(matches!(rx.try_recv(), Ok(Ok(ReadOutcome::Line(s))) if s=="  check both runners  "));
     assert!(p.editor.draft().is_empty());
     assert_eq!(log.entries().len(), 1);
+
+    // #3781. A complete first-turn warning used to erase the only cue
+    // while the session prepared context. A provider update or partial
+    // answer takes priority. The fallback belongs to no transcript row.
+    p.handle_request(SurfaceRequest::TurnStarted {
+        cancel: Arc::new(AtomicBool::new(false)),
+    })
+    .unwrap();
+    assert!(paint(&mut p).contains("working…"));
+    p.show(b"warning: using a summarizer override\r\n\x1b[0m")
+        .unwrap();
+    let preparing = paint(&mut p);
+    assert!(preparing.contains("working…"), "{preparing}");
+    for (bytes, visible) in [
+        ("\r\x1b[2Kwaiting for fixture", "waiting for fixture"),
+        ("\r\x1b[Kfirst token", "first token"),
+    ] {
+        p.show(bytes.as_bytes()).unwrap();
+        p.draw().unwrap();
+        assert_eq!(p.screen.status, visible.as_bytes());
+    }
+    p.show(b"\r\n").unwrap();
+    p.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    p.draw().unwrap();
+    assert!(p.screen.status.is_empty());
+    assert!(!p
+        .screen
+        .tail
+        .iter()
+        .any(|r| String::from_utf8_lossy(r).contains("working")));
 
     let large = (1..=200)
         .map(|i| format!("paste {i:03}"))
@@ -533,3 +564,5 @@ pub(crate) fn rich_prompts_case() {
     assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
     p.finish().unwrap();
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25

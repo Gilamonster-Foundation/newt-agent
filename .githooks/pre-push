@@ -61,6 +61,8 @@
 #   - settings concurrent-update grounding (#3090), mcp-import-real.yml:
 #     settings_update_fs is ignored and runs with --ignored --test-threads=1
 #     weekly and on release; pure settings update guards stay in this hook.
+#   - ci.yml mutations job (#3831): edited copies run only in CI.
+#     The ordinary pin and boundary tests follow the changed crate set.
 #   - repeat-build freshness, ci.yml's lint job: the clippy step runs a second
 #     time with nothing changed and must rebuild no crate (a build script
 #     that watches a missing path makes Cargo rebuild on every invocation).
@@ -731,3 +733,5 @@ while read -r tip; do
         check_snapshot
     )
 done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
