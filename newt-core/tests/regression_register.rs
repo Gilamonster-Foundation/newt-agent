@@ -20,6 +20,14 @@ use std::collections::BTreeSet;
 // Embedded at compile time: checking the register performs no filesystem I/O.
 const SOURCES: &[(&str, &str)] = &[
     (
+        "newt-cli/src/headless.rs",
+        include_str!("../../newt-cli/src/headless.rs"),
+    ),
+    (
+        "newt-cli/tests/it/headless_cli/member_grants.rs",
+        include_str!("../../newt-cli/tests/it/headless_cli/member_grants.rs"),
+    ),
+    (
         "newt-core/src/agentic/tools/grep_tool.rs",
         include_str!("../src/agentic/tools/grep_tool.rs"),
     ),
@@ -71,7 +79,7 @@ const SOURCES: &[(&str, &str)] = &[
 
 /// Entries in the register. Raise it in the PR that adds an entry; it never
 /// goes down.
-const REGISTERED: usize = 10;
+const REGISTERED: usize = 11;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,4 +216,4 @@ fn helper() {}
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:45 EST | Date: 2026-12-25
