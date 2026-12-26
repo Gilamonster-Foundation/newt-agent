@@ -1166,9 +1166,9 @@ pub enum Command {
     /// Without arguments: lists all discovered HTTP MCP servers and their token
     /// status (valid / expired / needs-login / unregistered).
     ///
-    /// With a server name: opens the browser for the OAuth login flow, waits
-    /// for the redirect, exchanges the code for tokens, and saves a Newt-owned
-    /// private credential generation. Newt may adopt a complete, strictly
+    /// With a server name, open the browser for OAuth, save the credentials
+    /// privately, then connect and list tools. If the connection fails, the
+    /// credentials stay saved. Newt may adopt a complete, strictly
     /// resource/issuer-bound legacy Hermes credential as read-only input; Newt
     /// auth and refresh never overwrite Hermes' flat token files.
     Auth {
@@ -1176,7 +1176,7 @@ pub enum Command {
         /// Omit to list all servers and their current auth status.
         server: Option<String>,
         /// Sign in to every admitted HTTP server that needs a login, one after
-        /// another; exits non-zero if any login fails.
+        /// another. Exit non-zero if any login or connection check fails.
         #[arg(long, conflicts_with = "server")]
         all: bool,
         /// Show the full authorization URL for this one server.
