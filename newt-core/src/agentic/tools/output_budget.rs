@@ -133,6 +133,11 @@ pub(super) fn cap_model_output_with_handle(
     head_tokens: usize,
     spill_id: Option<&str>,
 ) -> String {
+    let hint = spill_id.map(crate::agentic::content_spill::tool_output_retrieval_hint);
+    cap_with_hint(text, max_tokens, head_tokens, hint.as_deref())
+}
+
+fn cap_with_hint(text: &str, max_tokens: usize, head_tokens: usize, hint: Option<&str>) -> String {
     // Size the cap with the CONSERVATIVE ratio, not the 4 c/t context estimate:
     // dense output tokenizes denser, so a cap sized at 4 c/t admits more real
     // tokens than its budget. Using the conservative ratio for BOTH the
@@ -141,11 +146,8 @@ pub(super) fn cap_model_output_with_handle(
     if max_tokens == 0 || est.tokens_for_chars(text.len()) <= max_tokens {
         // A caller-selected view can be small while its retained source is
         // larger. An existing handle must remain discoverable in either case.
-        return match spill_id {
-            Some(id) => format!(
-                "{text}\n\n{}",
-                crate::agentic::content_spill::tool_output_retrieval_hint(id)
-            ),
+        return match hint {
+            Some(hint) => format!("{text}\n\n{hint}"),
             None => text.to_string(),
         };
     }
@@ -158,11 +160,8 @@ pub(super) fn cap_model_output_with_handle(
     let elided = total_chars.saturating_sub(shown_chars);
     let head = take_chars(text, head_chars);
     let tail = take_tail_chars(text, tail_chars);
-    let marker = match spill_id {
-        Some(id) => format!(
-            "[… {elided} chars elided (head+tail shown). {} …]",
-            crate::agentic::content_spill::tool_output_retrieval_hint(id)
-        ),
+    let marker = match hint {
+        Some(hint) => format!("[… {elided} chars elided (head+tail shown). {hint} …]"),
         None => format!(
             "[… {elided} chars elided (head+tail shown; ~{max_tokens} token budget). \
              Narrow the command or use a more specific grep/filter if needed …]"
@@ -538,6 +537,22 @@ impl ReadRoom {
         self.tokens.saturating_sub(self.reserve).max(self.whole)
     }
 
+    /// #1761. CSS and MIME data can take twice the per-character price of
+    /// earlier prose. Reserve that margin before even the first page. Pass the
+    /// same full room to the command preview, which applies the margin itself.
+    pub(crate) fn for_turn(self, windowed: bool, reply_room: &mut Option<Self>) -> Self {
+        if !windowed {
+            return self;
+        }
+        *reply_room = Some(self);
+        let target = (self.limit() / 2).max(Self::notice_bound(self.estimation));
+        Self {
+            whole: self.whole.min(target),
+            tokens: self.tokens.min(self.reserve.saturating_add(target)),
+            ..self
+        }
+    }
+
     /// What `text` costs the gate as one tool message.
     pub(crate) fn cost(&self, text: &str) -> usize {
         let json = serde_json::Value::from(text).to_string().chars().count();
@@ -657,10 +672,7 @@ pub(super) fn fit_read_page(
     let target = room.limit();
     let mut cost = room.cost(&today);
     loop {
-        // Scale by the overshoot, and always step down so the loop ends.
-        let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
-        tokens = scaled.min(tokens.saturating_sub(1));
-        if tokens < MIN_PAGE_TOKENS {
+        if tokens <= MIN_PAGE_TOKENS {
             // A file smaller than its notice is served: a notice in its
             // place would cost the request more than main's read.
             let notice = budget.too_small(path);
@@ -670,34 +682,53 @@ pub(super) fn fit_read_page(
                 Err(notice)
             };
         }
+        // Scale by the overshoot, and always step down so the loop ends.
+        let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
+        tokens = scaled.clamp(MIN_PAGE_TOKENS, tokens - 1);
         let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
-        if budget.fits(&page) {
+        cost = room.cost(&page);
+        if cost <= target {
             return Ok(page);
         }
-        cost = room.cost(&page);
     }
 }
 
-/// [`paginate_read`] held under the model-facing spill cap, for a payload read
-/// back OUT of memory (a `spill:` address given to `read_file`). `read_file`'s
-/// normal cap (~30k chars) exceeds the spill cap (16k), so without this the
-/// answer to "read this spill" would itself be spilled — a fresh handle to the
-/// very text the model asked for.
-pub(super) fn paginate_unspillable(
-    path: &str,
-    contents: &str,
-    offset: Option<usize>,
-    limit: Option<usize>,
-    char_offset: Option<usize>,
+/// #1761. Preserve the original result for the operator and the ledger. Only
+/// the model-facing copy may be paged here, after the tool ran exactly once.
+/// A short command result is cheaper to pass through than to replace by a hint.
+pub(crate) fn fit_turn_result(
+    name: &str,
+    result: String,
+    room: Option<ReadRoom>,
+    store: Option<&dyn crate::SpillStore>,
 ) -> String {
-    paginate_read_from(
-        path,
-        contents,
-        offset,
-        limit,
-        read_page_tokens(true),
-        char_offset,
-    )
+    let (Some(room), Some(store)) = (room, store) else {
+        return result;
+    };
+    if !matches!(
+        name,
+        "run_command" | "write_file" | "edit_file" | "grep" | "find" | "list_dir"
+    ) {
+        return result;
+    }
+    let target = room.limit() / 2;
+    if room.cost(&result) <= target.max(ReadRoom::notice_bound(room.estimation)) {
+        return result;
+    }
+    let (handle, redacted) =
+        crate::agentic::content_spill::store_redacted_full(&result, Some(name.into()), store);
+    let Some(handle) = handle else {
+        return redacted;
+    };
+    let hint = format!("Use read_file with path=\"spill:{handle}\" to page the redacted result.");
+    let mut tokens = target.saturating_sub(room.cost(&hint)).max(1);
+    loop {
+        let page = cap_with_hint(&redacted, tokens, tokens / 2, Some(&hint));
+        if tokens == 1 || room.cost(&page) <= target {
+            return page;
+        }
+        tokens = (tokens / 2).max(1);
+    }
 }
 
 /// Shared source/map budget; offloaded reads stay below the spill threshold.
@@ -772,6 +803,71 @@ mod tests {
         assert!(budget.room.unwrap().cost(&page) <= 500);
         assert!(page.starts_with("L0001 "), "{page}");
         assert!(page.contains("call read_file with offset="), "{page}");
+    }
+
+    /// #1761. A preview can only stand in for a committed result. The verified
+    /// session address must recover its redacted bytes, including the middle.
+    #[test]
+    fn windowed_results_keep_their_verified_output_in_this_turn_only() {
+        let store = crate::SessionSpillStore::new([1; 16]);
+        let other = crate::SessionSpillStore::new([2; 16]);
+        let memory =
+            |store| crate::StoreMemorySource::from_stores(None, None).with_spill_store(store);
+        let room = room(1200).room.unwrap();
+        let body = format!("BEGIN{}MIDDLE{}END", "x".repeat(4500), "y".repeat(4500));
+        for name in [
+            "run_command",
+            "write_file",
+            "edit_file",
+            "grep",
+            "find",
+            "list_dir",
+        ] {
+            let preview = fit_turn_result(name, body.clone(), Some(room), Some(&store));
+            assert!(preview.starts_with("BEGIN") && preview.ends_with("END"));
+            assert!(!preview.contains("MIDDLE"));
+            assert!(room.cost(&preview) <= room.limit() / 2);
+            let address = preview
+                .split('"')
+                .find(|part| part.starts_with("spill:"))
+                .unwrap();
+            let read = crate::agentic::memory_fetch::resolve_memory_address;
+            assert_eq!(read(address, &memory(&store)).unwrap(), body);
+            assert!(read(address, &memory(&other)).is_err());
+        }
+        assert_eq!(
+            fit_turn_result("prompt_read", body.clone(), Some(room), Some(&store)),
+            body
+        );
+        assert_eq!(
+            fit_turn_result("run_command", body.clone(), Some(room), None),
+            body
+        );
+        assert_eq!(
+            fit_turn_result("run_command", body.clone(), None, Some(&store)),
+            body
+        );
+    }
+
+    /// #1761. Dense CSS in an archived page took nearly twice its estimated
+    /// tokens. A narrowed page should leave the other half of the room free.
+    #[test]
+    fn a_narrowed_read_keeps_room_for_dense_text() {
+        let css = ".c23 { margin: 2px; padding: 3px; color: #c8038c; }\r\n".repeat(5_000);
+        let mut budget = room(800);
+        let mut reply = None;
+        budget.room = budget.room.map(|r| r.for_turn(true, &mut reply));
+        let full = reply.unwrap();
+        assert_eq!(full.limit(), 800);
+        for body in [&css[..1_980], css.as_str()] {
+            let page = fit_read_page("page.mhtml", body, None, None, None, budget).unwrap();
+            assert!(page.starts_with(".c23"));
+            assert!(page.contains("call read_file with offset="));
+            assert!(full.cost(&page) <= 400);
+        }
+        let mut none = None;
+        assert_eq!(full.for_turn(false, &mut none).limit(), 800);
+        assert!(none.is_none());
     }
 
     /// #1761: every page is charged the loop's reserve. When no useful page
@@ -894,6 +990,78 @@ mod tests {
         );
         let (last, _) = room(&[user, call(2), result]);
         assert_eq!(last.pending, 0, "the other call has its result");
+    }
+
+    /// #1761. The previous summary uses the user role for transport. A
+    /// fresh page shares its budget with one replacement marker. Counting
+    /// both summaries left zero room in small windows after compaction.
+    #[test]
+    fn a_compacted_turn_still_has_room_for_the_next_page() {
+        use crate::agentic::send_budget::{committed_request_tokens, tool_result_room};
+        use serde_json::json;
+        let est = crate::tokens::TokenEstimation::default();
+        let mut history = vec![
+            json!({"role":"system", "content":crate::agentic::prompt_read::ACTIVE_PROMPT_PREFIX}),
+            json!({"role":"user", "content":"Convert the document."}),
+            json!({"role":"assistant", "content":"Reading the previous page."}),
+            json!({"role":"assistant", "tool_calls":[{"function":{"name":"read_file"}}]}),
+        ];
+        let room = |history: &[serde_json::Value], budget| {
+            let committed = committed_request_tokens(history, None, est);
+            tool_result_room(Some(budget), committed, 0, None, 1.0, est).unwrap()
+        };
+        let initial = room(&history, 3276);
+        assert!(initial.reserve > 0);
+        let budget = 3276 - initial.tokens + initial.reserve + 450;
+        let before = room(&history, budget);
+        history.insert(
+            2,
+            json!({"role":"user", "content":crate::agentic::compress::largest_fallback_marker()}),
+        );
+        let after = room(&history, budget);
+        let page = fit_read_page(
+            "document.html",
+            &numbered(500),
+            None,
+            None,
+            None,
+            PageBudget {
+                room: Some(after.for_turn(true, &mut None)),
+                tool_offload: false,
+            },
+        )
+        .expect("the next page fits beside a single replacement marker");
+        assert!(page.contains("call read_file with offset="));
+        assert_eq!(before.limit(), after.limit());
+
+        // A post-compaction hint is also sent on the user role. The loop
+        // may replace it, subject to a separate admission check.
+        let hint = json!({"role":"user","content":format!("{} {}",crate::agentic::CONTINUATION_PREFIX,"guide ".repeat(200))});
+        history.insert(4, hint.clone());
+        assert_eq!(before.limit(), room(&history, budget).limit());
+
+        // Responses uses the same newest operator message as Chat.
+        let responses = |items: &[serde_json::Value]| {
+            crate::agentic::send_budget::committed_responses_tokens(
+                None,
+                items,
+                items.len(),
+                None,
+                est,
+            )
+        };
+        let actual = history[1].clone();
+        let current = responses(std::slice::from_ref(&actual));
+        let hinted = responses(&[actual, hint]);
+        assert_eq!(current.tokens, hinted.tokens);
+        assert!(hinted.droppable);
+
+        // A new operator message after compaction still counts in full.
+        history.insert(
+            3,
+            json!({"role":"user", "content":"operator text ".repeat(400)}),
+        );
+        assert_eq!(room(&history, budget).limit(), 0);
     }
 
     /// #1761 review: when the compaction trigger's own figures show the
@@ -1118,3 +1286,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:22 EST | Date: 2026-12-25
