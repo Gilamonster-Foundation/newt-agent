@@ -74,8 +74,9 @@
 #     release/**; needs EVAL_BASE_URL/EVAL_API_KEY, skips when unconfigured).
 #   - MCP import real-resource tier, .github/workflows/mcp-import-real.yml
 #     (weekly + release; 75-minute build/test budget): --ignored subprocess/filesystem
-#     acceptance on all OSes,
-#     including PR #3097's ignored Git network-read and tmux regression grounds
+#     acceptance on all OSes, with independent config ownership (newt-core)
+#     and discovery (newt-mcp-config) checks, including PR #3097's ignored
+#     Git network-read and tmux regression grounds
 #     (mocked guards remain in this hook), plus PR #3099's ignored fetch broker
 #     fallback, hostile-rewrite, partial-ref and transfer grounds (serial;
 #     Linux and macOS check hostile rewrites and successful confined transfer),
@@ -84,8 +85,9 @@
 #     macOS narrows the system Git ancestor permissions before broker grounds),
 #     and gh_http_real_redirect_never_reaches_ungranted_listener (real HTTP and
 #     real gh when installed; local stand-in upstreams; serial Linux/macOS),
-#     and the macOS-only stdio MCP net:none
-#     Seatbelt admission grounding
+#     the network-denied MCP stdio handshake and tool discovery (#2917,
+#     confined_stdio_initializes_and_lists_tools_without_network on Linux/macOS),
+#     and the macOS-only stdio MCP Seatbelt admission grounding
 #     test (#3033, stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt;
 #     needs the macOS kernel and a non-root caller), #3148's local-path remote
 #     ground, #3195's three carried-tool pack grounds (two on Linux/macOS, one
@@ -734,4 +736,4 @@ while read -r tip; do
     )
 done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:22 EST | Date: 2026-12-25
