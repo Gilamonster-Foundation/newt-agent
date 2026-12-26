@@ -21,14 +21,17 @@ fn route(
     notice: &Once,
     presentation: &mut dyn ToolPresentation,
 ) -> bool {
+    // An issue milestone batch always belongs to the review broker.
+    if bypass && super::git_words::needs_issue_edit_broker(source) {
+        return true;
+    }
     if bypass
         && (super::git_words::needs_commit_broker(source)
             || super::git_words::commit_in_an_uninspectable_source(source)
             || super::git_words::needs_push_broker(source)
             || super::git_words::needs_pr_create_broker(source)
             || super::git_words::needs_pr_merge_broker(source)
-            || super::git_words::needs_issue_create_broker(source)
-            || super::git_words::needs_issue_edit_broker(source))
+            || super::git_words::needs_issue_create_broker(source))
     {
         notice.call_once(|| presentation.preview(BYPASS_NOTICE, 0));
     }
@@ -49,7 +52,7 @@ mod tests {
         fn override_result(&mut self, _: String) {}
     }
 
-    /// #2765: portable route selection skips all publication brokers only in
+    /// #2765: portable route selection skips ordinary publication brokers in
     /// explicit bypass mode, and emits one notice across commit, push and PR.
     #[test]
     fn publication_2765_routing_and_notice_are_portable() {
@@ -63,7 +66,6 @@ mod tests {
             "gh pr create --title fix --body fix",
             "gh pr merge 7",
             "gh issue create --title fix --body fix",
-            "gh issue edit 7 11 --milestone v1",
             "git.exe commit -m fix",
             "git.exe push origin HEAD",
             "gh.exe pr create --title fix",
@@ -73,6 +75,21 @@ mod tests {
             assert!(!route(source, true, &once, &mut display), "{source}");
         }
         assert_eq!(display.0, [BYPASS_NOTICE]);
+    }
+
+    /// #3862: ordinary publication settings cannot waive a batch review.
+    #[test]
+    fn milestone_edits_require_review_in_both_publication_modes() {
+        let mut notices = Notices::default();
+        for bypass in [false, true] {
+            assert!(route(
+                "gh issue edit 7 11 --milestone v1",
+                bypass,
+                &Once::new(),
+                &mut notices
+            ));
+        }
+        assert!(notices.0.is_empty());
     }
 
     /// #2765: ground the portable decision in actual host Git commit and push
@@ -201,3 +218,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
