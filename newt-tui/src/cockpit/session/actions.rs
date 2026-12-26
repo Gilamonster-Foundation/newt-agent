@@ -2,6 +2,7 @@
 //! transcript write happens in the presenter, after a call has settled.
 use super::{paint, Address, ColorMode, Entry, Item, Runtime, HISTORY};
 use crate::cockpit::ansi::{clip_to_width, wrap_row};
+use crate::cockpit::documents::Published;
 use crate::session_history::{History, Row, Voice};
 use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
@@ -12,6 +13,7 @@ pub(super) struct Actions {
     visible: Vec<Body>,
     anchors: BTreeMap<String, Position>,
     pub(super) disclosures: Vec<(usize, Disclosure)>,
+    pub(super) documents: Vec<Published>,
 }
 
 /// Only the publisher can register a control on a transcript row.
@@ -200,6 +202,17 @@ fn wrap(out: &mut Vec<Position>, n: usize, line: &str, width: usize) {
     }
 }
 
+impl super::Session {
+    pub(in crate::cockpit) fn document_ready(&self) -> bool {
+        !self.starting()
+            && self
+                .actions
+                .log
+                .as_ref()
+                .is_some_and(|log| log.document_ready())
+    }
+}
+
 impl Actions {
     pub(super) fn extend(&mut self, events: &mut Vec<Entry>, ui: &Runtime, cols: u16) {
         let Some(history) = self.log.as_ref() else {
@@ -266,13 +279,25 @@ impl Actions {
         &mut self,
         cols: u16,
         preview: u16,
+        pinned: bool,
         color: ColorMode,
         out: &mut Vec<String>,
     ) {
         self.disclosures.clear();
+        self.documents.clear();
         let Some(log) = &self.log else { return };
         let width = usize::from(cols.saturating_sub(3)).max(1);
-        for row in log.take_completed() {
+        for mut row in log.take_completed() {
+            if let Some(document) = row.document.take() {
+                let reply = document.reply;
+                // Reserve the reader's scroll rail before fitting table borders.
+                let columns = usize::from(cols.saturating_sub(u16::from(pinned))).max(1);
+                self.documents
+                    .push(Published::publish(document, columns, out));
+                if reply {
+                    continue;
+                }
+            }
             if row.voice == Some(Voice::Human) {
                 Body::measure(row, width, true).publish(preview, color, out, &mut self.disclosures);
             } else if row.decision {
@@ -322,4 +347,4 @@ impl Actions {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26

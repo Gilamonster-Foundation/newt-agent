@@ -16,6 +16,15 @@
 # `REGISTERED` in that test.
 
 [[regression]]
+id = "member-inherits-operator-writes"
+seen = "2026-12-23"
+symptom = """
+A coder inherited saved writes to a sibling directory and the parent Git \
+metadata. It created a checkout and branch outside its own worktree (#3530)."""
+guard = { file = "newt-cli/src/headless.rs", test = "member_writes_stop_at_its_worktree_and_covered_build_partition" }
+ground = { file = "newt-cli/tests/it/headless_cli/member_grants.rs", test = "signed_writes_belong_to_the_operator_and_never_to_members" }
+
+[[regression]]
 id = "git-network-read"
 seen = "2026-11-12"
 symptom = """
@@ -115,4 +124,4 @@ the backend prepared its first response (#3781)."""
 guard = { file = "newt-tui/src/cockpit/presenter_activity.rs", test = "a_silent_turn_has_a_live_status_until_it_ends" }
 ground = { file = "newt-tui/src/cockpit/presenter_terminal_acceptance.rs", test = "the_cockpit_owns_the_terminal_correctly_and_gives_it_back" }
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:45 EST | Date: 2026-12-25

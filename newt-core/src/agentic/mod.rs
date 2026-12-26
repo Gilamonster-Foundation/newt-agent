@@ -204,6 +204,9 @@ pub mod shepherd;
 pub mod smart_harness;
 // PR5: deterministic prompt-comprehension intake owns the turn disposition,
 // bounded clarification manifest, and content-free model projection.
+pub mod context_history;
+#[cfg(test)]
+mod context_history_tests;
 mod prompt_intake;
 mod prompt_read;
 mod recall;
@@ -295,6 +298,8 @@ pub use experiential::{
 pub use flock_attest::{flock_authz, flock_step_up_policy, FlockAuthz, Presence};
 pub use git_tool::{check_git_read_scope, git_tool_definition, GitTool};
 pub use markdown::{render_markdown, MarkdownStreamWriter, RenderOpts};
+#[cfg(feature = "markdown")]
+pub use markdown::{render_markdown_with_links, LinkRenderer};
 pub use mcp::{
     classify_mcp_effect, leash_mcp_call, LeasedMcpCall, LeashDenied, McpEffect, McpGrant, McpTools,
     NoMcp,
@@ -14967,3 +14972,5 @@ mod attribution_epoch_tests;
 #[cfg(test)]
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

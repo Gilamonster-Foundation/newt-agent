@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::agentic::context_history::{Capture, ContextHistory};
 use crate::metrics::TokenUsage;
 
 /// Terminal state of one inference attempt (#2313): how the attempt ended,
@@ -104,6 +105,7 @@ pub struct UsageTotals {
 /// check; one attempt observed twice (sent, then settled) is two lines.
 #[derive(Debug, Default)]
 pub struct AttemptLedger {
+    capture: Option<Capture>,
     journal: crate::event_journal::Journal,
     lines: Vec<crate::event_journal::JournalLine<AttemptRecord>>,
     ordinals: std::collections::BTreeMap<(String, String, content_addressable::RawContentId), u32>,
@@ -111,6 +113,16 @@ pub struct AttemptLedger {
 }
 
 impl AttemptLedger {
+    /// A turn whose dispatched context is visible to this one operator.
+    /// All other ledgers retain only their usual attempt metadata.
+    #[must_use]
+    pub fn recording(history: &ContextHistory) -> Self {
+        Self {
+            capture: Some(history.capture()),
+            ..Self::default()
+        }
+    }
+
     /// Mint the key for the next attempt at `{turn, role, request_body}`. Its
     /// ordinal is the attempt's position among attempts sharing those three,
     /// in dispatch order, so a retry of identical bytes is a distinct attempt.
@@ -122,12 +134,16 @@ impl AttemptLedger {
             .or_default();
         let ordinal = *next;
         *next += 1;
-        AttemptKey {
+        let key = AttemptKey {
             turn: turn.to_string(),
             role: role.to_string(),
             request,
             ordinal,
+        };
+        if let Some(capture) = &mut self.capture {
+            capture.record(&key, request_body);
         }
+        key
     }
 
     /// Record an observation and return the chain line for an `--events` trace.
@@ -142,6 +158,9 @@ impl AttemptLedger {
     ) -> Result<crate::event_journal::JournalLine<AttemptRecord>, content_addressable::ContentError>
     {
         let line = self.journal.append(record.clone())?;
+        if let Some(capture) = &self.capture {
+            capture.observe(&record);
+        }
         self.lines.push(line.clone());
         self.observed.insert(record.id, record);
         Ok(line)
@@ -419,3 +438,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

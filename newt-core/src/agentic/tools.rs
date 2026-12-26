@@ -1380,12 +1380,20 @@ fn lifecycle_build_request(
     build: &crate::Caveats,
     escalation_note: Option<&str>,
 ) -> PermissionRequest {
+    use crate::notes_scan::display_field;
+    // Keep the harness's line breaks between roots. Treat each root
+    // and the proposed command as a single untrusted display field.
+    let command = display_field(command);
     let reads = match &build.fs_read {
-        crate::Scope::Only(roots) => roots.iter().cloned().collect::<Vec<_>>().join("\n"),
+        crate::Scope::Only(roots) => roots
+            .iter()
+            .map(|root| display_field(root))
+            .collect::<Vec<_>>()
+            .join("\n"),
         crate::Scope::All => unreachable!("build reads are calibrated"),
     };
     let escalation = escalation_note
-        .map(|note| format!("\nThis is an escalation: {note}."))
+        .map(|note| format!("\nThis is an escalation: {}.", display_field(note)))
         .unwrap_or_default();
     let network = build_isolation_description(&build.net);
     PermissionRequest {
@@ -5560,9 +5568,12 @@ async fn execute_authorized_tool(
                 .then_some(())
                 .and(plan_draft_sink);
             let (result, document) =
-                execute_render_report(args, color, tool_evidence, plan_draft_sink);
+                execute_render_report(args, tool_evidence, plan_draft_sink);
             if let Some(document) = document {
-                presentation.document(&document);
+                if !presentation.retain_report(&document, color) {
+                    let opts = super::RenderOpts { color, cols: super::display::term_cols() };
+                    presentation.document(&super::render_markdown(&document, opts));
+                }
             }
             result
         }

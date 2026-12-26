@@ -453,6 +453,15 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                 )
             });
     let lane = resolve_lane(args.confined, ocap_env.as_deref(), unsafe_host);
+    anyhow::ensure!(
+        (!args.member && !args.member_durable) || lane == HeadlessLane::Confined,
+        "{} requires a confined member",
+        if args.member_durable {
+            "--member-durable"
+        } else {
+            "--member"
+        }
+    );
     match lane {
         HeadlessLane::Confined => {
             // Keep OCAP enabled. DEFENSIVELY clear any inherited
@@ -645,7 +654,6 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // decision as the capabilities above — without this, setting the card
     // key output_ceiling_tokens silently does nothing on the headless lane.
     dc.output_ceiling = decision.output_ceiling();
-    dc.run_allowance = run_allowance;
     dc.api_key = api_key;
     dc.chat_completions_capability = chat_capability;
     dc.responses_capability = decision.responses();
@@ -674,26 +682,22 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // touches; the driver + tool layer are unchanged.
     let smart_config = cfg.smart_harness.clone().unwrap_or_default();
     let smart_enabled = args.smart_harness || smart_config.enabled;
-    // #2524 item 1: the operator's signed OCAP durable grants, folded into
-    // `dc.caveats` below. Resolved once, outside the `Confined` branch, so the
-    // admitted-grants list is available for the contract record regardless of
-    // lane (empty in the `Yolo` lane, whose `Caveats::top()` has no `Only`
-    // axis to widen).
-    let (ocap_store, ocap_load_warnings) = resolve_ocap_store();
+    // #3530: only the operator can load saved approvals. A member receives
+    // its authority from the handoff, even when it shares the same home.
+    let (ocap_store, ocap_load_warnings) = if args.member {
+        Default::default()
+    } else {
+        resolve_ocap_store()
+    };
     for warning in &ocap_load_warnings {
         eprintln!("newt: OCAP policy: {warning}");
     }
     let mut ocap_admitted_grants: Vec<String> = Vec::new();
     if lane == HeadlessLane::Confined {
-        // Scratch is resolved ONCE, here: it builds the fence AND becomes the
-        // child's `TMPDIR` (the brush child does not inherit newt's ambient env;
-        // the seam delivers this value, and without it the child's tools would
-        // fall back to the platform temp dir, which a configured fence need not
-        // grant).
-        // The smart lane instead keeps only calibrated build paths already
-        // covered by this baseline; it must not gain an external scratch grant.
+        // Only the ordinary operator lane uses its scratch root as TMPDIR.
+        // A member gets a private directory after applying the handoff.
         let scratch = resolve_fence_scratch(std::path::Path::new(&workspace));
-        if let (false, Some(root)) = (smart_enabled, scratch.first()) {
+        if let (false, Some(root)) = (smart_enabled || args.member, scratch.first()) {
             // Same single-threaded-at-this-point contract as the lane's other
             // env writes above.
             unsafe { std::env::set_var(newt_core::agentic::CHILD_TMPDIR_ENV, root) };
@@ -701,16 +705,20 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         dc.caveats = confined_bench_caveats(&workspace, &scratch);
         let scoped = newt_core::confined_exec::build_tool_caveats(std::path::Path::new(&workspace));
         calibrate_headless_filesystem(&mut dc.caveats, &scoped, smart_enabled);
-        if smart_enabled {
+        if smart_enabled && !args.member {
             newt_core::git_hardening::apply_cli_fs_grants(&mut dc.caveats, &workspace);
         }
         // Fold AFTER the lane's own fence (and any smart-lane narrowing +
         // explicit CLI grants) is in place, so a durable grant widens the
         // final fence rather than one a later step immediately re-narrows.
-        if args.member_caveats.is_none() {
+        if !args.member && args.member_caveats.is_none() {
             dc.fs_bindings = newt_core::launch_authority::LaunchFsBindings::bind(&dc.caveats);
         }
-        ocap_admitted_grants = fold_ocap_grants(&mut dc.caveats, &ocap_store);
+        ocap_admitted_grants = finish_confined_grants(
+            &mut dc.caveats,
+            &ocap_store,
+            args.member.then_some(&scoped.fs_write),
+        );
     }
     // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.
     // The meet comes last, after every grant above, so nothing re-widens it.
@@ -721,7 +729,39 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
     }
+    // #749 / #753. The driver's allowance reserves one model dispatch,
+    // including each retry, before sending. Meet the final member grant
+    // here so effective_config and every wire use the same budget.
+    let run_allowance = match dc.caveats.max_calls {
+        CountBound::Unlimited => run_allowance,
+        CountBound::AtMost(n) => {
+            let cap = u32::try_from(n).unwrap_or(u32::MAX);
+            Some(run_allowance.map_or(cap, |configured| configured.min(cap)))
+        }
+    };
+    dc.run_allowance = run_allowance;
+    // #3530: hold a private command TMPDIR for this member's lifetime, only
+    // if the handoff still covers its Build partition. Never share the
+    // operator's temp root with the member or add a write for a reviewer.
+    let member_scratch = if args.member && !smart_enabled {
+        newt_core::confined_exec::SessionScratchDir::create_for_member(
+            &canonical_workspace,
+            &dc.caveats.fs_write,
+        )
+        .inspect_err(|e| eprintln!("newt: could not create a member temp dir: {e}"))
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     if args.member {
+        // Same startup-only environment publication as the ordinary lane.
+        unsafe {
+            match &member_scratch {
+                Some(dir) => std::env::set_var(newt_core::agentic::CHILD_TMPDIR_ENV, dir.path()),
+                None => std::env::remove_var(newt_core::agentic::CHILD_TMPDIR_ENV),
+            }
+        }
         (dc.exposure, dc.member_verdict) = member_exposure(
             dc.exposure.clone(),
             args.member_tools.as_deref(),
@@ -935,11 +975,6 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .ok()
     });
     let started = Instant::now();
-    // #3569: a durable member answers messages until its stdin ends.
-    anyhow::ensure!(
-        !args.member_durable || lane == HeadlessLane::Confined,
-        "--member-durable requires a confined member"
-    );
     if !args.member_durable {
         driver
             .submit(instruction.trim())
@@ -1506,8 +1541,8 @@ fn confined_bench_caveats(workspace: &str, scratch: &[String]) -> Caveats {
     confined_bench_caveats_with_grants(workspace, scratch, &extra)
 }
 
-/// Conservative write roots for choosing host-owned flock storage. Cover
-/// both confined lane variants, including configured scratch and signed grants.
+/// Conservative write roots for choosing host-owned flock storage. The
+/// child narrows these again to its own worktree and Build partition.
 pub(crate) fn flock_storage_policy(
     workspace: &std::path::Path,
     session: &Caveats,
@@ -1517,7 +1552,6 @@ pub(crate) fn flock_storage_policy(
     let workspace = workspace.to_string_lossy();
     let mut ceiling = confined_bench_caveats(&workspace, &scratch);
     newt_core::git_hardening::apply_cli_fs_grants(&mut ceiling, &workspace);
-    fold_ocap_grants(&mut ceiling, &resolve_ocap_store().0);
     flock_handoff_policy(ceiling, session, &resolve_headless_grant)
 }
 
@@ -1526,7 +1560,7 @@ fn flock_handoff_policy(
     session: &Caveats,
     resolve: ResolveGrant<'_>,
 ) -> (Scope<String>, Caveats) {
-    // Pin the same ceiling in the handoff. A grant reloaded by the child
+    // Pin the same ceiling in the handoff. Changing the child's configuration
     // after this check cannot make its own policy directory writable.
     let handed = member_caveats(&ceiling, session, resolve);
     (ceiling.fs_write, handed)
@@ -1611,6 +1645,7 @@ fn member_end(
     newt_core::agentic::shepherd::MemberEnd {
         model: o.served_model.clone().unwrap_or_else(|| model.to_string()),
         end: o.end_reason,
+        model_calls: None,
         tokens_in: totals.map_or(0, |t| t.in_tokens),
         tokens_out: totals.map_or(0, |t| t.out_tokens),
         tool_calls: o.tool_events.len() as u32,
@@ -1739,6 +1774,22 @@ fn fence_scratch_roots(
         roots.extend(managed_build.map(|path| path.to_string_lossy().into_owned()));
         roots
     }
+}
+
+/// #3530: saved approvals belong to the operator. A member starts with only
+/// its worktree and authorized Build partition. Calibration has already
+/// named every covered Build root explicitly, so an exact meet drops extra
+/// CLI roots and shared scratch parents without authorizing an override.
+fn finish_confined_grants(
+    lane: &mut Caveats,
+    store: &newt_core::ocap_store::PolicySet,
+    member_writes: Option<&Scope<String>>,
+) -> Vec<String> {
+    if let Some(ceiling) = member_writes {
+        lane.fs_write = lane.fs_write.meet(ceiling);
+        return Vec::new();
+    }
+    fold_ocap_grants(lane, store)
 }
 
 /// Fold this run's VERIFIED OCAP `approve.toml` entries (#2524 item 1) into
@@ -3035,6 +3086,45 @@ mod tests {
         assert_eq!(handed, session);
     }
 
+    /// #3530: the operator's saved Git grant, extra write roots and scratch
+    /// parent must stay out of a member's authority even for an open seat.
+    #[test]
+    fn member_writes_stop_at_its_worktree_and_covered_build_partition() {
+        use newt_core::ocap_store::{build_store, Verdict};
+        let root = if cfg!(windows) {
+            r"C:\grants"
+        } else {
+            "/grants"
+        };
+        let at = |path: &str| {
+            std::path::Path::new(root)
+                .join(path.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let workspace = at("repo/member");
+        let scratch = at("scratch");
+        let build = at("scratch/member");
+        let git = at("repo/.git");
+        let (store, warnings) = build_store(&[(
+            Verdict::Approve,
+            Some(format!("[[fs]]\npath = '{git}'\nwrite = true\n")),
+        )]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ceiling = Scope::only([workspace.clone(), build.clone()]);
+        for (roots, expected) in [
+            // Calibration names a covered partition explicitly.
+            (vec![scratch, build], ceiling.clone()),
+            (vec![], Scope::only([workspace.clone()])),
+        ] {
+            let mut lane =
+                confined_bench_caveats_with_grants(&workspace, &roots, &[at("repo/sibling")]);
+            let grants = finish_confined_grants(&mut lane, &store, Some(&ceiling));
+            assert_eq!(lane.fs_write, expected);
+            assert!(grants.is_empty(), "{grants:?}");
+        }
+    }
+
     /// #3370: a member writes its own worktree when the session is fenced to
     /// the repository around it, writes nothing the session could not, and a
     /// reviewer handed no writes gets none, whatever its lane would grant.
@@ -3529,4 +3619,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26

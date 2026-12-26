@@ -39,6 +39,7 @@ binary does; this file is not.
 | Confinement and `--full-access` | [`docs/guide/full-access.md`](./docs/guide/full-access.md) |
 | Saved workspace directories and permissions | [`docs/guide/workspace-settings.md`](./docs/guide/workspace-settings.md) |
 | Resume a saved conversation and read its transcript | [Conversation preview](./newt-tui/README.md#pick-up-a-saved-conversation) |
+| Inspect a model request and trace a summary to its source | [Context browser](./docs/guide/context-browser.md) |
 | Review a push, open a draft PR and remove a merged branch | [Publishing to GitHub](./docs/guide/publishing.md) |
 | Shared terminal and Pi helper demo | [DevOps mode in Herdr](./docs/decisions/operating_modes_and_permission_postures.md#demonstrating-devops-in-herdr) |
 | Benchmarks | [`docs/terminal-bench.md`](./docs/terminal-bench.md) |
@@ -50,4 +51,4 @@ binary does; this file is not.
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

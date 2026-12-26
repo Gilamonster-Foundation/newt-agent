@@ -85,6 +85,7 @@ pub fn reply_cols(cols: usize) -> usize {
 /// emitted while a question is on screen must go through the arbiter, or it
 /// races the very ticker it was meant to be protected from.
 pub fn newt_line(msg: &str, color: bool, verbose: bool) -> String {
+    let msg = crate::notes_scan::neutralize_for_display(msg);
     let prefix = if color {
         if verbose {
             "newt ▸  "
@@ -108,6 +109,7 @@ pub fn newt_line(msg: &str, color: bool, verbose: bool) -> String {
 /// and the words `▸`/`active` carry the meaning too, so nothing depends on
 /// color alone.
 pub fn print_list_item(label: &str, active: bool, color: bool) {
+    let label = crate::notes_scan::display_field(label);
     if !active {
         println!("  {label}");
         return;
@@ -151,6 +153,7 @@ pub fn print_harness_notice(msg: &str, color: bool) {
 /// nothing can observe is a print site that can be deleted with the suite
 /// staying green.
 pub fn write_harness_notice(mut out: impl Write, msg: &str, color: bool) {
+    let msg = crate::notes_scan::neutralize_for_display(msg);
     if color {
         execute!(
             out,
@@ -1509,6 +1512,11 @@ impl<W: Write> ToolDisplay<W> {
         name: &str,
         detail: &str,
     ) {
+        // Both the interactive sink and plain transcript receive the same
+        // safe header. Multi-line commands still use the block layout.
+        let name = crate::notes_scan::display_field(name);
+        let detail = crate::notes_scan::neutralize_for_display(detail);
+        let (name, detail) = (name.as_ref(), detail.as_ref());
         // A completed-spill viewport from the PREVIOUS tool must come down
         // before this header lands below it — its erase rewinds relative to
         // the cursor, and a committed line underneath breaks that math. The
@@ -1602,7 +1610,9 @@ impl<W: Write> ToolDisplay<W> {
         let source = self.display_source.take();
         let raw_output = source.as_deref().unwrap_or(output);
         let overridden = self.result_override.take();
-        let displayed = overridden.as_deref().unwrap_or(raw_output);
+        let visible =
+            crate::notes_scan::neutralize_for_display(overridden.as_deref().unwrap_or(raw_output));
+        let displayed = visible.as_ref();
         if let Some(action) = self.action.take() {
             action.finish(
                 output,
@@ -1772,6 +1782,10 @@ pub(crate) trait ToolPresentation: Send {
     fn execution_result(&mut self, _envelope: &serde_json::Value) {}
     fn preview(&mut self, output: &str, max_lines: usize);
     fn document(&mut self, output: &str);
+    /// Return true only when the session owns both the report and its summary.
+    fn retain_report(&mut self, _markdown: &str, _color: bool) -> bool {
+        false
+    }
     fn override_result(&mut self, output: String);
     fn file_change(&mut self, _change: std::sync::Arc<crate::agentic::FileChangePresentation>) {}
     /// The operator's full view of a result whose model-facing text is
@@ -1839,6 +1853,12 @@ impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
             }
             Ok(())
         });
+    }
+
+    fn retain_report(&mut self, markdown: &str, color: bool) -> bool {
+        self.action
+            .as_ref()
+            .is_some_and(|a| a.sink.report(markdown, color))
     }
 
     fn document(&mut self, output: &str) {
@@ -1944,3 +1964,5 @@ mod reply_wrap_tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25

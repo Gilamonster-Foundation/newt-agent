@@ -68,6 +68,20 @@ requests network access.
 Omit `team_ceiling` to derive it from the leaves. Preview and execution both
 reject a wider ceiling and name the excess permissions.
 
+### Limit model calls
+
+Set `max_calls` under `[team_ceiling]` for the run or under a step's
+`[subtask.caveat_policy]` to narrow that step. A coder, its reviewer and
+their retries share the step limit. All steps draw from the team limit.
+For example, with two calls left a coder can use one and leave one for
+review. A retry spends another call. Tool calls are counted separately.
+
+With no explicit team ceiling, the largest leaf limit applies to the
+team. A leaf without a limit leaves that axis unrestricted until the
+session and role limits apply. An exhausted budget stops the next
+member. If a member's attempt journal is missing or inconsistent, the
+host keeps the full reservation charged and stops the step.
+
 ## Run once with an independent check
 
 ```sh
@@ -111,6 +125,10 @@ formatting.
   under `[tui]` with a configured backend and optional model. See the
   [interactive controls](../../newt-tui/README.md#shepherd-mode-and-the-sub-agent-list).
 
+A member’s writes are limited to its worktree and any approved build
+scratch space. Your saved write approvals stay with your own session.
+A read-only reviewer gets neither write permission.
+
 ## Migrate old configuration
 
 Newt rejects `[crew]`, `[crews.<name>]`, `crews/*.toml` drop-ins and the
@@ -141,4 +159,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26

@@ -22,6 +22,7 @@ pub trait FlockRunner: Send + Sync {
         args: &Value,
         member: &Caveats,
         _host_write: &crate::Scope<String>,
+        _team_calls: crate::CountBound,
     ) -> Result<String, String> {
         self.dispatch(op, args, member).await
     }
@@ -201,7 +202,13 @@ pub async fn run_plan_with_reground(
                 let branches: Vec<&str> = many.iter().map(|(branch, _)| branch.as_str()).collect();
                 let merge_args = json!({ "base_ref": "HEAD", "branches": branches });
                 match runner
-                    .dispatch_planned("consolidate", &merge_args, &team, &parent.fs_write)
+                    .dispatch_planned(
+                        "consolidate",
+                        &merge_args,
+                        &team,
+                        &parent.fs_write,
+                        team.max_calls,
+                    )
                     .await
                 {
                     Ok(report) => match landed_artifact(&report) {
@@ -245,7 +252,13 @@ pub async fn run_plan_with_reground(
             args["scope"] = json!(task.context);
         }
         match runner
-            .dispatch_planned("flock", &args, &task.caveats, &parent.fs_write)
+            .dispatch_planned(
+                "flock",
+                &args,
+                &task.caveats,
+                &parent.fs_write,
+                team.max_calls,
+            )
             .await
         {
             Ok(result) => {
@@ -295,7 +308,13 @@ pub async fn run_plan_with_reground(
         if !branches.is_empty() {
             let args = json!({ "base_ref": "HEAD", "branches": branches });
             match runner
-                .dispatch_planned("consolidate", &args, &team, &parent.fs_write)
+                .dispatch_planned(
+                    "consolidate",
+                    &args,
+                    &team,
+                    &parent.fs_write,
+                    team.max_calls,
+                )
                 .await
             {
                 Ok(report) => consolidated = Some(report),
@@ -749,4 +768,4 @@ context = ["src/wrong.rs"]
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25

@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// Verified transcript, turn IDs in display order and any open offer.
+type ObservedSession = (ConversationRecord, Vec<String>, Option<PendingOffer>);
+
 impl ConversationStore {
     // Deliberately private. The unfenced handle may only enumerate and
     // inspect liveness. Re-scope it to the stored path before reading data.
@@ -104,14 +107,12 @@ impl ConversationStore {
     }
 
     /// Inspect one exact local id in its recorded workspace. A browser
-    /// supplies neither a filesystem path nor a partial id.
+    /// supplies neither a filesystem path nor a partial id. The returned
+    /// ids correspond to the transcript turns in causal display order.
     ///
     /// # Errors
     /// Returns an error when the record or its offer cannot be validated.
-    pub fn observe_session(
-        root: &Path,
-        id: &str,
-    ) -> anyhow::Result<Option<(ConversationRecord, Option<PendingOffer>)>> {
+    pub fn observe_session(root: &Path, id: &str) -> anyhow::Result<Option<ObservedSession>> {
         let Some(store) = Self::observer(root)? else {
             return Ok(None);
         };
@@ -119,8 +120,10 @@ impl ConversationStore {
             return Ok(None);
         };
         let reader = store.observing_workspace(&workspace)?;
+        let mut turn_ids = Vec::new();
         Ok(Some((
-            reader.load_verified(id)?,
+            reader.read_verified(id, Some(&mut turn_ids))?,
+            turn_ids,
             reader.observed_offer(id)?,
         )))
     }
@@ -155,4 +158,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:26 EST | Date: 2026-12-26

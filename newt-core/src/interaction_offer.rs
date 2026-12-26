@@ -469,10 +469,11 @@ mod b0b2 {
             crate::worker_roster::Attention::Open(id.clone())
         );
         assert_eq!(rows[0].activity, crate::worker_roster::Activity::Live);
-        let (record, offer) = ConversationStore::observe_session(root.path(), &conv)
+        let (record, ids, offer) = ConversationStore::observe_session(root.path(), &conv)
             .unwrap()
             .unwrap();
         assert_eq!(record.turns[0].assistant, "response");
+        assert_eq!(ids, vec![store.turn_refs(&conv).unwrap()[0].2.clone()]);
         assert_eq!(offer.unwrap().instance_id, id);
         assert!(ConversationStore::observe_session(root.path(), &conv[..5])
             .unwrap()
@@ -859,4 +860,4 @@ mod b0b2 {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

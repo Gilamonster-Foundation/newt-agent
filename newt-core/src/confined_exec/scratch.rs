@@ -126,9 +126,9 @@ impl Drop for ScratchDir {
 
 /// A session's private temp dir under the managed base (outside every git work
 /// tree, owner-only), held for the session's lifetime and removed when it ends.
-/// It has a partition of its own: Build requests may write a workspace's whole
-/// build partition, so a grant inside one would have a model-writable parent,
-/// which the smart harness refuses as an unstable anchor.
+/// The interactive session gets its own partition because the smart harness
+/// refuses grants under a model-writable parent. An ordinary member can only
+/// use a directory inside its already approved Build partition.
 #[cfg(any(test, feature = "confine"))]
 pub struct SessionScratchDir {
     dir: ScratchDir,
@@ -150,9 +150,24 @@ impl SessionScratchDir {
         ScratchDir::create(&Self::plan()).map(|dir| Self { dir })
     }
 
+    /// Hold a member's command temp directory under its own Build grant.
+    /// Check the final role and session policy before allocating anything.
+    pub fn create_for_member(
+        workspace: &Path,
+        writes: &Scope<String>,
+    ) -> std::io::Result<Option<Self>> {
+        let root = build_scratch_root(workspace);
+        if !newt_policy::caveats::permits_path(writes, &root.to_string_lossy()) {
+            return Ok(None);
+        }
+        ScratchDir::create(&build_scratch_dir(workspace)).map(|dir| Some(Self { dir }))
+    }
+
     /// The temp dir's path, the value published as `TMPDIR`.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.dir.path
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

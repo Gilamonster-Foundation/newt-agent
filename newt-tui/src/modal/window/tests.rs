@@ -14,6 +14,50 @@ fn setup() -> Layout {
     Layout::choices(true, &["Allow once".into(), "Deny".into()])
 }
 
+/// #2573. A resize can arrive twice at the same dimensions. The first fit
+/// filled 50 columns, then the next silently shrank the panel to 47.
+#[test]
+fn repeated_panel_fits_keep_compact_width_and_granted_height() {
+    let mut layout = Layout::panel();
+    let mut window = layout.open();
+    for (cols, rows, width) in [(80, 24, 75), (50, 24, 50), (56, 24, 52), (80, 7, 80)] {
+        let viewport = Rect::new(0, 0, cols, rows);
+        let height = rows.min(8);
+        for _ in 0..2 {
+            window.fit_panel(viewport, height, false);
+            let area = window.project(viewport, None, |_| 0).area;
+            assert_eq!(area.width, width);
+            assert_eq!(area.height, height);
+            assert_eq!(area.x, (cols - width) / 2);
+            assert_eq!(area.y, (rows - height) / 2);
+        }
+    }
+}
+
+/// A compact panel can still be resized and moved by its grip and title.
+/// After the grip drag the driver stops auto-fitting on ordinary redraws.
+#[test]
+fn compact_panel_redraw_keeps_the_operators_size_and_position() {
+    let mut layout = Layout::panel();
+    let mut window = layout.open();
+    let viewport = Rect::new(0, 0, 50, 24);
+    window.fit_panel(viewport, 12, false);
+    let grip = window.project(viewport, None, |_| 0).grip.unwrap();
+    window.pointer(event(Down(Left), grip.x, grip.y));
+    // The centered grip moves both edges until the first title drag.
+    window.pointer(event(Drag(Left), grip.x - 4, grip.y - 1));
+    window.pointer(event(Up(Left), grip.x - 4, grip.y - 1));
+    let sized = window.project(viewport, None, |_| 0).area;
+    assert_eq!((sized.width, sized.height), (42, 10));
+    window.pointer(event(Down(Left), sized.x + 3, sized.y));
+    window.pointer(event(Drag(Left), sized.x + 5, sized.y + 2));
+    window.pointer(event(Up(Left), sized.x + 5, sized.y + 2));
+    let moved = window.project(viewport, None, |_| 0).area;
+    assert_eq!((moved.x, moved.y), (sized.x + 2, sized.y + 2));
+    assert_eq!((moved.width, moved.height), (42, 10));
+    assert_eq!(window.project(viewport, None, |_| 0).area, moved);
+}
+
 #[test]
 fn title_drag_stays_inside_the_live_occurrence_and_reclamps_on_resize() {
     let _guard = default_choice_fixture();
@@ -342,3 +386,5 @@ fn reading_a_wide_line_has_a_bottom_bar_disjoint_from_the_legend() {
         .scrollbar(0, Axis::Horizontal)
         .is_none());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:02 EST | Date: 2026-12-25

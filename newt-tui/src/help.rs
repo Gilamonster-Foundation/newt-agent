@@ -844,6 +844,8 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /context compaction [headroom_aware|message_count|reset] - set this session's automatic-compaction trigger policy",
         "  /context stats           - experimentation dashboard: budget, compression, feature states",
         "  /context request         - preview the next request's system messages and tools; sends nothing",
+        "  /context record [on|off] - keep model inputs in memory for this conversation or clear them",
+        "  /context browse [turn]   - read recorded requests and follow compaction and tool sources",
         "  /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status",
         "  /remember <fact>         - add a fact to persistent NOTES.md",
         "  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); \
@@ -935,3 +937,5 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         &OUTSIDE
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

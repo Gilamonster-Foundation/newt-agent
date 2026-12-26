@@ -257,6 +257,7 @@ impl Session {
         self.actions.publish(
             self.preamble.width.unwrap_or(80),
             self.preview_rows(),
+            self.pinned(),
             self.color,
             &mut lines,
         );
@@ -272,6 +273,11 @@ impl Session {
     #[cfg(feature = "live-spill")]
     pub(super) fn take_disclosures(&mut self) -> Vec<(usize, Disclosure)> {
         std::mem::take(&mut self.actions.disclosures)
+    }
+
+    #[cfg(feature = "live-spill")]
+    pub(super) fn take_documents(&mut self) -> Vec<super::documents::Published> {
+        std::mem::take(&mut self.actions.documents)
     }
 
     pub(super) fn inspecting(&self) -> bool {
@@ -461,4 +467,4 @@ fn publishing_during_setup_does_not_finish_the_session() {
     assert!(session.finished_lines().is_empty());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:53 EST | Date: 2026-12-26

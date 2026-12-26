@@ -28,6 +28,8 @@ enum Token {
     CarriageReturn,
     /// `ESC[…m` — kept inline in the row bytes; the terminal styles it.
     Sgr(Vec<u8>),
+    /// A locally rendered GitHub target. Never accepted from the pty.
+    Link(Vec<u8>),
     /// `ESC[K` (0) · `ESC[1K` · `ESC[2K`.
     EraseInLine(u8),
     /// `ESC[nG` — 1-based column.
@@ -159,11 +161,21 @@ fn scan_escape(bytes: &[u8]) -> Option<(Token, usize)> {
             Some((tok, j + 1))
         }
         b']' => {
-            // OSC: until BEL or ESC \ . Dropped either way (titles etc. are
-            // not the cockpit's to relay in v1).
+            // The owned renderer uses one canonical BEL-terminated form.
+            // The stream drops even these. Only row layout can retain links.
             let mut j = 2;
             while j < bytes.len() {
                 if bytes[j] == 0x07 {
+                    if let Some(uri) = bytes[2..j].strip_prefix(b"8;;") {
+                        if uri.is_empty()
+                            || std::str::from_utf8(uri)
+                                .ok()
+                                .and_then(crate::terminal_hyperlink::github_number)
+                                .is_some()
+                        {
+                            return Some((Token::Link(bytes[..=j].to_vec()), j + 1));
+                        }
+                    }
                     return Some((Token::Other, j + 1));
                 }
                 if bytes[j] == 0x1b && bytes.get(j + 1) == Some(&b'\\') {
@@ -309,7 +321,7 @@ impl TranscriptStream {
                     out.partial_changed = true;
                 }
                 Token::PrivateMode(seq) => out.passthrough.extend_from_slice(&seq),
-                Token::Other => {}
+                Token::Link(_) | Token::Other => {}
             }
         }
         out
@@ -384,7 +396,7 @@ pub(crate) fn clip_to_width(row: &[u8], cols: usize) -> Row {
                 }
                 out.extend_from_slice(taken.as_bytes());
             }
-            Token::Sgr(seq) => out.extend_from_slice(&seq),
+            Token::Sgr(seq) | Token::Link(seq) => out.extend_from_slice(&seq),
             _ => {}
         }
     }
@@ -555,51 +567,14 @@ pub(super) fn artwork_row(row: &str, width: usize) -> ratatui::text::Line<'stati
     Line::from(spans)
 }
 
-/// Split one row into physical rows of at most `cols` visible columns, so
-/// every row the cockpit writes occupies exactly one terminal row (autowrap
-/// is off while the cockpit owns the terminal). Styling carries across the
-/// split by replaying the row's SGR state: the presenter resets styles before
-/// writing each physical row.
-pub(crate) fn wrap_row(row: &[u8], cols: usize) -> Vec<Row> {
-    let mut rows = Vec::new();
-    visit_wrapped_row(row, cols, |_, line| rows.push(line));
-    rows
-}
-
-/// Report each physical line and its starting display column in the source.
-/// The history reader can discard off-screen lines as soon as it counts them.
-pub(super) fn visit_wrapped_row(row: &[u8], cols: usize, mut emit: impl FnMut(usize, Row)) {
-    let cols = cols.max(1);
-    let (tokens, _) = scan(row);
-    let mut column = 0;
-    let mut cur: Row = Vec::new();
-    let mut used = 0usize;
-    let mut styling = SgrState::default();
-    for tok in tokens {
-        match tok {
-            Token::Text(t) => {
-                for ch in String::from_utf8_lossy(&t).chars() {
-                    let w = newt_core::tty::ch_width(ch);
-                    if used + w > cols && used > 0 {
-                        emit(column, std::mem::take(&mut cur));
-                        column += used;
-                        cur.extend_from_slice(&styling.prefix());
-                        used = 0;
-                    }
-                    let mut buf = [0u8; 4];
-                    cur.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                    used += w;
-                }
-            }
-            Token::Sgr(seq) => {
-                styling.apply(&seq);
-                cur.extend_from_slice(&seq);
-            }
-            _ => {}
-        }
-    }
-    emit(column, cur);
-}
+#[cfg(any(unix, test))]
+mod wrapping;
+#[cfg(any(all(unix, feature = "live-spill"), test))]
+pub(super) use wrapping::visit_wrapped_row;
+#[cfg(any(unix, test))]
+pub(crate) use wrapping::wrap_row;
+#[cfg(all(unix, feature = "live-spill"))]
+pub(super) use wrapping::Join;
 
 #[cfg(test)]
 mod tests {
@@ -906,12 +881,50 @@ mod tests {
     }
 
     #[test]
+    fn history_never_invents_a_whitespace_row_between_full_width_words() {
+        for input in ["abc def", "abc \x1b[1mdef\x1b[0m", "abc 世界"] {
+            let mut rows = Vec::new();
+            visit_wrapped_row(input.as_bytes(), 3, |column, row, join| {
+                if column == 4 {
+                    assert_eq!(join, wrapping::Join::Space);
+                }
+                let text: String = plain_cells(&row).into_iter().map(|(c, _)| c).collect();
+                rows.push((column, text));
+            });
+            assert!(rows.iter().all(|r| !r.1.trim().is_empty()), "{rows:?}");
+            assert_eq!(rows[1].0, 4);
+            if !input.contains('世') {
+                assert_eq!(rows[1].1, "def");
+            }
+        }
+    }
+
+    #[test]
+    fn owned_issue_links_survive_wrapping_but_never_enter_from_the_pty() {
+        let open = "\x1b]8;;https://github.com/owner/repo/issues/12345\x07";
+        let close = "\x1b]8;;\x07";
+        let link = format!("{open}#12345{close}");
+        let rows = wrap_row(link.as_bytes(), 4);
+        assert_eq!(
+            rows,
+            [
+                format!("{open}#123{close}").into_bytes(),
+                format!("{open}45{close}").into_bytes()
+            ]
+        );
+        let mut stream = TranscriptStream::new();
+        let result = stream.feed(format!("{link}\n").as_bytes());
+        assert_eq!(result.lines, [b"#12345".to_vec()]);
+        assert!(result.passthrough.is_empty());
+    }
+
+    #[test]
     fn wrapped_offsets_measure_display_columns_across_colours_and_wide_characters() {
         let mut starts = Vec::new();
         visit_wrapped_row(
             "\x1b[36ma界界b\u{301}cdef\x1b[0m".as_bytes(),
             4,
-            |start, _| starts.push(start),
+            |start, _, _| starts.push(start),
         );
         assert_eq!(starts, [0, 3, 7]);
     }

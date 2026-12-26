@@ -13,7 +13,7 @@
 //! back, so the terminal's scrollback never receives a highlighted row.
 
 use super::*;
-use crate::cockpit::ansi::plain_cells;
+use crate::cockpit::ansi::{plain_cells, Join};
 
 /// Background of what a click would act on: a dim grey under the text, so
 /// the text stays readable and the highlight is not mistaken for a selection.
@@ -57,7 +57,7 @@ pub(super) enum Release {
 struct OnScreen {
     y: u16,
     bytes: Row,
-    continues: bool,
+    join: Join,
 }
 
 impl<W: Write> Screen<W> {
@@ -71,7 +71,7 @@ impl<W: Write> Screen<W> {
                 .map(|(y, bytes, continues, _)| OnScreen {
                     y: *y,
                     bytes: bytes.clone(),
-                    continues: *continues,
+                    join: *continues,
                 })
                 .collect();
         }
@@ -83,7 +83,7 @@ impl<W: Write> Screen<W> {
                 out.push(OnScreen {
                     y: y + n as u16,
                     bytes,
-                    continues: n > 0,
+                    join: if n > 0 { Join::Adjacent } else { Join::Newline },
                 });
             }
         }
@@ -194,9 +194,15 @@ impl<W: Write> Screen<W> {
             if !(from.row..=to.row).contains(&line.y) {
                 continue;
             }
-            if line.y > from.row && !line.continues {
-                text.truncate(text.trim_end_matches(' ').len());
-                text.push('\n');
+            if line.y > from.row {
+                match line.join {
+                    Join::Newline => {
+                        text.truncate(text.trim_end_matches(' ').len());
+                        text.push('\n');
+                    }
+                    Join::Space => text.push(' '),
+                    Join::Adjacent => {}
+                }
             }
             let (start, end) = span(&line, from, to);
             text.extend(
