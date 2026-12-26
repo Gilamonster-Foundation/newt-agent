@@ -284,12 +284,15 @@ net = []
 async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
-    for plain in [true, false] {
+    for (plain, mono) in [(true, false), (false, false), (false, true)] {
         let (_server, root, config) = provider_fixture().await;
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
         common::isolate(&mut cmd, root.path());
         if plain {
             cmd.arg("--plain");
+        }
+        if mono {
+            cmd.arg("--mono");
         }
         let mut child = cmd
             .args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
@@ -334,6 +337,10 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             "F7 plan",
             "Session ready",
             " more\n",
+            "▸ more...",
+            "> more...",
+            "▾ less...",
+            "v less...",
             "input disabled",
         ] {
             assert!(!text.contains(excluded), "{text}");
@@ -660,3 +667,5 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
         run_case(Surface::RichPerTurn, customized, true, true).await;
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
