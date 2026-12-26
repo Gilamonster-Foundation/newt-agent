@@ -5059,6 +5059,10 @@ async fn execute_authorized_tool(
             if let Some(slot) = command_directory {
                 let _ = slot.set(std::path::PathBuf::from(&run_cwd));
             }
+            #[cfg(not(feature = "confine"))]
+            if git_words::needs_issue_edit_broker(cmd) {
+                return host_return("refused: milestone approval requires a build with the GitHub broker. No writes.".into());
+            }
             // issue-1188: `git push` / `gh pr create` cannot reach the forge
             // from the confined child at all (#2619 narrows any host-scoped
             // net grant to `net: none` for spawned children on Linux — the
@@ -5088,8 +5092,9 @@ async fn execute_authorized_tool(
                     ).await));
                 }
                 if git_words::needs_issue_edit_broker(cmd) {
+                    // Review the original source before accepting a standalone batch.
                     return host_return(executed(native_git::gh_issue::milestones::execute(
-                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
+                        raw_cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
                     ).await));
                 }
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
@@ -7078,4 +7083,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:06 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26

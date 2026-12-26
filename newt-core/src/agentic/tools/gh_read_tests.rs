@@ -1122,6 +1122,43 @@ async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refuse
     }
 }
 
+/// #3862: without a confirmation channel the original standalone command
+/// must fail before staging or contacting GitHub, including in full access.
+#[tokio::test]
+async fn milestone_edits_need_a_confirmation_channel_in_both_modes() {
+    use super::disable_ocap_tests::EnvVar;
+    let _env = crate::process_env::lock();
+    for bypass in ["0", "1"] {
+        let _ocap = EnvVar::set("NEWT_DISABLE_OCAP", bypass);
+        assert_eq!(ocap_disabled(), bypass == "1");
+        let probe = Probe::default();
+        let mut display = ToolDisplay::new(Vec::<u8>::new(), false, 80, 20, false);
+        let out = execute_tool_inner(
+            &mut display,
+            "run_command",
+            &serde_json::json!({"command": "gh issue edit 7 11 -m v1"}),
+            "/virtual-workspace",
+            false,
+            20,
+            &granted(),
+            &mut crate::agentic::NoMcp,
+            ToolCollaborators {
+                command_probe: Some(&probe),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+        )
+        .await;
+        assert!(
+            out.contains("refused:") && out.contains("approval"),
+            "{out}"
+        );
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test]
 async fn milestone_edits_use_the_issue_broker_and_never_a_shell() {
     let mut caps = granted();
@@ -1135,6 +1172,7 @@ async fn milestone_edits_use_the_issue_broker_and_never_a_shell() {
             "gh issue edit 1 2 \\\n  3 4 \\\n  --milestone 'Release 9' --repo owner/repo",
             "gh execution authority is required",
         ),
+        ("cd . && gh issue edit 1 -m v1", "standalone"),
         ("gh issue edit 1 --body other", "only --milestone"),
         ("gh issue edit 1 -m v1 | head -1", "standalone"),
         (
@@ -1182,3 +1220,5 @@ async fn gh_issue_create_is_routed_to_its_broker_and_never_runs_a_shell_wrapper(
         assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{command}");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
