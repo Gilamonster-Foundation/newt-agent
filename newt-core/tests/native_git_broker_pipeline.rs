@@ -158,6 +158,8 @@ fn main() {
             "--creation-3273",
             "--gh-config-3374",
             "--review-git-loop",
+            #[cfg(target_os = "linux")]
+            "--git-in-progress",
         ] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--confined-contract", scenario])
@@ -814,3 +816,5 @@ mod native {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:30 EST | Date: 2026-12-25
