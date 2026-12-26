@@ -18,6 +18,7 @@ use std::sync::Arc;
 mod agents;
 mod dock;
 mod shell;
+mod workers;
 
 use agents::{Registry, Spec};
 
@@ -191,6 +192,8 @@ fn app_with_auth(auth_header: Option<String>) -> Router {
     // carry the double-submit token.
     let browser = Router::new()
         .route("/", get(shell::index))
+        .route("/workers", get(workers::index))
+        .route("/workers/local/:id", get(workers::local))
         // #1854 step 2: the enrollment page is routed rather than left
         // dangling. It was unrouted, which is precisely why the missing CSP
         // went unnoticed for so long. Its ceremony cannot COMPLETE yet — the
@@ -1023,3 +1026,5 @@ async fn main() {
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
