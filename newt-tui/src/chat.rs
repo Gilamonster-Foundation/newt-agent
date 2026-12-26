@@ -4085,6 +4085,7 @@ fn session_body(
     // SEPARATE address space from `spill_store` (separated by provenance, not nonce).
     // Discarded at `/new`.
     let compaction_store = newt_core::SessionSpillStore::new(session_spill_nonce);
+    let mut context_recorder = crate::context_browser::Recorder::default();
     // Ephemeral sessions still need durable-within-the-process prompt
     // provenance. This is the receipt minting authority and exact-text source
     // for the session; it never opens SQLite. Reads are bound to the current
@@ -4960,6 +4961,7 @@ fn session_body(
         show_resume(notice);
     }
     'session: loop {
+        context_recorder.bind(&active_conversation_id);
         if mcp.login_work_ready() {
             manage_mcp!(crate::mcp_manager::finish_logins);
         }
@@ -7531,6 +7533,28 @@ fn session_body(
                         // report "not yet available" (#546 / #582–#586). Dispatch
                         // is a pure, unit-tested helper.
                         let rest = slash_md.strip_prefix("context").unwrap_or("").trim();
+                        let sources =
+                            memory_fetch_source(None, None, &spill_store, &compaction_store, None);
+                        if let Some(result) = context_recorder.command(
+                            rest,
+                            &sources,
+                            surface_is_rich,
+                            surface.as_mut(),
+                            terminal_owns_turn,
+                        ) {
+                            match result {
+                                Ok(text) if !text.is_empty() => print_newt(&text, color, verbose),
+                                Ok(_) => {}
+                                Err(error) => print_newt(
+                                    &format!("Context browser · {error}"),
+                                    color,
+                                    verbose,
+                                ),
+                            }
+                            surface.save_history();
+                            println!();
+                            continue;
+                        }
                         if rest == "stats" {
                             // Step 26.2 (#588): the experimentation dashboard —
                             // needs runtime state (live gauge + compression
@@ -10680,8 +10704,8 @@ fn session_body(
                 let mut turn_end_reason: Option<newt_core::TurnEndReason> = None;
                 let mut turn_round_cap_hit = false;
                 // #2313: one attempt ledger per turn; its totals price the turn.
-                let turn_attempts =
-                    std::sync::Mutex::new(newt_core::attempts::AttemptLedger::default());
+                context_recorder.bind(&active_conversation_id);
+                let turn_attempts = std::sync::Mutex::new(context_recorder.ledger());
                 let t0 = std::time::Instant::now();
                 let mut handoff = FailedRound::default();
                 let primary = fallback_session
@@ -12874,4 +12898,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
