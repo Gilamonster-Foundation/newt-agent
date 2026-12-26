@@ -41,6 +41,7 @@ pub mod build_grant;
 mod copied;
 mod lost;
 pub mod mechanical;
+mod plan_limits;
 pub(super) mod script;
 pub mod verdict_call;
 pub mod verify;
@@ -88,10 +89,9 @@ pub struct StepSpec {
 /// Lower approved steps into the canonical [`Plan`] the executor drives: one
 /// leaf per step, each depending on the one before it.
 ///
-/// Every axis of a leaf's [`CaveatPolicy`] is `all`. The operator approved
-/// this plan inside this session, so a leaf asks for what the session holds;
-/// the executor still meets it with the session's caveats and the role's
-/// clamp, so the request cannot widen anything.
+/// Approval covers an edit and its named check. The permission preset
+/// limits each request before the executor applies the team, session and role
+/// restrictions. No preset includes network access.
 #[must_use]
 pub fn plan_from_steps(goal: Option<&str>, steps: &[StepSpec]) -> Plan {
     let inherit = CaveatPolicy {
@@ -110,6 +110,11 @@ pub fn plan_from_steps(goal: Option<&str>, steps: &[StepSpec]) -> Plan {
                 .map(|prev| vec![step_id(prev)])
                 .unwrap_or_default(),
             verify: step.verify.clone(),
+            needs: Some(if step.verify.is_some() {
+                crate::plan::Needs::EditAndBuild
+            } else {
+                crate::plan::Needs::Edit
+            }),
             caveat_policy: inherit.clone(),
             ..Subtask::node(
                 step_id(index),
@@ -1674,8 +1679,10 @@ impl ShepherdRunner {
 
     /// Explicit roles decide their own output. Existing inspection-only plans
     /// can return a report without a special role name.
-    fn investigation(&self, step: &Step<'_>) -> bool {
-        expects_findings(step.task, self.step_roles.get(step.id), &self.roles.coder)
+    fn investigation(&self, step: &Step<'_>, member: &Caveats) -> bool {
+        // An inspection step returns reviewed findings independent of its wording.
+        (member.fs_write == Scope::none() && step.member_check.is_none())
+            || expects_findings(step.task, self.step_roles.get(step.id), &self.roles.coder)
     }
 
     fn coder_for(&self, step: &str) -> &RoleProfile {
@@ -1807,7 +1814,7 @@ impl ShepherdRunner {
         if let Some(refused) = self.refused(step) {
             return Err(refused);
         }
-        let investigation = self.investigation(step);
+        let investigation = self.investigation(step, session);
         let workspace = host.open(step.base)?;
         let setup = self.setup(step, session, &workspace, investigation);
         // A move the step spells out is made by the harness, once, in place
@@ -1824,14 +1831,15 @@ impl ShepherdRunner {
             if let Some(halted) = self.attempt_start(step, &workspace, attempt) {
                 return Err(halted);
             }
-            let made =
-                match mechanical::directive(step.task).filter(|_| attempt == 1 && !investigation) {
-                    Some(mv) => match host.move_items(&workspace, &mv) {
-                        Ok(made) => made.map(|made| (mv, made)),
-                        Err(error) => return Err(self.move_failed(step, &workspace, &error)),
-                    },
-                    None => None,
-                };
+            let made = match mechanical::directive(step.task)
+                .filter(|_| attempt == 1 && !investigation && setup.may_edit_tree(&workspace))
+            {
+                Some(mv) => match host.move_items(&workspace, &mv) {
+                    Ok(made) => made.map(|made| (mv, made)),
+                    Err(error) => return Err(self.move_failed(step, &workspace, &error)),
+                },
+                None => None,
+            };
             let brief = self.coder_brief_for(step, &setup, carry.as_deref(), moved_to.is_some());
             let (role, (coder, stopped)) = match made {
                 Some((mv, made)) => {
@@ -1858,7 +1866,7 @@ impl ShepherdRunner {
                     Judging {
                         step,
                         workspace: &workspace,
-                        commands: &setup.commands,
+                        setup: &setup,
                         coder: &coder,
                         findings: findings.as_deref(),
                         sent_back: &sent_back,
@@ -1965,6 +1973,7 @@ impl ShepherdRunner {
         let approved = self
             .approved_checks
             .get(step.id)
+            .filter(|command| step.member_check == Some(command.as_str()))
             .filter(|command| commands.contains(command));
         let build_grant =
             MemberBuildGrant::for_seat(workspace, coder, false, approved.map(String::as_str))
@@ -1978,7 +1987,7 @@ impl ShepherdRunner {
         Setup {
             investigation,
             commands,
-            coder_caveats,
+            coder_caveats: plan_limits::bind_workspace(coder_caveats, workspace),
             build_grant,
             repair_check,
             // Read before this round records anything about the step: a step
@@ -2303,7 +2312,7 @@ impl ShepherdRunner {
                     )),
                 );
             }
-        } else if left.diff.trim().is_empty() && on.commands.is_empty() {
+        } else if left.diff.trim().is_empty() && on.setup.commands.is_empty() {
             let ended = end_label(on.coder.end);
             return (
                 left,
@@ -2315,7 +2324,7 @@ impl ShepherdRunner {
                 return (left, verdict);
             }
             // Formatted before it is judged, so what is judged is what lands.
-            self.format(step, workspace).await;
+            self.format(step, workspace, on.setup).await;
         }
         let change = match host.change(workspace) {
             Ok(change) => change,
@@ -2330,7 +2339,7 @@ impl ShepherdRunner {
                 ),
             );
         }
-        if !investigation && change.diff.trim().is_empty() && on.commands.is_empty() {
+        if !investigation && change.diff.trim().is_empty() && on.setup.commands.is_empty() {
             return (
                 change,
                 unjudged_attempt(
@@ -2345,12 +2354,12 @@ impl ShepherdRunner {
                 return (change, verdict);
             }
         }
-        let (problem, copies) = self.gates_before(step, workspace, &change, on.commands.is_empty());
+        let (problem, copies) = self.gates_before(step, workspace, &change, on.setup);
         if let Some(verdict) = problem {
             return (change, verdict);
         }
         let mut excerpts: Vec<(usize, String)> = Vec::new();
-        for command in on.commands {
+        for command in &on.setup.commands {
             self.run_check(workspace, command, checks, &mut excerpts)
                 .await;
         }
@@ -2431,8 +2440,10 @@ impl ShepherdRunner {
 
     /// Run the host's formatters on the workspace, when the step's role
     /// formats.
-    async fn format(&self, step: &Step<'_>, workspace: &str) {
-        let formatters = if self.coder_for(step.id).runs_gate(PostGate::Format) {
+    async fn format(&self, step: &Step<'_>, workspace: &str, setup: &Setup) {
+        let formatters = if setup.may_edit_tree(workspace)
+            && self.coder_for(step.id).runs_gate(PostGate::Format)
+        {
             self.host.formatters(workspace)
         } else {
             Vec::new()
@@ -2456,8 +2467,18 @@ impl ShepherdRunner {
         step: &Step<'_>,
         workspace: &str,
         change: &Change,
-        no_commands: bool,
+        setup: &Setup,
     ) -> (Option<Verdict>, Vec<copied::Copied>) {
+        if !setup.permits_change(workspace, change) {
+            return (
+                Some(Verdict::new(
+                    VerdictKind::Blocked,
+                    "the change is outside this step's write scope",
+                )),
+                Vec::new(),
+            );
+        }
+        let no_commands = setup.commands.is_empty();
         let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
         let again = |why: String| verdict(VerdictKind::Continue, why);
         // Code the change adds that still stands where it was. A step that
@@ -2711,7 +2732,10 @@ impl ShepherdRunner {
         change: &Change,
         members: &mut Vec<MemberRun>,
     ) -> (MemberEnd, Option<Verdict>) {
-        let caveats = seat_caveats(session, &self.roles.reviewer, true);
+        let caveats = plan_limits::bind_workspace(
+            seat_caveats(session, &self.roles.reviewer, true),
+            workspace,
+        );
         let (reviewer, stopped) = self
             .seat(
                 Seat {
@@ -2909,7 +2933,7 @@ pub async fn run_members(
 struct Judging<'a> {
     step: &'a Step<'a>,
     workspace: &'a str,
-    commands: &'a [String],
+    setup: &'a Setup,
     coder: &'a MemberEnd,
     findings: Option<&'a str>,
     /// Every tree this round judged and sent back, with why.
@@ -2944,13 +2968,25 @@ struct Step<'a> {
     task: &'a str,
     base: &'a str,
     verify: Option<&'a str>,
+    member_check: Option<&'a str>,
     scope: Vec<&'a str>,
 }
 
 #[async_trait]
 impl FlockRunner for ShepherdRunner {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
-        if !newt_policy::caveats::permits_path(&caveats.fs_write, &self.host.root()) {
+        self.dispatch_planned(op, args, caveats, &caveats.fs_write)
+            .await
+    }
+
+    async fn dispatch_planned(
+        &self,
+        op: &str,
+        args: &Value,
+        caveats: &Caveats,
+        host_write: &Scope<String>,
+    ) -> Result<String, String> {
+        if !newt_policy::caveats::permits_path(host_write, &self.host.root()) {
             return Err(format!(
                 "denied: shepherd {op} needs workspace-write authority"
             ));
@@ -2964,6 +3000,12 @@ impl FlockRunner for ShepherdRunner {
         };
         match op {
             "flock" => {
+                if caveats.fs_read == Scope::none()
+                    && caveats.fs_write == Scope::none()
+                    && caveats.exec == Scope::none()
+                {
+                    return Err("denied: the plan grants this step no permissions".into());
+                }
                 let task = text("task").ok_or("flock requires 'task'")?;
                 // Starting a member hands it authority, so it rides a human
                 // gesture: the plan approval this runner was built from.
@@ -2997,6 +3039,7 @@ impl FlockRunner for ShepherdRunner {
                     // session may exec it. One the operator approved by name
                     // stands in when it did not.
                     verify: verify.or_else(|| self.approved_checks.get(id).map(String::as_str)),
+                    member_check: text("member_check"),
                     scope: list("scope"),
                 };
                 match &self.script {
@@ -3387,4 +3430,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:28 EST | Date: 2026-12-25

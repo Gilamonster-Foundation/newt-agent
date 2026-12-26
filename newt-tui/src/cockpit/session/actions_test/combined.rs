@@ -118,3 +118,39 @@ fn prompt_and_ready_editor_cover_their_full_color_roles_including_spaces() {
             .contains(ratatui::style::Modifier::BOLD));
     }
 }
+
+/// #3794. Monochrome still used triangle glyphs on the plan and long
+/// prompts. Only controls are substituted, never the operator's text.
+#[test]
+fn plan_and_prompt_controls_respect_the_ascii_setting() {
+    for (mode, open, closed, more) in [
+        (ColorMode::Mono, 'v', '>', "> more..."),
+        (ColorMode::Never, '▼', '▶', "▸ more..."),
+        (ColorMode::Light, '▼', '▶', "▸ more..."),
+        (ColorMode::Dark, '▼', '▶', "▸ more..."),
+    ] {
+        let (mut s, a) = setup(12);
+        s.color = mode;
+        let ledger = Arc::new(newt_core::SessionStepLedger::default());
+        s.signal(Signal::Plan(plan::reader(ledger.clone())));
+        ledger.set_plan(&["first".into(), "next".into()]);
+        let log = a.enable_history();
+        log.prompt("one ▶\ntwo\nthree\nfour", || true);
+        let active = frame(&mut s, 80, 24);
+        assert!(active.contains(&format!("{open} Plan 0/2")), "{active}");
+        assert!(
+            active.contains(more) && active.contains("| one ▶"),
+            "{active}"
+        );
+        press(&mut s, KeyCode::F(7));
+        press(&mut s, KeyCode::Left);
+        let folded = frame(&mut s, 80, 24);
+        assert!(folded.contains(&format!("{closed} Plan 0/2")), "{folded}");
+        let history = s.finished_lines();
+        assert_eq!(history.last().map(String::as_str), Some(more));
+        assert_eq!(history.iter().filter(|line| *line == "| one ▶").count(), 1);
+        assert!(s.finished_lines().is_empty());
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

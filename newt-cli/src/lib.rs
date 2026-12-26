@@ -885,8 +885,8 @@ pub enum Command {
         /// result in a sibling <file>.run.toml.
         #[arg(long, default_value_t = false, conflicts_with = "goal")]
         execute: bool,
-        /// Author and execute a goal or run an unreviewed file. Use an
-        /// independent check and grant each step worktree access.
+        /// Run a goal or file with an independent check. A file keeps its
+        /// read and write limits. A goal requests access by step type.
         #[arg(long = "one-shot", default_value_t = false)]
         one_shot: bool,
         /// Maximum autonomous leaves to author or run without raising the cap.
@@ -1166,9 +1166,9 @@ pub enum Command {
     /// Without arguments: lists all discovered HTTP MCP servers and their token
     /// status (valid / expired / needs-login / unregistered).
     ///
-    /// With a server name: opens the browser for the OAuth login flow, waits
-    /// for the redirect, exchanges the code for tokens, and saves a Newt-owned
-    /// private credential generation. Newt may adopt a complete, strictly
+    /// With a server name, open the browser for OAuth, save the credentials
+    /// privately, then connect and list tools. If the connection fails, the
+    /// credentials stay saved. Newt may adopt a complete, strictly
     /// resource/issuer-bound legacy Hermes credential as read-only input; Newt
     /// auth and refresh never overwrite Hermes' flat token files.
     Auth {
@@ -1176,7 +1176,7 @@ pub enum Command {
         /// Omit to list all servers and their current auth status.
         server: Option<String>,
         /// Sign in to every admitted HTTP server that needs a login, one after
-        /// another; exits non-zero if any login fails.
+        /// another. Exit non-zero if any login or connection check fails.
         #[arg(long, conflicts_with = "server")]
         all: bool,
         /// Show the full authorization URL for this one server.
@@ -3525,4 +3525,4 @@ mod windows_cmd_flag_tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

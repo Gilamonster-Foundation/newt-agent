@@ -330,6 +330,7 @@ fn marker_sub(id: &str, instruction: &str, deps: &[&str]) -> newt_core::plan::Su
         result: None,
         parent: None,
         kind: newt_core::plan::NodeKind::Task,
+        needs: None,
         conversation_id: None,
         artifact_ref: None,
         caveat_policy: newt_core::plan::CaveatPolicy::default(),
@@ -339,6 +340,7 @@ fn marker_plan(subs: Vec<newt_core::plan::Subtask>) -> newt_core::plan::Plan {
     newt_core::plan::Plan {
         goal: None,
         aggregation: newt_core::plan::Aggregation::default(),
+        team_ceiling: None,
         subtasks: subs,
     }
 }
@@ -752,4 +754,121 @@ fn reviewed_file_keeps_its_own_checks_and_caveats() {
     assert_eq!(plan.to_toml_string().unwrap(), before);
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+/// #757. The model names a kind. It never supplies an authority table.
+#[test]
+fn model_needs_only_narrow_a_one_shot_grant() {
+    let mut plan = parse_authored_plan(
+        r#"{"subtasks":[
+        {"id":"missing","instruction":"write the file"},
+        {"id":"unknown","instruction":"write the file","needs":"all"},
+        {"id":"reader","instruction":"edit and run commands","needs":"read_only"},
+        {"id":"editor","instruction":"edit","needs":"edit","caveat_policy":{"net":"all"}}
+    ]}"#,
+    )
+    .unwrap();
+    grant_one_shot_authority(&mut plan);
+    for (n, subtask) in plan.subtasks.iter().enumerate() {
+        let child = subtask
+            .to_flock_task(&newt_acp_worker::worker_session_caveats(None))
+            .caveats;
+        assert_eq!(child.fs_write == newt_core::Scope::All, n == 3);
+        assert_eq!(child.fs_read == newt_core::Scope::All, n >= 2);
+        assert_eq!(child.exec, newt_core::Scope::none());
+        assert_eq!(child.net, newt_core::Scope::none());
+    }
+}
+
+/// #757. A file is also a limit in one-shot mode. The independent
+/// check replaces the proposed check, never the reviewed file scopes.
+#[test]
+fn one_shot_keeps_file_permissions_before_checking_the_team_ceiling() {
+    use newt_core::plan::Plan;
+    use newt_core::Scope;
+    let mut plan = Plan::from_toml_str(
+        r#"
+[team_ceiling]
+fs_write = "all"
+[[subtask]]
+id = "parser"
+instruction = "Trim whitespace"
+needs = "edit"
+verify = "unreviewed"
+[subtask.caveat_policy]
+fs_read = "none"
+fs_write = ["src/parser.rs"]
+[[subtask]]
+id = "empty"
+instruction = "No permissions supplied"
+needs = "edit"
+"#,
+    )
+    .unwrap();
+    assert!(plan.validate_team().unwrap_err().contains("fs_write"));
+    PlanApproval::OneShot {
+        locked_verify: Some("cargo test".into()),
+    }
+    .prepare(&mut plan, Path::new("."), None)
+    .unwrap();
+    assert!(
+        plan.validate_team().is_err(),
+        "one-shot broadened the validated request"
+    );
+    plan.team_ceiling = None;
+    let session = newt_acp_worker::worker_session_caveats(None);
+    let task = plan.next_dispatch(&session).unwrap().1;
+    assert_eq!(task.caveats.fs_write, Scope::only(["src/parser.rs".into()]));
+    assert_eq!(task.caveats.fs_read, Scope::none());
+    assert_eq!(task.caveats.exec, Scope::none());
+    assert_eq!(task.verify.as_deref(), Some("cargo test"));
+    assert_eq!(
+        plan.subtasks[1].to_flock_task(&session).caveats.fs_write,
+        Scope::none()
+    );
+}
+
+/// #3834 / #757. Approval needs a named assignment and exact command.
+#[test]
+fn a_reviewed_file_preview_names_the_assignment_and_host_check() {
+    let plan = newt_core::plan::Plan::from_toml_str(
+        r#"
+[[subtask]]
+id = "parser"
+instruction = "Trim whitespace"
+needs = "edit"
+context = ["src/parser.rs"]
+verify = "cargo test parser"
+[subtask.caveat_policy]
+fs_read = "all"
+fs_write = "all"
+"#,
+    )
+    .unwrap();
+    let preview = render_plan_preview(&plan);
+    assert!(preview.contains("src/parser.rs"), "{preview}");
+    assert!(preview.contains("cargo test parser"), "{preview}");
+    assert!(preview.contains("host"), "{preview}");
+}
+
+/// #757. A team may narrow a leaf's edit without a separate context list.
+#[test]
+fn a_preview_shows_the_effective_team_write_limit() {
+    let plan = newt_core::plan::Plan::from_toml_str(
+        r#"
+[team_ceiling]
+fs_read = "all"
+fs_write = ["src/parser.rs"]
+[[subtask]]
+id = "parser"
+instruction = "Trim whitespace"
+needs = "edit"
+[subtask.caveat_policy]
+fs_read = "all"
+fs_write = "all"
+"#,
+    )
+    .unwrap();
+    let preview = render_plan_preview(&plan);
+    assert!(preview.contains("src/parser.rs"), "{preview}");
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25

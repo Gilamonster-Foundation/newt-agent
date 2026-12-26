@@ -171,16 +171,23 @@ jobs:
           -p newt-core --test settings_update_fs
           -- --ignored --test-threads=1
 
-      # The real-file tests for MCP config ownership, toggles and discovery
-      # diagnostics (#2915). Each filter is a module, so a new ignored test
-      # there is selected without editing this step.
-      - name: Run MCP config and discovery real-file tests
+      # Ownership and discovery live in separate crates. Require a test in
+      # each module so one suite cannot mask an empty selection in the other.
+      - name: Run MCP config ownership real-file tests
+        shell: bash
+        run: >-
+          bash .github/scripts/cargo-test-nonempty.sh
+          --require-test mcp_server_owner_path_skips_an_entry_discovery_drops
+          -p newt-core --lib
+          -- --ignored --test-threads=1 config::tests::mcp_tests::
+
+      - name: Run MCP discovery real-file tests
         shell: bash
         run: >-
           bash .github/scripts/cargo-test-nonempty.sh
           --require-test a_malformed_newt_mcp_file_reaches_the_discovery_report
-          -p newt-core --lib
-          -- --ignored --test-threads=1 mcp::tests:: config::tests::mcp_tests::
+          -p newt-mcp-config --lib
+          -- --ignored --test-threads=1 mcp::tests::
 
       - name: Run confined child timezone inheritance acceptance
         if: runner.os != 'Windows'
@@ -229,6 +236,16 @@ jobs:
           --require-test stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_refused
           -p newt-mcp-client --lib
           stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_refused
+          -- --ignored --test-threads=1
+
+      - name: Initialize a confined stdio MCP peer and list tools (#2917)
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        shell: bash
+        run: >-
+          bash .github/scripts/cargo-test-nonempty.sh
+          --require-test confined_stdio_initializes_and_lists_tools_without_network
+          -p newt-mcp-client --lib
+          confined_stdio_initializes_and_lists_tools_without_network
           -- --ignored --test-threads=1
 
       # HOOK PARITY: CI-only (needs the macOS kernel); named in the
@@ -435,4 +452,4 @@ jobs:
           agentic::tools::disable_ocap_tests::run_command_windows_global_git_config_stays_ignored
           -- --exact --ignored --test-threads=1 --nocapture
 
-# Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:43 EDT | Date: 2026-08-13
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:38 EST | Date: 2026-12-25

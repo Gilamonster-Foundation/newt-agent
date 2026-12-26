@@ -2350,7 +2350,7 @@ fn an_unfinished_end_never_approves() {
 }
 
 #[test]
-fn approved_steps_lower_into_a_sequential_plan_at_session_authority() {
+fn approved_steps_lower_into_a_sequential_plan_with_only_the_named_check() {
     let plan = plan_from_steps(Some("goal"), &steps(3, Some("cargo check")));
     assert_eq!(plan.subtasks[0].deps, Vec::<String>::new());
     assert_eq!(plan.subtasks[2].deps, ["step-2"]);
@@ -2361,8 +2361,12 @@ fn approved_steps_lower_into_a_sequential_plan_at_session_authority() {
     let (id, task) = plan.next_dispatch(&session).unwrap();
     assert_eq!(id, "step-1");
     assert_eq!(
-        task.caveats, session,
-        "a leaf asks for what the session holds"
+        task.caveats,
+        Caveats {
+            exec: Scope::only(["cargo check".into()]),
+            ..session
+        },
+        "the named check is the only command the leaf may request"
     );
     assert_eq!(task.verify.as_deref(), Some("cargo check"));
 }
@@ -3473,6 +3477,7 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
         task: "t",
         base: "HEAD",
         verify: None,
+        member_check: None,
         scope: vec![],
     };
     std::thread::scope(|scope| {
@@ -3500,5 +3505,28 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
     assert_eq!(said, ["a: attempt 2 of 3 not accepted: Not yet."]);
 }
 
+#[path = "shepherd_tests/plan_limits.rs"]
+mod plan_limits;
+
 #[path = "shepherd_tests/script_protocol.rs"]
 mod script_protocol;
+
+both!(an_edit_only_leaf_leaves_the_approved_check_with_the_host);
+/// #757. Approving the acceptance check separately cannot broaden a leaf whose
+/// preset excludes builds, even if a coder role ordinarily accepts them.
+async fn an_edit_only_leaf_leaves_the_approved_check_with_the_host() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let specs = steps(1, Some("cargo check -p x"));
+    let runner = runner.with_approved_checks(approved_checks(&specs));
+    let mut plan = plan_from_steps(None, &specs);
+    plan.subtasks[0].needs = Some(crate::plan::Needs::Edit);
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete);
+    assert_eq!(runner.trials().0[0].node.payload.checks[0].exit, Some(0));
+    let state = host.state.lock().unwrap();
+    assert!(state.build_grants.iter().all(Option::is_none));
+    assert!(state.repairs.iter().all(|&repair| !repair));
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

@@ -302,7 +302,7 @@ impl<W: Write> Screen<W> {
                     .remaining(width.saturating_sub(5).max(1))
                     .unwrap_or_else(|| Arc::from(["[prompt expired]".to_owned()]));
                 let len = rest.len();
-                let body = Window::prompt(rest, len).rows(width, false);
+                let body = Window::prompt(rest, len, prompt.color).rows(width, false);
                 let last = body.len() - 1;
                 for (n, bytes) in body.into_iter().enumerate() {
                     emit((at, n), bytes, Join::Newline, n == last);
@@ -577,3 +577,5 @@ impl Presenter {
 #[cfg(test)]
 #[path = "presenter_scrollback_test.rs"]
 pub(super) mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

@@ -62,7 +62,7 @@ The same keyboard handlers receive both kinds of input.
 | Part | Current implementation | Candidate for further reuse |
 | --- | --- | --- |
 | Logo, splash, initialization, connection and progress | [Brand](src/brand.rs), [splash](src/splash.rs), [startup](src/cockpit/presenter_startup.rs) and [banner](src/cockpit/session/banner.rs) supply text and colors to the session status and history. | Keep transient setup output separate from the pinned status and archived startup detail. |
-| History, plan steps, tool summaries and prompt previews | [Session actions](src/cockpit/session/actions.rs) and [plan](src/cockpit/session/plan.rs) use `Accordion`. [Folds](src/cockpit/folds.rs) use `FoldList`. [Scrollback](src/cockpit/presenter_scrollback.rs) uses `Scrollbar`. | Keep native scrollback and retained history tied to the same entries. |
+| History, plan steps, tool summaries and prompt previews | [Session actions](src/cockpit/session/actions.rs) and [plan](src/cockpit/session/plan.rs) use `Accordion`. [Folds](src/cockpit/folds.rs) use `FoldList`. [Scrollback](src/cockpit/presenter_scrollback.rs) uses `Scrollbar`. | Keep native scrollback and retained history tied to the same entries. With `--mono`, plan and prompt controls use `>` and `v`. The text you typed keeps its original characters. |
 | Composer, identity, activity, message and status | [Composer frame](assets/composer.yaml) and [projection](src/rich_input/composer.rs) | Host slots still supply colors, busy state and session actions. |
 | Draft, inline text, command line and modes | [Editor adapter](src/rich_input/editor.rs) uses `editor::Editor` for Emacs, Nano and Vi. [Prefix keys](assets/prefix_keys.toml) and [Escape handling](assets/esc_ladder.toml) belong to Newt. | Use the same embedded field for additional visible form inputs. |
 | Slash menu, bang history, list and filter cursors | [Palette](src/palette.rs), [commands](src/rich_input/command.rs) and [list cursor](src/list_cursor.rs) | `Picker` for single lists and `CompoundPicker` for dependent choices. Preserve existing completion and cancellation keys. |
@@ -102,4 +102,4 @@ and [timeline disclosures](src/cockpit/session/actions_test/landmarks.rs).
 The [terminal tests](src/interaction_view_pty_test.rs) also check resize,
 suspension, restoration and return to the draft on a real pseudo-terminal.
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

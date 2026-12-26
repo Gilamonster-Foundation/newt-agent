@@ -263,8 +263,8 @@ impl<W: Write> Screen<W> {
         if body < MIN_WINDOW.min(lines.len()) {
             return Ok(false);
         }
-        let window = if matches!(frame.kind, Kind::Entry(_)) {
-            Window::prompt(lines, body)
+        let window = if let Kind::Entry(Disclosure::Prompt(prompt)) = &frame.kind {
+            Window::prompt(lines, body, prompt.color)
         } else {
             Window::new(lines, body)
         };
@@ -1134,3 +1134,5 @@ mod tests {
         assert_eq!(Vt::replay(&log, 40, 30).history(), rows);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25

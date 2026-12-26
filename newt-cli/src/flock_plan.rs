@@ -14,10 +14,8 @@ pub struct PlanArgs {
     pub dir: Option<PathBuf>,
     /// Dispatch members only after explicit approval.
     pub execute: bool,
-    /// `--one-shot`: this run carries the human's tacit approval, so grant each
-    /// leaf the fs authority it needs (`grant_one_shot_authority`). A plain
-    /// `--execute` of a reviewed file does NOT — the human granted caveats by
-    /// editing the TOML.
+    /// `--one-shot` keeps the file's filesystem limits but requires an
+    /// independently chosen acceptance check.
     pub one_shot: bool,
     /// Cap the number of autonomous steps per run.
     pub max_leaves: usize,
@@ -33,6 +31,10 @@ pub struct PlanArgs {
 pub fn render_plan_preview(plan: &newt_core::plan::Plan) -> String {
     use std::collections::HashSet;
     let leaves = plan.leaves();
+    let member_checks = plan.member_check_steps();
+    let team = plan
+        .team_caveats(&newt_acp_worker::worker_session_caveats(None))
+        .ok();
     let leaf_ids: HashSet<&str> = leaves.iter().map(|s| s.id.as_str()).collect();
     let mut out = String::new();
     if let Some(g) = &plan.goal {
@@ -62,6 +64,30 @@ pub fn render_plan_preview(plan: &newt_core::plan::Plan) -> String {
             format!("  (after {})", deps.join(", "))
         };
         out.push_str(&format!("  • {} — {}{after}\n", leaf.id, leaf.instruction));
+        out.push_str(&format!(
+            "    needs = {}\n",
+            serde_json::json!(leaf.declared_needs())
+        ));
+        if let Some(newt_core::Scope::Only(paths)) = team
+            .as_ref()
+            .map(|limit| leaf.to_flock_task(limit).caveats.fs_write)
+        {
+            out.push_str(&format!("    writes = {}\n", serde_json::json!(paths)));
+        }
+        if !leaf.context.is_empty() {
+            out.push_str(&format!(
+                "    files = {}\n",
+                serde_json::json!(leaf.context)
+            ));
+        }
+        if let Some(command) = &leaf.verify {
+            let who = if member_checks.contains(leaf.id.as_str()) {
+                "host and eligible coder"
+            } else {
+                "host only"
+            };
+            out.push_str(&format!("    check ({who}) = {command:?}\n"));
+        }
     }
     out
 }
@@ -181,8 +207,9 @@ pub async fn run_plan_cli(args: PlanArgs) -> anyhow::Result<i32> {
     let mut plan = newt_core::plan::Plan::from_toml_str(&toml)
         .map_err(|e| anyhow::anyhow!("parse plan {}: {e}", args.file.display()))?;
     println!("plan: {}", args.file.display());
-    print!("{}", render_plan_preview(&plan));
     if !args.execute {
+        print!("{}", render_plan_preview(&plan));
+        plan.validate_team().map_err(anyhow::Error::msg)?;
         println!("\n(preview only — re-run with --execute to run a coder and reviewer per leaf)");
         return Ok(0);
     }
@@ -205,21 +232,18 @@ pub async fn run_plan_cli(args: PlanArgs) -> anyhow::Result<i32> {
     .await
 }
 
-/// A one-shot plan has had no review. The operator grants worktree access,
-/// but only an independently supplied command can approve the result.
+/// Only a newly authored goal receives the operator's worktree grant.
+/// A one-shot file already carries its own, potentially narrower limits.
 fn grant_one_shot_authority(plan: &mut newt_core::plan::Plan) {
-    use newt_policy::preset::{ScopeKeyword, ScopeSpec};
+    use newt_policy::preset::ScopeSpec;
     for s in &mut plan.subtasks {
+        // Resolve the original annotation before installing the operator's
+        // one-shot ceiling. A missing request stays denied after that grant.
+        s.needs = Some(s.declared_needs());
         s.caveat_policy.fs_read = ScopeSpec::default();
         s.caveat_policy.fs_write = ScopeSpec::default();
-        s.caveat_policy.exec = ScopeSpec::Keyword(ScopeKeyword::None);
-        s.caveat_policy.net = ScopeSpec::Keyword(ScopeKeyword::None);
         s.verify = None;
     }
-    println!(
-        "--one-shot: granted each leaf fs_read + fs_write (worktree-bounded); \
-         exec + net stay denied (verify runs via the runner's trusted command)."
-    );
 }
 
 /// Only a reviewed file authorizes its embedded commands. Both one-shot
@@ -241,15 +265,20 @@ impl PlanApproval {
         let Self::OneShot { locked_verify } = self else {
             return Ok(configured);
         };
-        grant_one_shot_authority(plan);
-        if let Some(command) = locked_verify {
+        if let Some(command) = &locked_verify {
             anyhow::ensure!(
                 !command.trim().is_empty(),
                 "--locked-verify requires a non-empty command"
             );
-            for step in &mut plan.subtasks {
-                step.verify = Some(command.clone());
-            }
+        }
+        use newt_policy::preset::{ScopeKeyword, ScopeSpec};
+        for leaf in &mut plan.subtasks {
+            leaf.needs = Some(leaf.declared_needs());
+            leaf.caveat_policy.exec = ScopeSpec::Keyword(ScopeKeyword::None);
+            leaf.caveat_policy.net = ScopeSpec::Keyword(ScopeKeyword::None);
+            leaf.verify.clone_from(&locked_verify);
+        }
+        if locked_verify.is_some() {
             return Ok(None);
         }
         let check = configured
@@ -297,6 +326,8 @@ async fn execute_plan(
     let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let configured = cfg.tui.as_ref().and_then(|tui| tui.shepherd_check.clone());
     let default_check = approval.prepare(plan, &dir, configured)?;
+    print!("{}", render_plan_preview(plan));
+    plan.validate_team().map_err(anyhow::Error::msg)?;
     println!("executing {leaf_count} leaf/leaves with a coder and a reviewer each…");
     let caveats = newt_acp_worker::worker_session_caveats(None);
     let run =
@@ -343,7 +374,7 @@ const PLAN_AUTHOR_SYSTEM: &str = "You are a planning lead. Decompose the GOAL in
     dependency-ordered plan of the FEWEST engineering subtasks that accomplish it — each \
     subtask MUST change code (produce a file edit). Reply with ONLY JSON: \
     {\"goal\":\"<the goal>\",\"subtasks\":[{\"id\":\"<short-kebab-id>\",\
-    \"instruction\":\"<imperative code-changing step>\",\
+    \"instruction\":\"<imperative code-changing step>\",\"needs\":\"edit\",\
     \"deps\":[\"<id of a step that must finish first>\"],\
     \"files\":[\"<relative path of a REAL existing file this step edits; omit if unknown>\"],\
     \"verify\":\"<shell command that exits 0 once THIS step is done; omit if none>\"}]}. \
@@ -357,7 +388,7 @@ const PLAN_AUTHOR_SYSTEM: &str = "You are a planning lead. Decompose the GOAL in
     behavior, or drop it. Example: the goal \"Fix `humanize_duration` so 90 seconds returns \
     '1m 30s' and the test passes\" is ONE subtask, not six — \
     {\"goal\":\"Fix humanize_duration so 90 seconds returns '1m 30s'\",\
-    \"subtasks\":[{\"id\":\"fix-duration-format\",\"instruction\":\"Fix the minutes/seconds \
+    \"subtasks\":[{\"id\":\"fix-duration-format\",\"needs\":\"edit\",\"instruction\":\"Fix the minutes/seconds \
     formatting in humanize_duration so it is correct for every input: zero, under a minute, \
     and a mixed minutes+seconds value\",\"deps\":[],\
     \"verify\":\"cargo test humanize_duration\"}]} — NOT \
@@ -457,6 +488,11 @@ fn parse_authored_plan(raw: &str) -> Option<newt_core::plan::Plan> {
             result: None,
             parent: None,
             kind: NodeKind::Task,
+            needs: Some(
+                s.get("needs")
+                    .and_then(|token| serde_json::from_value(token.clone()).ok())
+                    .unwrap_or_default(),
+            ),
             conversation_id: None,
             artifact_ref: None,
             caveat_policy: CaveatPolicy::default(), // default-DENY: model proposes work, not authority
@@ -465,6 +501,7 @@ fn parse_authored_plan(raw: &str) -> Option<newt_core::plan::Plan> {
     Some(Plan {
         goal: v.get("goal").and_then(|x| x.as_str()).map(str::to_string),
         aggregation: Aggregation::default(),
+        team_ceiling: None,
         subtasks,
     })
 }
@@ -923,7 +960,7 @@ pub async fn one_shot_goal_cli(
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let mut plan = author_plan_to_plan(goal, max_leaves, &repo_dir).await?;
-    print!("{}", render_plan_preview(&plan));
+    grant_one_shot_authority(&mut plan);
     println!("\n--one-shot: executing the authored plan autonomously…");
     // No source file to shadow — write the run-log into the cwd.
     execute_plan(
@@ -978,4 +1015,4 @@ pub async fn author_plan_cli(
 #[cfg(test)]
 mod tests;
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25

@@ -380,6 +380,49 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
     );
 }
 
+/// #2917: admission alone does not prove the client can complete the protocol
+/// through its three audited pipes. Exercise initialization and discovery with
+/// a local peer that exits on a missing or out-of-order request.
+#[cfg(all(feature = "confine", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+#[ignore = "real confined stdio peer; weekly/release lane, single-threaded"]
+async fn confined_stdio_initializes_and_lists_tools_without_network() {
+    let config = tempfile::tempdir().unwrap();
+    let _restore = RestoreEnv::capture(&["NEWT_CONFIG_DIR", "NEWT_AMBIENT"]);
+    std::env::set_var("NEWT_CONFIG_DIR", config.path());
+    std::env::remove_var("NEWT_AMBIENT");
+    let peer = r#"
+        expect() {
+            IFS= read -r request || exit 1
+            case "$request" in *'"method"'*"\"$1\""*) ;; *) exit 2 ;; esac
+        }
+        expect initialize
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"VERSION","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}'
+        expect notifications/initialized
+        expect tools/list
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}}'
+        IFS= read -r _ || exit 0
+    "#
+    .replace("VERSION", PROTOCOL_VERSION);
+    let entry: McpServerEntry = serde_json::from_value(json!({
+        "name": "confined-stdio",
+        "command": "/bin/sh",
+        "args": ["-c", peer],
+        "request_timeout_secs": 15,
+    }))
+    .unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
+    let caveats = Caveats {
+        net: newt_policy::caveats::Scope::none(),
+        ..Caveats::top()
+    };
+    let server = connect_stdio(&admitted, &caveats).await.unwrap();
+    #[cfg(target_os = "macos")]
+    assert_eq!(server.sandbox_kind, Some(SandboxKind::Seatbelt));
+    assert_eq!(server.tools.len(), 1);
+    assert_eq!(server.tools[0].name, "ping");
+}
+
 /// #3033 GROUNDING TEST (macOS, weekly/release lane). Grounds the mocked
 /// `confined_spawn_helper_tests::mcp_spawn_declares_three_audited_stdio_pipes`:
 /// with all three descriptors declared `ConfinedStdio::Piped` by name, a real
@@ -447,3 +490,5 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:38 EST | Date: 2026-12-25

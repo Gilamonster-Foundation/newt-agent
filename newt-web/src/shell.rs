@@ -238,7 +238,7 @@ fn present_diagram(source: &str) -> String {
     )
 }
 
-const STYLE: &str = r#"
+pub(crate) const STYLE: &str = r#"
   /* Design tokens. One palette, two themes: every colour below is a token,
      so a theme is a token swap, not a rule rewrite. Dark is the default (a
      console you leave open); light is the operator's explicit choice, set by
@@ -270,6 +270,8 @@ const STYLE: &str = r#"
   header button { background: transparent; border-color: transparent; color: var(--dim); font-size: 1rem; padding: 0.15rem 0.5rem; }
   header button:hover { color: var(--ink); }
   header h1 { font-size: 1rem; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
+  header a { color: var(--ink); text-underline-offset: 0.2em; }
+  header a:hover { color: var(--accent); }
   /* Cockpit layout: header over a sidebar (what you can drive) and a main
      column (what you are driving). Wide screens pin the page to the viewport
      (body is a full-height flex column) so the sidebar and transcript scroll
@@ -659,7 +661,6 @@ pub(crate) async fn index(
     // gone entirely, which is the stronger version of the same guarantee — a
     // capability that cannot be stated cannot be misstated. Diagrams are
     // rendered server-side and depend on no CSP directive at all.
-    let policy = newt_web::csp::policy(&nonce);
 
     let agents = reg.list();
     // A scriptless tab switch arrives as `?tab=`; otherwise the first agent.
@@ -696,6 +697,7 @@ pub(crate) async fn index(
 </head>
 <body>
 <header><h1>newt-web</h1>
+<a href="/workers">Lookout</a>
 <button type="button" data-theme-toggle="{THEME_COOKIE}" hidden aria-label="toggle light theme">◐</button></header>
 <div class="cockpit">
 <aside class="sidebar" aria-label="agents and sessions">
@@ -733,6 +735,19 @@ pub(crate) async fn index(
         ws = escape(&default_ws),
     );
 
+    let mut response = page_response(body, &nonce);
+    if let Ok(v) = newt_web::csrf::set_cookie(&token).parse() {
+        response.headers_mut().insert("set-cookie", v);
+    }
+    response
+}
+
+/// Share the same response policy for the cockpit and read-only pages.
+pub(crate) fn page_response(
+    body: String,
+    nonce: &newt_web::csp::Nonce,
+) -> axum::response::Response {
+    let policy = newt_web::csp::policy(nonce);
     let mut response = Html(body).into_response();
     let h = response.headers_mut();
     if let Ok(v) = policy.parse() {
@@ -742,9 +757,6 @@ pub(crate) async fn index(
         if let Ok(v) = value.parse() {
             h.insert(name, v);
         }
-    }
-    if let Ok(v) = newt_web::csrf::set_cookie(&token).parse() {
-        h.insert("set-cookie", v);
     }
     response
 }
@@ -1592,3 +1604,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25

@@ -1990,7 +1990,6 @@ pub async fn run_oauth_flow(
 /// Where a login stood when it failed (#3448). A bulk login used to report
 /// fifteen different failures as one sentence; the phase says which part of
 /// the flow to look at.
-// Read only by the management panel, which is the rich surface.
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginPhase {
@@ -2526,7 +2525,8 @@ async fn prepare_login(
 
         if foreground_output {
             println!(
-                "✓ Authenticated `{server_name}`. Newt credential generation saved privately."
+                "Saved credentials privately for `{}`.",
+                server_name.escape_debug()
             );
         }
         Ok(())
@@ -2649,4 +2649,4 @@ fn urlencoding_encode(s: &str) -> String {
 #[path = "oauth_flow_tests.rs"]
 mod tests;
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
