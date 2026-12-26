@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use newt_core::ColorMode;
 use newtui::components::fold_list::{thumb, FoldLimits, FoldList};
 use newtui::{Component as _, Key};
 
@@ -98,7 +99,7 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
 pub(crate) struct Window {
     lines: Arc<[String]>,
     fold: FoldList,
-    prompt: bool,
+    prompt_color: Option<ColorMode>,
 }
 
 impl Window {
@@ -117,13 +118,13 @@ impl Window {
         Self {
             lines,
             fold,
-            prompt: false,
+            prompt_color: None,
         }
     }
 
-    pub(crate) fn prompt(lines: Arc<[String]>, rows: usize) -> Self {
+    pub(crate) fn prompt(lines: Arc<[String]>, rows: usize, color: ColorMode) -> Self {
         Self {
-            prompt: true,
+            prompt_color: Some(color),
             ..Self::new(lines, rows)
         }
     }
@@ -141,7 +142,7 @@ impl Window {
     /// Spill controls lead the result. A prompt keeps its quoted text
     /// contiguous, with its only control just below the last visible line.
     pub(crate) fn control_row(&self) -> usize {
-        if self.prompt {
+        if self.prompt_color.is_some() {
             self.shown().len()
         } else {
             0
@@ -167,13 +168,14 @@ impl Window {
         let shown = self.shown();
         let total = self.lines.len();
         let bar = thumb(total, shown.len(), shown.start);
+        let ascii = self.prompt_color.is_some_and(ColorMode::is_mono);
         let keys = if focused {
             " · ↑↓ scroll · Space fold · Tab next · Esc prompt"
         } else {
             " · F4 focuses"
         };
         let mut rows = Vec::with_capacity(self.height());
-        if !self.prompt {
+        if self.prompt_color.is_none() {
             let head = format!(
                 "▾ lines {}-{} of {total}{keys}",
                 (shown.start + 1).min(total),
@@ -193,24 +195,34 @@ impl Window {
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
-            let mut row = if self.prompt { b"| " } else { b"  " }.to_vec();
+            let mut row = if self.prompt_color.is_some() {
+                b"| "
+            } else {
+                b"  "
+            }
+            .to_vec();
             row.extend(clip_to_width(safe.as_bytes(), text_cols));
-            if bar.is_some() || !self.prompt {
+            if bar.is_some() || self.prompt_color.is_none() {
                 let pad = (text_cols + 3).saturating_sub(visible_width(&row));
                 row.extend(std::iter::repeat_n(b' ', pad));
             }
             match &bar {
                 None => {}
                 Some(thumb) if thumb.contains(&(at - shown.start)) => {
-                    row.extend_from_slice("█".as_bytes());
+                    row.extend_from_slice(if ascii { b"#" } else { "█".as_bytes() });
                 }
+                Some(_) if ascii => row.push(b'|'),
                 Some(_) => row.extend_from_slice("\x1b[90m░".as_bytes()),
             }
             rows.push(row);
         }
-        if self.prompt {
+        if self.prompt_color.is_some() {
             rows.push(clip_to_width(
-                "▾ less...".as_bytes(),
+                if ascii {
+                    b"v less..."
+                } else {
+                    "▾ less...".as_bytes()
+                },
                 cols.saturating_sub(1),
             ));
         }
@@ -238,7 +250,7 @@ mod tests {
     /// half and append key hints even after focus returned to the draft.
     #[test]
     fn prompt_window_keeps_the_quote_together_and_ends_with_less() {
-        let mut w = Window::prompt(body(3), 2);
+        let mut w = Window::prompt(body(3), 2, ColorMode::Never);
         for focused in [true, false] {
             let rows = text(&w.rows(80, focused));
             assert!(rows[0].starts_with("| line 1"));
@@ -249,6 +261,20 @@ mod tests {
         let rows = text(&w.rows(80, true));
         assert!(rows[1].starts_with("| line 3"));
         assert_eq!(rows[2], "▾ less...");
+    }
+
+    /// #3794. The open quote uses the same controls as its preview.
+    #[test]
+    fn mono_quotes_use_ascii_for_the_scrollbar_and_the_fold_control() {
+        let mut window = Window::prompt(body(5), 2, ColorMode::Mono);
+        for key in [Key::Home, Key::End] {
+            window.key(key);
+            let rows = window.rows(50, true);
+            assert!(rows.iter().all(|r| r.is_ascii() && !r.contains(&0x1b)));
+            assert!(rows[..2].iter().any(|r| r.ends_with(b"#")));
+            assert!(rows[..2].iter().any(|r| r.ends_with(b"|")));
+            assert_eq!(rows[2], b"v less...");
+        }
     }
 
     #[test]
@@ -374,3 +400,5 @@ mod tests {
         assert!(drawn.iter().all(|row| visible_width(row) < 20));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
