@@ -25,16 +25,9 @@ pub(crate) async fn index(State(reg): State<Arc<Registry>>, headers: HeaderMap) 
     let mut requests = tokio::task::JoinSet::new();
     for peer in dock::peers() {
         requests.spawn(async move {
-            let budget = Duration::from_secs(5);
-            let (sessions, offers) = tokio::join!(
-                tokio::time::timeout(budget, dock::peer_sessions(&peer)),
-                tokio::time::timeout(budget, dock::peer_attention(&peer)),
-            );
-            (
-                peer,
-                sessions.ok().and_then(Result::ok),
-                offers.ok().and_then(Result::ok),
-            )
+            let (sessions, offers) =
+                peer_snapshot(dock::peer_sessions(&peer), dock::peer_attention(&peer)).await;
+            (peer, sessions, offers)
         });
     }
     if let Ok(Ok(workers)) = local.await {
@@ -59,6 +52,22 @@ pub(crate) async fn index(State(reg): State<Arc<Registry>>, headers: HeaderMap) 
     }
     unknown.sort();
     page(&headers, "Lookout", &roster_markup(roster, &unknown))
+}
+
+// Different peers run concurrently. On one route the attention request
+// can overtake the list and the session link disappears. Read in order,
+// using the same deadline and keeping whichever replies arrive.
+async fn peer_snapshot<S, A, E, F>(
+    sessions: impl std::future::Future<Output = Result<S, E>>,
+    offers: impl std::future::Future<Output = Result<A, F>>,
+) -> (Option<S>, Option<A>) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    let sessions = tokio::time::timeout_at(end, sessions).await;
+    let offers = tokio::time::timeout_at(end, offers).await;
+    (
+        sessions.ok().and_then(Result::ok),
+        offers.ok().and_then(Result::ok),
+    )
 }
 
 fn take_offer(offers: &mut newt_mesh::DockAttention, session: &str) -> Attention {
@@ -287,6 +296,33 @@ fn page(headers: &HeaderMap, title: &str, content: &str) -> Response {
 mod tests {
     use super::*;
 
+    /// #2611. Listing and reading attention concurrently on the same mesh
+    /// route intermittently lost the session link in the real dock walkthrough.
+    #[tokio::test]
+    async fn one_peer_observes_only_one_roster_request_at_a_time() {
+        let listed = std::cell::Cell::new(false);
+        let (sessions, offers) = peer_snapshot(
+            async {
+                tokio::task::yield_now().await;
+                listed.set(true);
+                Ok::<_, ()>("session")
+            },
+            async {
+                assert!(listed.get(), "attention raced the list request");
+                Ok::<_, ()>("pending")
+            },
+        )
+        .await;
+        assert_eq!(sessions.unwrap(), "session");
+        assert_eq!(offers.unwrap(), "pending");
+
+        let partial = peer_snapshot(async { Err::<(), _>("missing") }, async {
+            Ok::<_, ()>("offer")
+        })
+        .await;
+        assert_eq!(partial, (None, Some("offer")));
+    }
+
     fn peer_roster(
         sessions: Option<Vec<dock::DockedSession>>,
         offers: Option<newt_mesh::DockAttention>,
@@ -421,4 +457,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:25 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-26
