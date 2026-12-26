@@ -108,7 +108,7 @@ fn failure_and_interruption_are_terminal_and_keep_permitted_diagnostics() {
         s.measure(60, 18, 3);
         assert!(s.intercept(&key(KeyCode::Enter)));
         let summary = s.finished_lines().join("\n");
-        assert!(summary.contains(phase.label()));
+        assert!(summary.contains(phase.label(s.color)));
         assert!(summary.contains("setup stopped"));
         assert!(!summary.contains('\x1b'));
     }
@@ -158,3 +158,5 @@ fn resizing_wider_does_not_round_away_an_interior_reading_position() {
     }
     assert_eq!(window(&s).start, original);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
