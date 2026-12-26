@@ -15,6 +15,8 @@ pub mod atomic_fs;
 pub mod attempts;
 pub mod attribution;
 pub mod backend_probe;
+#[cfg(test)]
+mod boundary_properties;
 pub mod build_info;
 pub mod card_catalog;
 pub mod caveat_pack;
@@ -441,3 +443,5 @@ mod test_chat_ctx {
     use crate as newt_core;
     include!("../tests/support/chat_ctx.rs");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

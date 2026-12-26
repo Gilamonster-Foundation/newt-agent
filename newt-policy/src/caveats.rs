@@ -477,6 +477,7 @@ mod tests {
     }
 
     #[test]
+    // GUARD: filesystem_predicates_agree_with_the_interactive_gate
     fn filesystem_predicates_agree_with_the_interactive_gate() {
         for (entry, path, expected) in [
             ("./docs", "./docs/x.rs", true),
@@ -538,6 +539,7 @@ mod tests {
     }
 
     #[test]
+    // GUARD: spawn_net_scope_narrows_a_nonempty_host_list_to_none
     fn spawn_net_scope_narrows_a_nonempty_host_list_to_none() {
         let hosts = Scope::only(["api.example.com".to_string()]);
         assert_eq!(spawn_net_scope(&hosts), Scope::none());
@@ -628,6 +630,7 @@ mod tests {
     }
 
     #[test]
+    // GUARD: lock_fs_to_workspace_preserves_a_readonly_write_fence
     fn lock_fs_to_workspace_preserves_a_readonly_write_fence() {
         // read-only base: fs_write = none. A --write grant opens ONLY that path;
         // the workspace stays unwritable (the read-only contract holds).
@@ -665,6 +668,7 @@ mod tests {
     }
 
     #[test]
+    // GUARD: count_bound_permits_one_more
     fn count_bound_permits_one_more() {
         assert!(CountBound::Unlimited.permits_one_more(0));
         assert!(CountBound::Unlimited.permits_one_more(99_999));
@@ -706,6 +710,7 @@ mod tests {
     /// Keep basename matching in the interactive prompt cache. A different
     /// executable with the same basename must still require its own grant.
     #[test]
+    // GUARD: permits_exec_stays_exact_never_basename_ace_guard
     fn permits_exec_stays_exact_never_basename_ace_guard() {
         let c = Caveats {
             exec: Scope::only(["cargo".to_string()]),
@@ -858,6 +863,7 @@ mod tests {
     /// #3089: `--net` takes a bare host — the `[tui.permissions].net` grammar
     /// minus `*` (use `--full-access` or config for every host).
     #[test]
+    // GUARD: parse_net_host_accepts_bare_hosts_only
     fn parse_net_host_accepts_bare_hosts_only() {
         assert_eq!(parse_net_host("GitHub.com"), Ok("github.com".to_string()));
         assert_eq!(
@@ -882,4 +888,4 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

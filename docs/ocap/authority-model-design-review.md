@@ -1,5 +1,44 @@
 # Authority model — design review (independent adversarial red-team)
 
+**#741 review complete.** The June 2026 review and its
+[companion paper](caveat-lattice-paper.md) appeared in #770. They cover
+the former crew and team runners. The review distinguished two questions.
+Does a child receive at most its parent's authority? Does each operation
+check that authority before it acts? The first property alone cannot
+establish the second.
+
+## Review disposition for v0.9.0
+
+The owner retired the crew work in #739 and #756. The proposed conversion
+of `run_team` to `run_plan` never shipped. [Shepherd now runs plans and
+flock manages members](../guide/flock.md).
+
+[Plan leaves](../../newt-core/src/plan.rs) intersect their requested
+permissions with the parent's grant in `Subtask::to_flock_task`.
+[Shepherd](../../newt-core/src/agentic/shepherd.rs) applies any role
+restriction in `seat_caveats`. Its [property test](../../newt-core/src/agentic/shepherd_tests.rs)
+checks that both seats stay within the session grant and that the reviewer
+cannot write files. Those checks concern the grants themselves.
+
+| #741 worklist | Disposition |
+| --- | --- |
+| Confined shell and headless reads | #300 closed with the [confined shell](../../newt-core/src/agentic/tools/shell.rs). #521 closed with the [ACP worker's session workspace test](../../newt-acp-worker/src/identity.rs) and the former crew worktree check. |
+| Permission enforcement and display | #88 closed with [dispatcher tests](../../newt-core/src/agentic/tools_tests/execute_permissions.rs). The [TUI tests](../../newt-tui/src/permissions_tests/ocap_audit_gate.rs) also exercise approval removal. #291 tracks prompt rendering separately. |
+| Other authority decisions | #560 covers plugin signing and #512 covers distributed sessions and shared resources. Each needs its own design. |
+| Scope decisions | Signing configuration and prompts (#490), host shell commands (#423) and managing executable allowlists (#181) are separate from dispatch. #721 and #479 provided historical context. |
+
+**Enforcement remains open under #749.** See the
+[deviation register](../security/ocap-deviations.md) for #1599's isolation
+and mediation requirements. The [verifier tests](../../newt-core/src/ocap_tests/verifier_gate.rs)
+still expect refusal for live credentials and untrusted remote admission
+without the required evidence.
+
+## Historical review
+
+The findings, source locations and open questions below refer to the
+implementation reviewed on 2026-06-29. Read “today” and “live” in that
+context.
+
 **Status:** design review (pre-build) · **Date:** 2026-06-29
 **Reviews:** the crew/team authority-clamp model
 ([`../design/crew-swarm-overseer.md`](../design/crew-swarm-overseer.md),
@@ -575,3 +614,5 @@ bound ref writes from crew subtasks. → R10.
   (`team.rs:169`) — but per M1/M2 it is not even the binding constraint.
 - **The `Plan` path's default-deny is real.** `CaveatPolicy::default()` denies every axis
   (`plan.rs:354`, tests :412/:430), which is why §3.0a recommends routing through it.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:49 EST | Date: 2026-12-25

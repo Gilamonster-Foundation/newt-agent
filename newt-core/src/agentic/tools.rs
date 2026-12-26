@@ -5020,7 +5020,9 @@ async fn execute_authorized_tool(
                     "error: refusing Git commit publication for this invocation: {reason}. \
                      Supported `git commit` commands use harness-managed attribution and signing; \
                      other commit-producing operations (`merge`, `cherry-pick`, `revert`, `rebase`) \
-                     still require native lifecycle support. No command ran."
+                     still require native lifecycle support. No command ran. \
+                     Stop and report this refusal to the operator. \
+                     Do not retry through another command or tool."
                 ));
             }
 
@@ -7071,4 +7073,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:06 EST | Date: 2026-12-25

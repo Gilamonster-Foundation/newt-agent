@@ -267,6 +267,22 @@ jobs:
           bash scripts/eval/sweep.sh --self-test
           bash scripts/eval/file-regressions.sh --self-test
 
+  mutations:
+    name: Known defects must fail their tests
+    runs-on: ${{ vars.GMF_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@just
+      - uses: Swatinem/rust-cache@v2
+      # HOOK PARITY: .githooks/pre-push runs changed-scope pin and property
+      # tests. Editing and rebuilding a copy of the workspace runs only in CI.
+      - run: just mutations
+
   test:
     name: Rust tests
     runs-on: ${{ vars.GMF_LINUX_RUNNER || 'ubuntu-latest' }}
@@ -960,3 +976,5 @@ jobs:
       - name: clippy (newt-core, confine off)
         if: always()
         run: cargo clippy -p newt-core --no-default-features --features markdown --all-targets -- -D warnings
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
