@@ -167,7 +167,7 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
         let all = term.history(|r| r.iter().any(|l| l == "done"));
         assert_eq!(
             &all[..2],
-            ["▶ Initialization · Session ready", "done"],
+            ["> Initialization - Session ready", "done"],
             "{all:?}"
         );
     }
@@ -224,7 +224,7 @@ fn a_real_terminal_commits_initialization_without_layout_padding() {
             .position(|l| l.contains("Session ready"))
             .unwrap();
         assert_eq!(start, 0, "blank rows or startup art in scrollback: {all:?}");
-        assert!(all[start].starts_with("▶ Initialization"), "{all:?}");
+        assert!(all[start].starts_with("> Initialization"), "{all:?}");
         assert_eq!(
             all.iter().filter(|l| l.contains("New Tech Agent")).count(),
             usize::from(sticky)
@@ -460,7 +460,7 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     let live = term.screen(|r| r[20] == "FIRST");
     assert_eq!(live[10], "LAUNCH", "{live:?}");
     assert_eq!(live[11..19], mark, "{live:?}");
-    assert_eq!(live[19], "▶ Initialization · Session ready");
+    assert_eq!(live[19], "> Initialization - Session ready");
     #[cfg(feature = "live-spill")]
     assert!(s.click_target(19).contains(&19));
     s.insert_rows((0..32).map(|n| format!("T{n:02}").into_bytes()).collect())
@@ -469,10 +469,12 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     let all = term.history(|r| r.iter().any(|l| l == "done"));
     assert_eq!(all[0], "LAUNCH", "{all:?}");
     assert_eq!(all[1..9], mark, "{all:?}");
-    assert_eq!(all[9..11], ["▶ Initialization · Session ready", "FIRST"]);
+    assert_eq!(all[9..11], ["> Initialization - Session ready", "FIRST"]);
     assert_eq!(
         all.iter().filter(|l| l.contains("New Tech Agent")).count(),
         1
     );
     assert_eq!(transcript_rows(&all).len(), 32);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
