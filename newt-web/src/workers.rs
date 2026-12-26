@@ -11,6 +11,8 @@ use newt_core::ConversationStore;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod evidence;
+
 pub(crate) async fn index(State(reg): State<Arc<Registry>>, headers: HeaderMap) -> Response {
     let mut roster = WorkerRoster::default();
     let mut unknown = Vec::new();
@@ -139,7 +141,7 @@ pub(crate) async fn local(Path(id): Path<String>, headers: HeaderMap) -> Respons
     let (state, _) = store_paths();
     let result =
         tokio::task::spawn_blocking(move || ConversationStore::observe_session(&state, &id)).await;
-    let (record, offer) = match result {
+    let (record, turn_ids, offer) = match result {
         Ok(Ok(Some(row))) => row,
         Ok(Ok(None)) => return StatusCode::NOT_FOUND.into_response(),
         _ => return (StatusCode::SERVICE_UNAVAILABLE, "Session unavailable").into_response(),
@@ -148,12 +150,12 @@ pub(crate) async fn local(Path(id): Path<String>, headers: HeaderMap) -> Respons
         r#"<a href="/workers">All workers</a><h1>{}</h1>"#,
         escape(&record.title)
     );
-    if let Some(offer) = offer {
-        body.push_str(&format!(
-            r#"<p class="attention">Decision requested · offer {}</p>"#,
-            escape(&offer.instance_id)
-        ));
-    }
+    body.push_str(&evidence::panel(
+        &record.turns,
+        &turn_ids,
+        offer.as_ref().map(|o| o.instance_id.as_str()),
+    ));
+    body.push_str("<h2>Transcript</h2>");
     let snapshot = Snapshot {
         messages: record
             .turns
@@ -230,4 +232,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25

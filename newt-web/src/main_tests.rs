@@ -583,6 +583,13 @@ async fn lookout_reading_a_pending_worker_leaves_it_untouched() {
     let (status, session) = req(&app, "GET", &link, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(session.contains("hello"));
+    assert!(session.contains("Worker report"));
+    assert!(session.contains("Harness record"));
+    assert!(!session.contains("Verified objective"));
+    let (_, ids, _) = newt_core::ConversationStore::observe_session(state.path(), &conv)
+        .unwrap()
+        .unwrap();
+    assert!(session.contains(&ids[0]));
     for body in [roster, session] {
         assert!(body.contains(&offer));
         assert!(!body.contains("<form"));
@@ -2178,4 +2185,4 @@ async fn run_server_serves_healthz_before_init_completes() {
     server.abort();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25
