@@ -166,6 +166,45 @@ async fn gh_read_allowlist_rebuilds_argv_and_pins_the_repository() {
             vec!["issue", "list", "--limit", "7", "--state", "closed"],
         ),
         (
+            "gh issue list --state open --milestone v0.9.0 --limit 100",
+            vec![
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--milestone",
+                "v0.9.0",
+                "--limit",
+                "100",
+            ],
+        ),
+        (
+            "gh issue list --state open --search '0.9.0 in:title' --limit 50",
+            vec![
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--search",
+                "0.9.0 in:title",
+                "--limit",
+                "50",
+            ],
+        ),
+        (
+            "gh issue list -m 'Release 4' -S=bug --json number,title",
+            vec![
+                "issue",
+                "list",
+                "--milestone",
+                "Release 4",
+                "--search",
+                "bug",
+                "--json",
+                "number,title",
+            ],
+        ),
+        (
             "gh issue status --json title,number",
             vec!["issue", "status", "--json", "title,number"],
         ),
@@ -221,8 +260,99 @@ async fn gh_read_allowlist_rebuilds_argv_and_pins_the_repository() {
 }
 
 #[tokio::test]
+async fn several_issue_numbers_explain_the_single_view_limit_before_any_prompt() {
+    let probe = Probe::default();
+    let mut gate = Gate::default();
+    let output = dispatch(
+        "gh issue view 7 11 19 --json number,milestone",
+        &granted(),
+        &probe,
+        &mut gate,
+    )
+    .await;
+    assert!(
+        output.contains("one issue number") && output.contains("gh issue list --milestone"),
+        "{output}"
+    );
+    assert!(gate.0.is_empty());
+    assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+}
+
+/// #3857: the search CLI takes OWNER/REPO, while the staged process gets
+/// its host from GH_HOST. Both must refer to the same approved repository.
+#[tokio::test]
+async fn issue_search_stays_on_one_approved_repository() {
+    for (command, host, expected) in [
+        (
+            "gh search issues '0.9.0' --repo owner/repo --state open --limit 50 2>&1 | head -60",
+            "github.com",
+            vec![
+                "search",
+                "issues",
+                "0.9.0",
+                "--state",
+                "open",
+                "--limit",
+                "50",
+                "--repo",
+                "owner/repo",
+            ],
+        ),
+        (
+            "gh search issues --milestone='Release 4' --json number,title",
+            "github.com",
+            vec![
+                "search",
+                "issues",
+                "--milestone",
+                "Release 4",
+                "--json",
+                "number,title",
+                "--repo",
+                "owner/repo",
+            ],
+        ),
+        (
+            "gh search issues -R forge.example/other/repo 'crash logs' -L 7",
+            "forge.example",
+            vec![
+                "search",
+                "issues",
+                "crash logs",
+                "--limit",
+                "7",
+                "--repo",
+                "other/repo",
+            ],
+        ),
+    ] {
+        let probe = Probe::default();
+        let mut gate = Gate::default();
+        let out = dispatch(command, &crate::Caveats::top(), &probe, &mut gate).await;
+        assert!(out.contains("issue 1"), "{command}: {out}");
+        let calls = probe.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, host);
+        assert_eq!(calls[0].1, expected);
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+        assert!(gate.0.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn gh_read_missing_hosts_prompt_before_any_host_execution() {
     for (command, hosts, target) in [
+        (
+            "gh search issues 'bug' -R otherhost/o/r",
+            vec!["github.com"],
+            "otherhost",
+        ),
+        (
+            "gh issue list -m 4 -R o/r",
+            vec!["github.com"],
+            "api.github.com",
+        ),
         (
             "gh issue view 1 -R owner/repo",
             vec!["github.com"],
@@ -343,6 +473,24 @@ async fn gh_read_refuses_unsafe_flags_and_shell_topology_without_a_spawn() {
         "gh issue list --limit 0",
         "gh issue list --state bogus",
         "gh issue list --head task",
+        "gh issue list --milestone x -m other",
+        "gh issue list --search=bug -S other",
+        "gh issue list --milestone=--web",
+        "gh issue list --milestone",
+        "gh issue list --search ''",
+        "gh issue list --search 'repo:other/project crash'",
+        "gh issue list --search 'bug OR org:other'",
+        "gh pr list --milestone 4",
+        "gh issue view 7 --search title",
+        "gh search issues --state all",
+        "gh search issues -L 101",
+        "gh search issues --web",
+        "gh search issues 'repo:other/project'",
+        "gh search issues -R o/r -R other/r",
+        "gh search issues --include-prs",
+        "gh search issues --jq .",
+        "gh search issues $(echo search)",
+        "gh search issues x && echo done",
         "gh pr view 1 --head task",
         "gh pr list --head other:task",
         "gh pr list --head=--web",
@@ -385,6 +533,7 @@ fn gh_read_unlisted_verbs_are_not_brokered() {
         "gh alias list",
         "gh extension list",
         "gh auth status",
+        "gh search prs",
         "gh repo clone o/r",
         "gh issue edit 1",
         "gh pr create",
@@ -411,6 +560,14 @@ async fn unbrokered_gh_refuses_before_dispatch() {
         let out = dispatch(command, &granted(), &probe, &mut gate).await;
         for hint in [
             "not available to this session",
+            "gh issue list",
+            "--milestone",
+            "--search",
+            "gh search issues",
+            "gh issue view",
+            "gh issue status",
+            "gh pr diff",
+            "gh pr status",
             "gh pr list --head <branch> --state all",
             "`gh pr create`",
             "task worktree as cwd",
@@ -648,6 +805,16 @@ async fn a_pending_checks_read_points_to_watch() {
     assert!(out.contains("build\tpending"), "{out}");
     assert!(out.contains(native_git::gh_read::PENDING_HINT), "{out}");
     assert!(out.ends_with("(exit 8)"), "{out}");
+
+    // A literal search term must never select the PR-check response path.
+    let out = dispatch(
+        "gh search issues checks",
+        &granted(),
+        &pending,
+        &mut Gate::default(),
+    )
+    .await;
+    assert!(!out.contains(native_git::gh_read::PENDING_HINT), "{out}");
 
     let done = Probe {
         output: PASSED_CHECKS.into(),

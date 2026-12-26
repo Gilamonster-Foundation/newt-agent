@@ -4,6 +4,27 @@ Start an interactive Newt session with `newt --prompt-for-permissions code .`
 in the checkout or its parent workspace. Newt publishes commits. Check for
 staged, unstaged and untracked work before deciding what belongs in the PR.
 
+## Find issues in a repository
+
+Use a milestone filter to include older issues beyond the first page of
+unfiltered results. Ask for the fields you need to keep the response small.
+
+```sh
+gh issue list --milestone v0.9.0 --state open --limit 100 --json number,title
+gh issue list --search '0.9.0 in:title' --state open
+gh search issues 'table border' --repo owner/repo --state open
+```
+
+Newt uses the checkout's origin when you omit `--repo`. Searches cover one
+repository and accept plain terms and `in:title,body,comments` field filters.
+Select a different repository with `--repo`. Each request accepts a limit of
+1 through 100. Newt checks the selected host and its API before running the
+read. A network grant alone cannot enable other commands.
+
+Use `gh issue view 7` for a single issue. For several unrelated issues,
+request one view per issue. For a release, the milestone filter reads the
+matching issues in one call.
+
 ## Give Newt the assignment
 
 > Check the current branch against the live origin and look for open, closed
