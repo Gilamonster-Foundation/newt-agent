@@ -250,6 +250,7 @@ impl Session {
         self.actions.publish(
             self.preamble.width.unwrap_or(80),
             self.preview_rows(),
+            self.pinned(),
             &mut lines,
         );
         #[cfg(feature = "live-spill")]
@@ -264,6 +265,11 @@ impl Session {
     #[cfg(feature = "live-spill")]
     pub(super) fn take_disclosures(&mut self) -> Vec<(usize, Disclosure)> {
         std::mem::take(&mut self.actions.disclosures)
+    }
+
+    #[cfg(feature = "live-spill")]
+    pub(super) fn take_documents(&mut self) -> Vec<super::documents::Published> {
+        std::mem::take(&mut self.actions.documents)
     }
 
     pub(super) fn inspecting(&self) -> bool {

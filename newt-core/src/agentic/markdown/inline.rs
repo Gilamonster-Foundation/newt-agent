@@ -21,6 +21,8 @@ pub(super) struct Style {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Per-document index. The protocol never participates in cell measurement.
+    pub target: Option<usize>,
     pub strike: bool,
     /// Inline code / file path — uses its own theme role.
     pub code: bool,
@@ -93,7 +95,7 @@ fn open_with_theme(style: Style, theme: &crate::tty::theme::Theme) -> String {
 /// Render one physical line of cells to an ANSI string. Consecutive cells of
 /// equal style are coalesced into a single `open … RESET` run; default-styled
 /// runs are emitted bare.
-pub(super) fn render_cells(cells: &[Cell]) -> String {
+pub(super) fn render_cells(cells: &[Cell], links: &[(String, String)]) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < cells.len() {
@@ -104,6 +106,9 @@ pub(super) fn render_cells(cells: &[Cell]) -> String {
             i += 1;
         }
         let o = open(style);
+        if let Some((begin, end)) = style.target.and_then(|i| links.get(i)) {
+            text = format!("{begin}{text}{end}");
+        }
         if o.is_empty() {
             out.push_str(&text);
         } else {
@@ -155,6 +160,7 @@ pub(super) fn wrap_cells(cells: &[Cell], budget: usize) -> Vec<Vec<Cell>> {
     let mut cur_w = 0usize;
     for w in words {
         space.style = w.first().map(|c| c.style).unwrap_or_default();
+        space.style.target = None;
         let ww: usize = w.iter().map(|c| ch_width(c.ch)).sum();
         if cur.is_empty() {
             cur = w;

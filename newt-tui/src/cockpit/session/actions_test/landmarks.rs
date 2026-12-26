@@ -130,7 +130,7 @@ fn a_prompt_precedes_work_it_wakes_and_never_becomes_a_spill_choice() {
         }),
         Submission::Recorded
     );
-    archive.reply("acknowledged");
+    assert!(!archive.reply("acknowledged", false));
     let rows = log.entries();
     assert_eq!(rows.len(), 3);
     assert_eq!(&*rows[0].lines, ["  hello   ", "", "  rest", ""]);

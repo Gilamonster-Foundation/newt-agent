@@ -304,6 +304,8 @@ struct Screen<W: Write = File> {
     /// Declared first so unwinding releases the inspector before the
     /// underlying terminal, its region or its raw-mode guard.
     inspection: Option<session_rows::Inspection>,
+    /// A changed reader viewport must be cleared and repainted in one frame.
+    inspection_dirty: bool,
     tty: WrapFence<W>,
     term: Terminal<CaretBackend<W>>,
     caret: CaretCell,
@@ -531,6 +533,7 @@ impl<W: Write> Screen<W> {
 
     fn rebuild_term(&mut self) -> io::Result<()> {
         self.moved_cursor()?;
+        self.inspection_dirty = false;
         // Fixed viewports can resize their existing backend, including an
         // in-memory writer. resize also clears the new viewport and buffers.
         self.term.resize(self.viewport_rect())
@@ -623,6 +626,7 @@ impl<W: Write> Screen<W> {
             older.drain(..older.len().saturating_sub(limit));
             let base = self.tail_base - older.len() as u64;
             self.disclosures.retain(|(at, _)| *at >= base);
+            self.scrollback.documents.retain(|doc| doc.start >= base);
         }
     }
 
@@ -646,6 +650,14 @@ impl<W: Write> Screen<W> {
             for (index, entry) in session.take_disclosures() {
                 if let Some(i) = self.tail.len().checked_sub(count - index) {
                     self.disclosures.push((self.tail_base + i as u64, entry));
+                }
+            }
+            #[cfg(feature = "live-spill")]
+            for mut doc in session.take_documents() {
+                if let Some(i) = self.tail.len().checked_sub(count - doc.start as usize) {
+                    doc.start = self.tail_base + i as u64;
+                    self.scrollback.documents.push_back(doc);
+                    self.scrollback.invalidate();
                 }
             }
         }
@@ -1013,6 +1025,19 @@ impl<W: Write> Screen<W> {
         chat_inactive: bool,
         session: Option<(&Session, bool)>,
     ) -> io::Result<()> {
+        if self.inspection_dirty {
+            // The history painter already replaces every row above the editor.
+            #[cfg(feature = "live-spill")]
+            let needs_erase = !self.scrollback.active;
+            #[cfg(not(feature = "live-spill"))]
+            let needs_erase = true;
+            if needs_erase {
+                let mut bytes = Vec::new();
+                erase_block(&mut bytes, 0, self.rows)?;
+                self.tty.write_all(&bytes)?;
+            }
+            self.rebuild_term()?;
+        }
         let mut widths = Vec::with_capacity(self.block_h as usize);
         if let Some((session, working)) = session {
             self.paint_banner(session, chrome.model, working)?;
@@ -1609,6 +1634,7 @@ impl Presenter {
             padding: 0,
             covered: Vec::new(),
             inspection: None,
+            inspection_dirty: false,
             cols,
             rows,
             top,
@@ -3406,6 +3432,7 @@ mod tests {
             padding: 0,
             covered: Vec::new(),
             inspection: None,
+            inspection_dirty: false,
             cols,
             rows,
             top,

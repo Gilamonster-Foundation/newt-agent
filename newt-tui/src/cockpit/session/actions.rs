@@ -2,6 +2,7 @@
 //! transcript write happens in the presenter, after a call has settled.
 use super::{Address, Entry, Item, Runtime, HISTORY};
 use crate::cockpit::ansi::{clip_to_width, wrap_row};
+use crate::cockpit::documents::Published;
 use crate::session_history::{History, Row, Voice};
 use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
@@ -12,6 +13,7 @@ pub(super) struct Actions {
     visible: Vec<Body>,
     anchors: BTreeMap<String, Position>,
     pub(super) disclosures: Vec<(usize, Disclosure)>,
+    pub(super) documents: Vec<Published>,
 }
 
 /// Only the publisher can register a control on a transcript row.
@@ -246,11 +248,22 @@ impl Actions {
         Some((text, body.row.voice))
     }
 
-    pub(super) fn publish(&mut self, cols: u16, preview: u16, out: &mut Vec<String>) {
+    pub(super) fn publish(&mut self, cols: u16, preview: u16, pinned: bool, out: &mut Vec<String>) {
         self.disclosures.clear();
+        self.documents.clear();
         let Some(log) = &self.log else { return };
         let width = usize::from(cols.saturating_sub(3)).max(1);
-        for row in log.take_completed() {
+        for mut row in log.take_completed() {
+            if let Some(document) = row.document.take() {
+                let reply = document.reply;
+                // Reserve the reader's scroll rail before fitting table borders.
+                let columns = usize::from(cols.saturating_sub(u16::from(pinned))).max(1);
+                self.documents
+                    .push(Published::publish(document, columns, out));
+                if reply {
+                    continue;
+                }
+            }
             if row.voice == Some(Voice::Human) {
                 Body::measure(row, width, true).publish(preview, out, &mut self.disclosures);
             } else if row.decision {

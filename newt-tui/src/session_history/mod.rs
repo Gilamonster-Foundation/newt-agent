@@ -39,7 +39,29 @@ struct Entry {
     voice: Option<Voice>,
     command: Option<String>,
     detail: Detail,
+    document: Option<Document>,
     committed: bool,
+}
+
+/// The permitted display source travels exactly once to the presenter.
+/// Its lifetime there is bounded by the same reader as the rendered rows.
+#[derive(Debug, Clone)]
+pub(crate) struct Document {
+    pub(crate) source: Arc<str>,
+    pub(crate) color: bool,
+    pub(crate) reply: bool,
+}
+
+impl Document {
+    fn new(text: &str, color: bool, reply: bool) -> Self {
+        let mut source = newt_core::redact_secrets(text);
+        source.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        Self {
+            source: source.into(),
+            color,
+            reply,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -53,6 +75,7 @@ enum Detail {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
+    pub(crate) document: Option<Document>,
     pub(crate) id: String,
     pub(crate) summary: String,
     pub(crate) voice: Option<Voice>,
@@ -94,6 +117,7 @@ impl Log {
             voice: None,
             command,
             detail,
+            document: None,
             committed: false,
         });
         Some(id)
@@ -179,7 +203,9 @@ impl History {
             if matches!(item.detail, Detail::Live(_)) {
                 break;
             }
-            rows.push(item.row(archive.as_deref()));
+            let mut row = item.row(archive.as_deref());
+            row.document = item.document.take();
+            rows.push(row);
             item.committed = true;
         }
         rows
@@ -197,6 +223,7 @@ impl History {
 impl Entry {
     fn row(&self, archive: Option<&CompletedSpillArchive>) -> Row {
         let mut row = Row {
+            document: None,
             id: self.id.clone(),
             summary: self.summary.clone(),
             voice: self.voice,

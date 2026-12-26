@@ -12,9 +12,8 @@
 //!
 //! **How it honors the plain-scroller rule** (`docs/decisions/
 //! plain_scroller_tui.md`). This does NOT open a pane, alternate screen, or
-//! widget. It renders Markdown → ANSI through the same [`render_markdown`]
-//! emitter the assistant's own output uses, then hands the document to the
-//! central tool presenter for line-oriented terminal output. With
+//! widget. The presenter receives a complete document, then uses the
+//! same [`render_markdown`] emitter as the assistant's own output. With
 //! `color == false` (headless / `NO_COLOR` / non-TTY) it degrades to the raw
 //! Markdown source, the same honest passthrough as every other output path.
 //!
@@ -27,9 +26,6 @@
 //! individual claims; any ledger annotation is limited to observed tool facts.
 //!
 //! [`render_markdown`]: super::render_markdown
-
-use super::display::term_cols;
-use super::{render_markdown, RenderOpts};
 
 /// A section / report status. `Ok` is the clean default; `Degraded` and `Error`
 /// let a report SURFACE a partial failure inline instead of aborting the whole
@@ -325,15 +321,8 @@ fn compose_document(args: &serde_json::Value) -> Result<(String, String), String
 // Dispatch
 // ---------------------------------------------------------------------------
 
-/// Execute one `render_report` call: compose the document, render it to the
-/// plain scroller through the shared Markdown emitter, and return the short ack
-/// the model sees (NOT the rendered text — it has already been shown, so echoing
-/// it back would only burn context).
-///
-/// `color` is the session's color capability (false ⇒ raw-source passthrough,
-/// the headless / `NO_COLOR` degrade). Errors are returned verbatim, prefixed
-/// `error: ` like every tool error — an empty title or unknown status is
-/// actionable coaching, not a failure to hide.
+/// Return annotated Markdown to the presenter as one document. Keep the
+/// model's short acknowledgement independent of presentation and layout.
 ///
 /// `plan_draft` is `Some` exactly when the Plan disposition is active and a
 /// draft sink is wired (design: `docs/design/plan-mode-draft-present-approve.md`,
@@ -343,7 +332,6 @@ fn compose_document(args: &serde_json::Value) -> Result<(String, String), String
 /// (not this function) presents the latest revision exactly once.
 pub(crate) fn execute_render_report(
     args: &serde_json::Value,
-    color: bool,
     evidence: Option<&super::capability_check::Evidence>,
     plan_draft: Option<&dyn super::PlanDraftSink>,
 ) -> (String, Option<String>) {
@@ -372,14 +360,7 @@ pub(crate) fn execute_render_report(
                     Err(error) => (format!("error: saving plan draft: {error}"), None),
                 };
             }
-            let rendered = render_markdown(
-                &markdown,
-                RenderOpts {
-                    color,
-                    cols: term_cols(),
-                },
-            );
-            (format!("{ack}\n{REPORT_DELIVERY_GUIDANCE}"), Some(rendered))
+            (format!("{ack}\n{REPORT_DELIVERY_GUIDANCE}"), Some(markdown))
         }
         Err(e) => (format!("error: {e}"), None),
     }
@@ -406,7 +387,6 @@ mod tests {
         fn render(evidence: Option<&Evidence>) -> String {
             let (_ack, doc) = execute_render_report(
                 &json!({"title": "Voice stack", "body": CLAIM}),
-                false,
                 evidence,
                 None,
             );
@@ -431,8 +411,8 @@ mod tests {
             });
             let mut evidence = Evidence::default();
             evidence.record("run_command", true, Some(crate::ExecOutcome::Passed));
-            let (ack, doc) = execute_render_report(&args, false, Some(&evidence), None);
-            let (_, plain) = execute_render_report(&args, false, None, None);
+            let (ack, doc) = execute_render_report(&args, Some(&evidence), None);
+            let (_, plain) = execute_render_report(&args, None, None);
             assert_eq!(doc, plain, "human gate labels are ordinary report content");
             assert!(ack.contains("report rendered"), "{ack}");
             assert!(
@@ -483,16 +463,11 @@ mod tests {
             let silent = Evidence::default();
             let (annotated, _) = execute_render_report(
                 &json!({"title": "Voice stack", "body": CLAIM}),
-                false,
                 Some(&silent),
                 None,
             );
-            let (plain, _) = execute_render_report(
-                &json!({"title": "Voice stack", "body": CLAIM}),
-                false,
-                None,
-                None,
-            );
+            let (plain, _) =
+                execute_render_report(&json!({"title": "Voice stack", "body": CLAIM}), None, None);
             assert_eq!(annotated, plain);
         }
     }
@@ -649,7 +624,6 @@ mod tests {
         for n in 1..=4 {
             let (ack, doc) = execute_render_report(
                 &json!({"title": format!("Refactor plan v{n}"), "body": "steps..."}),
-                false,
                 None,
                 Some(&sink),
             );

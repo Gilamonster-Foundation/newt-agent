@@ -136,6 +136,12 @@ While you read, Newt keeps your place as output arrives or the pane resizes.
 If older rows leave the window, a marker points to **F8** for the transcript.
 **End** or **Esc** returns to the latest reply. Typing resumes your draft.
 
+In a formatted report or reply, a linked issue number such as **#1761**
+keeps its GitHub destination when you scroll up in Newt or resize the pane.
+Use your terminal's link gesture. In Herdr with mouse capture, **Ctrl-click**
+the number. If your terminal lacks OSC 8 support, set `NEWT_NO_OSC8=1`
+before starting Newt to show copyable URLs alongside the labels.
+
 For older lines or the original output of a shell command, use **Alt+wheel
 up**, then scroll in your terminal. Terminal history is plain text. Press
 **Right** to resume clicks at the prompt. Use `NEWT_MOUSE=0` to leave the

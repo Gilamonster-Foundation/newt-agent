@@ -66,7 +66,13 @@ fn wrap(cells: &[Cell], width: usize) -> Vec<Vec<Cell>> {
 }
 
 /// Render one wrapped line of a cell: padded, aligned, styled (no borders).
-fn render_cell(cells: &[Cell], width: usize, align: Alignment, header: bool) -> String {
+fn render_cell(
+    cells: &[Cell],
+    width: usize,
+    align: Alignment,
+    header: bool,
+    links: &[(String, String)],
+) -> String {
     let mut content = cells.to_vec();
     if header {
         for c in &mut content {
@@ -82,7 +88,7 @@ fn render_cell(cells: &[Cell], width: usize, align: Alignment, header: bool) -> 
     format!(
         "{}{}{}",
         " ".repeat(lp),
-        render_cells(&content),
+        render_cells(&content, links),
         " ".repeat(rp)
     )
 }
@@ -93,6 +99,7 @@ fn render_row(
     widths: &[usize],
     aligns: &[Alignment],
     header: bool,
+    links: &[(String, String)],
 ) -> Vec<String> {
     let cells: Vec<Vec<Vec<Cell>>> = widths
         .iter()
@@ -108,7 +115,7 @@ fn render_row(
                 s.push(' ');
                 let line = cells[i].get(n).map_or(&[][..], Vec::as_slice);
                 let align = aligns.get(i).copied().unwrap_or(Alignment::None);
-                s.push_str(&render_cell(line, w, align, header));
+                s.push_str(&render_cell(line, w, align, header, links));
                 s.push(' ');
             }
             s.push_str(&dim("│"));
@@ -149,6 +156,7 @@ pub(super) fn render_table(
     header: &[Vec<Cell>],
     rows: &[Vec<Vec<Cell>>],
     budget: usize,
+    links: &[(String, String)],
 ) -> Vec<String> {
     let ncols = aligns
         .len()
@@ -184,10 +192,10 @@ pub(super) fn render_table(
 
     let mut out = Vec::with_capacity(rows.len() + 4);
     out.push(rule("┌", "┬", "┐"));
-    out.extend(render_row(header, &widths, aligns, true));
+    out.extend(render_row(header, &widths, aligns, true, links));
     out.push(rule("├", "┼", "┤"));
     for r in rows {
-        out.extend(render_row(r, &widths, aligns, false));
+        out.extend(render_row(r, &widths, aligns, false, links));
     }
     out.push(rule("└", "┴", "┘"));
     out

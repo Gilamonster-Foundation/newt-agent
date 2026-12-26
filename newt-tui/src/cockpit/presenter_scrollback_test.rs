@@ -5,6 +5,159 @@ use super::super::tests::{
 };
 use super::*;
 
+fn visible_text(bytes: &[u8]) -> String {
+    crate::cockpit::ansi::plain_cells(bytes)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+}
+
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn page_up_refits_whole_documents_and_preserves_issue_targets_until_expiry() {
+    use crate::cockpit::documents::Published;
+    use crate::session_history::Document;
+    let (mut screen, _) = screen_with_block(104, 24, 21, 3, &[], (0, 21));
+    let url = "https://github.com/owner/repo/issues/1761";
+    let body = format!(
+        "| Issue | Subject |\n| --- | --- |\n| [#1761]({url}) | The grouped results should stay aligned inside the available width without breaking any words at the edge of a column. |"
+    );
+    let source = Document {
+        source: body.into(),
+        color: true,
+        reply: false,
+    };
+    let mut rows = Vec::new();
+    let document = Published::with_links(source.clone(), 103, &mut rows, true);
+    screen.scrollback.documents.push_back(document);
+    screen.tail.extend(rows.into_iter().map(String::into_bytes));
+    screen
+        .tail
+        .extend((0..30).map(|i| format!("later {i}").into_bytes()));
+    let original = screen.tail.clone();
+    screen.read_page(1, 103);
+    assert_eq!(screen.scrollback.page.last().unwrap().1, b"later 29");
+    screen.scrollback.seek(0);
+    for width in [103, 49, 180, 103] {
+        screen.read_page(1, width);
+        let page = &screen.scrollback.page;
+        let row = page
+            .iter()
+            .find(|p| visible_text(&p.1).contains("#1761"))
+            .unwrap();
+        let link = crate::terminal_hyperlink::render_link_osc8("#1761", url);
+        assert!(std::str::from_utf8(&row.1).unwrap().contains(&link));
+        let table = page
+            .iter()
+            .map(|p| visible_text(&p.1))
+            .take_while(|r| !r.starts_with("later"))
+            .collect::<Vec<_>>();
+        assert!(table.last().unwrap().ends_with('┘'), "{table:?}");
+        assert!(table
+            .iter()
+            .all(|r| !r.contains("github.com") && newt_core::tty::str_width(r) <= width));
+        assert_eq!(table.len() == 5, width == 180, "{table:?}");
+        assert_eq!(screen.tail, original);
+    }
+    let mut plain = Vec::new();
+    Published::with_links(source, 180, &mut plain, false);
+    assert!(plain.join("\n").contains(url));
+    screen.tail.resize(TAIL_ROWS + 1, vec![]);
+    screen.trim_tail();
+    assert!(screen.scrollback.documents.is_empty());
+}
+
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn assistant_paragraph_reflows_from_source_and_has_just_one_marker() {
+    use crate::completed_spill::CompletedSpillArchive;
+    let (mut screen, _) = screen_with_block(44, 24, 21, 3, &[], (0, 21));
+    let mut session = Session::new(true);
+    let archive = Arc::new(CompletedSpillArchive::with_limits(8, 32768, 8192));
+    session.set_history(archive.enable_history());
+    session.transition(Phase::Ready);
+    session.measure(44, 24, 3);
+    session.finished_lines();
+    let prose =
+        "Grouped results should wrap between words even when the terminal becomes much narrower.";
+    assert!(archive.reply(prose, true));
+    screen.commit_session(&mut session, "test").unwrap();
+    assert!(session.finished_lines().is_empty());
+    for width in [43, 24, 140, 32, 140] {
+        screen.read_page(1, width);
+        let lines = screen
+            .scrollback
+            .page
+            .iter()
+            .map(|r| visible_text(&r.1))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines.join(" "),
+            format!("{}{prose}", newt_core::agentic::REPLY_MARKER)
+        );
+        assert_eq!(lines.len() == 1, width == 140);
+    }
+}
+
+/// #3858: the command preview borrows three rows for a frame. A terminal
+/// can show every write, including an erase between two completed draws.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn changing_activity_height_never_flushes_a_blank_screen() {
+    let (mut screen, log) = screen_with_block(104, 57, 53, 4, &[], (0, 54));
+    let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, None, Vec::new(), "draft");
+    for editor_rows in [6, 3] {
+        let before = log.text().len();
+        screen.fit_inspection(104, 57, editor_rows, 1).unwrap();
+        assert_eq!(log.text().len(), before, "cleared the pane before drawing");
+        screen.draw(&editor, test_chrome(), false, None).unwrap();
+        let output = log.text();
+        let frame = &output[before..];
+        assert!(frame.starts_with("\x1b[?2026h"));
+        assert!(frame.contains("draft"), "{frame:?}");
+        assert_eq!(frame.matches("\x1b[?2026l").count(), 1);
+    }
+}
+
+/// #2049: a stale physical width left a single letter on the next line.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn history_wraps_prose_between_words_and_keeps_long_tokens() {
+    let (mut s, _) = screen_with_block(18, 16, 13, 3, &[], (0, 13));
+    s.tail
+        .push_back(b"the broker neither asks nor explains".to_vec());
+    s.tail.push_back(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_vec());
+    s.read_page(1, 16);
+    let text: Vec<_> = s
+        .scrollback
+        .page
+        .iter()
+        .map(|p| std::str::from_utf8(&p.1).unwrap().trim())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "the broker",
+            "neither asks nor",
+            "explains",
+            "ABCDEFGHIJKLMNOP",
+            "QRSTUVWXYZ"
+        ]
+    );
+}
+
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_margin_space_survives_copy_even_when_the_next_word_fills_the_line() {
+    let (mut s, _) = screen_with_block(10, 16, 13, 3, &[], (0, 13));
+    s.tail.push_back(b"one two three".to_vec());
+    s.read_page(1, 7);
+    assert_eq!(s.scrollback.page.len(), 2);
+    let line = &s.scrollback.page[1];
+    assert_eq!(line.2, Join::Space);
+    assert_eq!(line.1, b"three");
+}
+
 /// After !date, the earlier controls were visible but their click
 /// targets had been discarded with the old primary replay area.
 #[test]
@@ -127,6 +280,9 @@ pub(crate) fn rich_scrollback_case() {
         .unwrap();
     session.finished_lines();
     let mut expected: Vec<_> = (0..52).map(|n| format!("T{n:02}")).collect();
+    // A separator exactly past the 56-column reader margin has no cell.
+    // A drag across the two painted lines must still copy it.
+    expected[51] = format!("T51 {} three", "x".repeat(52));
     screen
         .insert_rows(expected.iter().map(|s| s.as_bytes().to_vec()).collect())
         .unwrap();
@@ -163,6 +319,15 @@ pub(crate) fn rich_scrollback_case() {
             assert!(shown.iter().any(|l| l.starts_with(want)), "{shown:?}");
             assert!(shown.iter().any(|l| l.ends_with(SCROLL_THUMB)), "{shown:?}");
             assert_eq!(screen.viewport_rect().bottom(), rows);
+            if cols == 57 && !beginning {
+                let y = screen.scrollback.page.last().unwrap().0;
+                screen.pointer_down(0, y - 1).unwrap();
+                screen.pointer_drag(4, y).unwrap();
+                assert_eq!(
+                    screen.pointer_up().unwrap(),
+                    pointer_on_screen::Release::Copy(expected[51].clone())
+                );
+            }
         }
     }
     // New output arrives after parking the header. Reclaiming one of
@@ -308,7 +473,7 @@ fn reflow_does_not_promote_text_to_a_disclosure() {
     s.disclosures.push((3, Disclosure::Initialization));
     s.read_page(1, 13);
     assert_eq!(s.scrollback.page.len(), 5);
-    assert!(s.scrollback.page[2].2);
+    assert_eq!(s.scrollback.page[2].2, Join::Adjacent);
     assert!(s.toggle_history(1).is_none());
     assert!(s.toggle_history(4).is_none());
     assert!(matches!(

@@ -12130,18 +12130,28 @@ fn session_body(
                                         })
                                         .flatten()
                                         .unwrap_or(display_reply);
-                                // History retains the permitted reply. Its only
-                                // transcript writer is still the normal stream or
-                                // fallback below, including the pause footer.
+                                // The owning presenter can reflow a complete
+                                // reply. An existing stream keeps its one writer.
                                 #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
-                                completed_spills.reply(&display_reply);
+                                let queued = completed_spills.reply(
+                                    &display_reply,
+                                    terminal_owns_turn
+                                        && !was_streamed
+                                        && markdown_enabled(&cfg, color),
+                                );
+                                #[cfg(not(all(
+                                    unix,
+                                    feature = "rich-tui",
+                                    feature = "live-spill"
+                                )))]
+                                let queued = false;
                                 if was_streamed && paused {
                                     // The model text was emitted incrementally;
                                     // only the deterministic footer remains to be
                                     // rendered. Non-streamed replies render the
                                     // already-decorated value below.
                                     print_newt(round_cap_pause_footer(), color, verbose);
-                                } else if !was_streamed {
+                                } else if !was_streamed && !queued {
                                     // Step 25.4 (#568): the non-stream fallback also
                                     // renders Markdown when it is active.
                                     if markdown_enabled(&cfg, color) {

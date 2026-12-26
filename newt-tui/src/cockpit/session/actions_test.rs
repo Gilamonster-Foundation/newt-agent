@@ -54,6 +54,25 @@ fn output() -> String {
 }
 
 #[test]
+fn report_and_completion_publish_once_in_their_invocation_order() {
+    let (mut session, archive) = setup(8);
+    session.finished_lines();
+    let first = archive.begin_action(None, "render_report", "").unwrap();
+    let second = archive.begin_action(None, "render_report", "").unwrap();
+    assert!(first.report("First\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nLast", true));
+    assert!(second.report("Another", true));
+    second.complete(outcome(true), "done", None);
+    assert!(session.finished_lines().is_empty());
+    first.complete(outcome(true), "done", None);
+    let text = session.finished_lines().join("\n");
+    let parts: Vec<_> = text.split("+ OK render_report").collect();
+    assert_eq!(parts.len(), 3, "{text}");
+    assert!(parts[0].contains("First") && parts[0].contains("Last") && parts[0].contains('┘'));
+    assert!(parts[1].contains("Another"));
+    assert!(session.finished_lines().is_empty());
+}
+
+#[test]
 fn inspect_a_failure_while_a_retry_finishes_and_a_new_action_starts() {
     let (mut s, a) = setup(8);
     let first = a.begin_action(None, "run_command", "cargo test").unwrap();

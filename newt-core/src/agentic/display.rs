@@ -1772,6 +1772,10 @@ pub(crate) trait ToolPresentation: Send {
     fn execution_result(&mut self, _envelope: &serde_json::Value) {}
     fn preview(&mut self, output: &str, max_lines: usize);
     fn document(&mut self, output: &str);
+    /// Return true only when the session owns both the report and its summary.
+    fn retain_report(&mut self, _markdown: &str, _color: bool) -> bool {
+        false
+    }
     fn override_result(&mut self, output: String);
     fn file_change(&mut self, _change: std::sync::Arc<crate::agentic::FileChangePresentation>) {}
     /// The operator's full view of a result whose model-facing text is
@@ -1839,6 +1843,12 @@ impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
             }
             Ok(())
         });
+    }
+
+    fn retain_report(&mut self, markdown: &str, color: bool) -> bool {
+        self.action
+            .as_ref()
+            .is_some_and(|a| a.sink.report(markdown, color))
     }
 
     fn document(&mut self, output: &str) {
