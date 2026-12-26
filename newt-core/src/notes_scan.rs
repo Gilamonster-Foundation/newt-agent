@@ -302,16 +302,31 @@ pub fn display_hazard_name(c: char) -> Option<&'static str> {
 /// Borrows when the text is clean, which is every honest input.
 #[must_use]
 pub fn neutralize_for_display(text: &str) -> std::borrow::Cow<'_, str> {
+    display_text(text, false)
+}
+
+/// For an untrusted field inside a prompt or a one-line label, even a newline
+/// or tab is data. Render it visibly before adding harness-owned formatting.
+#[must_use]
+pub fn display_field(text: &str) -> std::borrow::Cow<'_, str> {
+    display_text(text, true)
+}
+
+fn display_text(text: &str, field: bool) -> std::borrow::Cow<'_, str> {
+    let needs_marker = |c: char| {
+        display_hazard_name(c).is_some()
+            || (field && matches!(c, '\n' | '\t' | '\u{2028}' | '\u{2029}'))
+    };
     let Some(first) = text
         .char_indices()
-        .find_map(|(i, c)| display_hazard_name(c).map(|_| i))
+        .find_map(|(i, c)| needs_marker(c).then_some(i))
     else {
         return std::borrow::Cow::Borrowed(text);
     };
     let mut out = String::with_capacity(text.len() + 8);
     out.push_str(&text[..first]);
     for c in text[first..].chars() {
-        if display_hazard_name(c).is_some() {
+        if needs_marker(c) {
             display_marker(c, &mut out);
         } else {
             out.push(c);
@@ -824,3 +839,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
