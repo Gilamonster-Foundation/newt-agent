@@ -111,6 +111,10 @@ formatting.
   under `[tui]` with a configured backend and optional model. See the
   [interactive controls](../../newt-tui/README.md#shepherd-mode-and-the-sub-agent-list).
 
+A member’s writes are limited to its worktree and any approved build
+scratch space. Your saved write approvals stay with your own session.
+A read-only reviewer gets neither write permission.
+
 ## Migrate old configuration
 
 Newt rejects `[crew]`, `[crews.<name>]`, `crews/*.toml` drop-ins and the
@@ -141,4 +145,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:52 EST | Date: 2026-12-25

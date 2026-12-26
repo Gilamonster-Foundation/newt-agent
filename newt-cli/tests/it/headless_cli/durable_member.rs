@@ -489,12 +489,11 @@ async fn a_durable_member_cannot_write_outside_its_grant() {
     assert!(!write_through_a_durable_member(false).await);
 }
 
-/// A durable member only ever runs on the confined lane. Without the check,
-/// `--member-durable --unsafe-host-exec` would start a long-lived member with
-/// full host access; it must refuse before any turn begins.
+/// #3530: even an explicit unsafe request must stop before a member turn
+/// starts. The one-shot path used to miss the durable member's check.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_durable_member_off_the_confined_lane_is_refused_and_starts_no_turn() {
+async fn a_member_off_the_confined_lane_is_refused_and_starts_no_turn() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
@@ -516,32 +515,25 @@ async fn a_durable_member_off_the_confined_lane_is_refused_and_starts_no_turn() 
     let message = workspace.join("message.md");
     std::fs::write(&message, "do something").unwrap();
     let events = root.path().join("events.jsonl");
-    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
-    common::isolate(&mut command, root.path());
-    let out = command
-        .arg("--config")
-        .arg(&config)
-        .args([
-            "headless",
-            "--unsafe-host-exec",
-            "--member",
-            "--member-durable",
-            "--cwd",
-        ])
-        .arg(&workspace)
-        .arg("--instruction-file")
-        .arg(&message)
-        .arg("--events")
-        .arg(&events)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("--member-durable requires a confined member"),
-        "{stderr}"
-    );
+    for durable in [None, Some("--member-durable")] {
+        common::newt_at(root.path())
+            .arg("--config")
+            .arg(&config)
+            .args(["headless", "--unsafe-host-exec", "--member"])
+            .args(durable)
+            .arg("--cwd")
+            .arg(&workspace)
+            .arg("--instruction-file")
+            .arg(&message)
+            .arg("--events")
+            .arg(&events)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(format!(
+                "{} requires a confined member",
+                durable.unwrap_or("--member")
+            )));
+    }
     assert!(
         server.received_requests().await.unwrap().is_empty(),
         "no turn may start"
@@ -826,3 +818,5 @@ async fn a_durable_member_ended_mid_turn_cancels_the_turn_and_exits() {
     assert_eq!(ends[0]["error"], "ended by its shepherd", "{ends:?}");
     assert_eq!(ends[0]["reply"], "", "{ends:?}");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
