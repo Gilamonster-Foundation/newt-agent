@@ -305,7 +305,18 @@ esac
         assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
         println!("{command}: {expected}; prompts: none");
     }
-    for command in ["gh auth status", "gh api user"] {
+    for command in [
+        "gh auth status",
+        "gh api notifications",
+        "gh search prs --involves @me",
+    ] {
+        let mut operator = Operator::new(false);
+        let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
+        assert!(out.contains("did not approve"), "{out}");
+        assert_eq!(operator.asked.len(), 1);
+        assert!(!task.join("gh-unavailable-spawned").exists());
+    }
+    for command in ["gh auth login", "gh api user"] {
         let mut operator = Operator::new(false);
         let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
         let refusal = out
@@ -1232,4 +1243,4 @@ async fn diff3_child_precedes_redirect() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
