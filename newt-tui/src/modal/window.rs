@@ -70,6 +70,10 @@ pub(crate) fn rect(a: Area) -> Rect {
     Rect::new(a.x, a.y, a.width, a.height)
 }
 
+fn compact(viewport: Area) -> bool {
+    viewport.width < 56 || viewport.height < 8
+}
+
 /// An ordinary panel uses the whole loan. A timeline dialog lives in the
 /// visible body of a single live entry. Each loan has its own runtime.
 pub(crate) struct Layout {
@@ -356,8 +360,12 @@ impl Window<'_> {
         self.cancel_press();
         self.dialog.reset_size();
         let width = self.project(area, None, |_| 0).area.width;
+        // Resetting the requested size also clears the compact width.
+        // A repeated resize skips the viewport change in measure(), so
+        // apply that width on every fit. Ordinary redraws keep grip edits.
+        let fill = zoom || compact(to_area(area));
         self.dialog
-            .resize_to(if zoom { area.width } else { width }, granted);
+            .resize_to(if fill { area.width } else { width }, granted);
     }
 
     pub(crate) fn project(
@@ -398,7 +406,6 @@ impl Window<'_> {
     ) -> &Projection {
         let viewport = to_area(area);
         if self.dialog.runtime().viewport() != viewport {
-            let compact = |r: Area| r.width < 56 || r.height < 8;
             if compact(viewport) {
                 self.dialog.resize_to(viewport.width, viewport.height);
             } else if compact(self.dialog.runtime().viewport()) {
@@ -579,3 +586,5 @@ pub(crate) fn default_choice_fixture() -> newt_core::test_guard::GlobalSettingsG
 
 #[cfg(test)]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:02 EST | Date: 2026-12-25

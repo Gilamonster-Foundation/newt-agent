@@ -61,6 +61,7 @@ path = "tests/live_confined_mcp.rs"
 required-features = ["confine"]
 
 [dev-dependencies]
+proptest = "1"
 async-trait.workspace = true
 wiremock.workspace = true
 # `test-util` (not in tokio's `full`) enables the paused virtual clock used to
@@ -77,3 +78,5 @@ rustix.workspace = true
 
 [lints]
 workspace = true
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

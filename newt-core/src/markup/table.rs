@@ -269,6 +269,7 @@ mod tests {
     /// it — a silently WRONG table, not a broken one. Reachable from ordinary
     /// content: an evaluator detail carrying a shell pipeline.
     #[test]
+    // GUARD: a_pipe_in_a_cell_cannot_break_the_row
     fn a_pipe_in_a_cell_cannot_break_the_row() {
         let cols = [Column::new("cmd")];
         let got = render_table(&cols, &rows(&[&["a | b"]]));
@@ -286,6 +287,7 @@ mod tests {
 
     /// A newline would end the ROW, not just the cell.
     #[test]
+    // GUARD: a_newline_in_a_cell_cannot_break_the_table
     fn a_newline_in_a_cell_cannot_break_the_table() {
         let cols = [Column::new("d")];
         let got = render_table(&cols, &rows(&[&["one\ntwo"]]));
@@ -352,3 +354,5 @@ mod tests {
         assert_eq!(render_table(&[], &rows(&[&["a"]])), "");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25

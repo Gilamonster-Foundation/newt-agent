@@ -3303,6 +3303,27 @@ async fn confine_off_push_and_pr_create_reach_the_shell_route() {
     }
 }
 
+/// #3102: a bare refusal left the caller trying other ways to make a commit.
+/// Hand the operation back to the operator without executing the command.
+#[tokio::test]
+async fn refused_git_lifecycle_commands_handoff_to_the_operator() {
+    for command in [
+        "git merge origin/main",
+        "git cherry-pick topic",
+        "git revert HEAD",
+        "git rebase --continue",
+    ] {
+        let (result, reached) = shell_route_count(command, None).await;
+        assert_eq!(reached, 0, "{command}: {result}");
+        assert!(
+            result.contains("No command ran")
+                && result.contains("Stop and report this refusal to the operator")
+                && result.contains("Do not retry"),
+            "{command}: {result}"
+        );
+    }
+}
+
 /// #3160: without `confine` there is no commit broker, so a commit that would get one
 /// is refused with the existing no-broker text before the shell route, even with a
 /// commit policy at hand.
@@ -6316,3 +6337,5 @@ async fn member_build_approved_coder_admits_acceptance_command() {
     assert_eq!(member.fs_read, session.fs_read);
     assert_eq!(member.fs_write, session.fs_write);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:03 EST | Date: 2026-12-25

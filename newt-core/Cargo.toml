@@ -13,6 +13,8 @@ version.workspace = true
 # The guard tests/package_excludes.rs fails on one that is not listed here (#3164), and is
 # excluded itself, since its twin looks for tests the package does not ship.
 exclude = [
+    "tests/mutation_pins.rs",
+    "tests/mutations.rs",
     "tests/markup_sprawl_ratchet.rs",
     "tests/first_principle.rs",
     "tests/flock_boundary.rs",
@@ -107,6 +109,11 @@ required-features = ["confine"]
 name = "ocap_default_fence_repro_1016"
 path = "tests/ocap_default_fence_repro_1016.rs"
 required-features = ["confine"]
+
+[[test]]
+name = "mutations"
+path = "tests/mutations.rs"
+test = false
 
 [dependencies]
 agent-toolchain = { workspace = true, features = ["embedded-git"] }
@@ -416,3 +423,5 @@ name = "shell_discovery"
 path = "tests/shell_discovery.rs"
 harness = false
 required-features = ["confine"]
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
