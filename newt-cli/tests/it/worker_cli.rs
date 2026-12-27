@@ -92,11 +92,10 @@ fn acp_startup_ignores_the_tui_model_access_grant() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
+        assert_eq!(replies[0]["result"]["protocolVersion"], 1);
         assert_eq!(
-            replies[0]["result"]["capabilities"],
-            serde_json::json!({
-                "diff_capture":true,"prompting":true
-            })
+            replies[0]["result"]["agentCapabilities"],
+            serde_json::json!({})
         );
         assert!(replies[1]["result"]["session_id"].is_string());
         assert!(!marker.exists(), "ACP started a TUI registration");
@@ -304,3 +303,5 @@ fn worker_metrics_server_serves_healthz_and_metrics() {
         "stderr: {stderr}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26
