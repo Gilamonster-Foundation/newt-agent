@@ -383,7 +383,7 @@ pub(crate) fn lease_bottom_rows(
             width: 80,
             height: 24,
         });
-    // A zoomed modal asks for "all of it" (`modal_size::FILL`); the lease is
+    // A zoomed modal asks for "all of it" (`newtui::layout::FILL`); the lease is
     // what the screen actually has.
     let height = height.min(screen.height);
     let top = screen.height.saturating_sub(height);
@@ -721,3 +721,5 @@ mod screen_lease_collision {
         assert!(matches!(rows.region(), Region::Rows { height: 6, .. }));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

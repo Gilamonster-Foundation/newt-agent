@@ -1091,8 +1091,7 @@ mod terminal {
         input: ModalInput,
         /// The rows the operator chose. Until then the request is measured,
         /// again whenever the terminal resizes.
-        size: Option<crate::modal_size::ModalSize>,
-        controls: crate::panel_controls::Controls,
+        size: Option<newtui::layout::ModalSize>,
         interaction: SurfaceInteraction,
         cleanup: Cleanup<'a>,
         _raw: RawModeGuard,
@@ -1112,7 +1111,6 @@ mod terminal {
                 terminal: Some(terminal),
                 input: ModalInput::new(interaction),
                 size: None,
-                controls: crate::panel_controls::Controls::new(crate::prefix::current()),
                 interaction: interaction.clone(),
                 cleanup,
                 _raw: RawModeGuard::enter()?,
@@ -1191,18 +1189,11 @@ mod terminal {
                 window.cancel_press();
             }
             if input.resizable {
-                use crate::modal_size::SizeKey;
+                use newtui::layout::SizeKey;
                 let sizing = match event {
                     // The one row left is not a size to grow or shrink from.
                     _ if folded => None,
-                    Event::Mouse(mouse) if window.area().height == area.height => {
-                        match self.controls.mouse(mouse, area) {
-                            crate::panel_controls::Effect::Size(key) if mouse.row != area.y => {
-                                Some(key)
-                            }
-                            _ => None,
-                        }
-                    }
+                    Event::Mouse(mouse) => window.edge_size(mouse, area),
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         match (key.code, key.modifiers) {
                             (KeyCode::Up, KeyModifiers::SHIFT) => Some(SizeKey::Grow),
@@ -1216,7 +1207,7 @@ mod terminal {
                 if let Some(intent) = sizing {
                     let mut size = self
                         .size
-                        .unwrap_or(crate::modal_size::ModalSize::new(area.height));
+                        .unwrap_or(newtui::layout::ModalSize::new(area.height));
                     let changed = window.size_request(&mut size, intent, area.height);
                     drop(window);
                     if changed.is_some() {
@@ -1253,7 +1244,7 @@ mod terminal {
             // sized. The inspector's corner says nothing about the request.
             if !folded && self.windows.main.borrow().hand_sized() {
                 self.size
-                    .get_or_insert(crate::modal_size::ModalSize::new(area.height));
+                    .get_or_insert(newtui::layout::ModalSize::new(area.height));
             }
             if refolded {
                 self.refit()?;
@@ -2316,3 +2307,5 @@ mod terminal {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

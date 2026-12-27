@@ -236,8 +236,8 @@ mod theme;
 // The ONE inline-panel driver — raw mode, viewport, repaint cadence — shared by
 // every panel, so a third panel cannot inherit a third copy of the event loop
 // `/psyche` and `/backends` were each carrying.
-#[cfg(feature = "rich-tui")]
-mod modal_size;
+#[cfg(all(test, feature = "rich-tui"))]
+mod modal_size_tests;
 #[cfg(feature = "rich-tui")]
 mod panel;
 #[cfg(feature = "rich-tui")]
@@ -10883,4 +10883,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:03 EST | Date: 2026-12-27
