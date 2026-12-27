@@ -3036,18 +3036,22 @@ pub(crate) fn run_chat(
             .name("newt-session".to_string())
             .stack_size(newt_core::stack::SESSION_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                session_body(
-                    workspace,
-                    color,
-                    persona,
-                    altitude,
-                    shepherd_host,
-                    prewarm,
-                    rt,
-                    surface_is_rich,
-                    terminal_owns_turn,
-                    to_ui,
-                )
+                let generation = newt_policy::generation::SessionGeneration::default();
+                newt_core::session_generation::scope_sync(Some(generation.clock()), || {
+                    session_body(
+                        generation,
+                        workspace,
+                        color,
+                        persona,
+                        altitude,
+                        shepherd_host,
+                        prewarm,
+                        rt,
+                        surface_is_rich,
+                        terminal_owns_turn,
+                        to_ui,
+                    )
+                })
             })?;
 
         // Service the session until it drops its end — which happens when it
@@ -3079,6 +3083,7 @@ pub(crate) fn run_chat(
 /// that asks the terminal thread instead of touching the terminal.
 #[allow(clippy::too_many_arguments)]
 fn session_body(
+    generation: newt_policy::generation::SessionGeneration,
     workspace: &str,
     color: bool,
     persona: Option<&str>,
@@ -3400,6 +3405,7 @@ fn session_body(
     // #904: the user config file that `[A]llow permanently` appends a net host to.
     let mut permission_state =
         PermissionPromptState::with_persistent_denials(permission_denials_path.as_deref());
+    permission_state.generation = generation;
     permission_state.saved_grants = durable_grants.clone();
     permission_state.durable_grants = durable_grants;
     permission_state.prompt_default = cfg
@@ -12973,4 +12979,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:08 EST | Date: 2026-12-26
