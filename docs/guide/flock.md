@@ -162,8 +162,9 @@ the named worker in this workspace. The question flags a change of brief,
 route, permissions or tools. Mixed decisions reduce confidence. A familiar
 request still waits for **Send once**. Closing a question records nothing.
 
-Run `/flock triage` to see the active decisions, newest first. Use the
-first ID on a row to update feedback. These commands leave permissions,
+The review gives the ID of the latest decision for this exact brief and
+access. Run `/flock triage` for all active decisions, newest first. Use
+the first ID on a row to update feedback. These commands leave permissions,
 pending questions and worker inboxes alone.
 
 | Command | Effect |
@@ -171,15 +172,22 @@ pending questions and worker inboxes alone.
 | `/flock triage correct ID denied` | Replace one decision. Use `approved` to correct the other way. |
 | `/flock triage retract ID` | Withdraw one decision. |
 | `/flock triage forget ID` | Remove every match for that worker, brief, route, access and tool set. |
-| `/flock triage reset` | Clear all active feedback in this workspace. |
+| `/flock triage reset` | Archive this workspace’s journal and clear its active feedback. |
 
 Newt stores a separate journal for each workspace under
 `~/.newt/herding/` or the configured user directory. Rows contain the
 worker name, time, decision, write status and content IDs. The brief,
 file names and replies stay out of the journal. Corrections and removals
 append to the audit trail. Removed and expired evidence has no effect
-after restart. Ephemeral chat skips the journal. If Newt cannot verify the
-journal, it still asks for your decision.
+after restart.
+
+When a save would take the journal past 8 MiB, Newt leaves it readable
+and skips the save. Use `/flock triage reset` to start fresh. This keeps a
+private `.archive` copy alongside the journal. The new journal records the
+copy’s content ID. Earlier decisions no longer affect reviews.
+
+Ephemeral chat skips the journal. If Newt cannot verify or update feedback,
+it still asks for your decision.
 
 ## Migrate old configuration
 
@@ -211,4 +219,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:07 EST | Date: 2026-12-27
