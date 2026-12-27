@@ -121,9 +121,7 @@ pub struct ModelTuning {
 ///
 /// Returns the user's config if it exists, otherwise returns the bundled default.
 pub fn load_model_config(model_name: &str) -> Result<toml::Value, TunerError> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| TunerError::ReadConfigDir("Cannot determine home directory".to_string()))?;
-    let config_dir = home.join(".newt").join("model_tuning");
+    let config_dir = model_tuning_dir()?;
 
     // Check for user config first
     let user_config_path = config_dir.join(format!("{}.toml", model_name));
@@ -144,9 +142,7 @@ pub fn load_model_config(model_name: &str) -> Result<toml::Value, TunerError> {
 
 /// Initialize the model tuning directory with bundled defaults.
 pub fn init_model_tuning() -> Result<(), TunerError> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| TunerError::ReadConfigDir("Cannot determine home directory".to_string()))?;
-    let config_dir = home.join(".newt").join("model_tuning");
+    let config_dir = model_tuning_dir()?;
 
     if config_dir.exists() {
         return Ok(());
@@ -162,7 +158,17 @@ pub fn init_model_tuning() -> Result<(), TunerError> {
 
 /// Get the path to the model tuning configuration directory.
 pub fn model_tuning_dir() -> Result<PathBuf, TunerError> {
-    let home = dirs::home_dir()
+    // On Linux and macOS both resolvers use HOME, then the login record.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let home = std::env::home_dir();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let home = dirs::home_dir();
+    tuning_dir_from_home(home)
+}
+
+fn tuning_dir_from_home(home: Option<PathBuf>) -> Result<PathBuf, TunerError> {
+    let home = home
+        .filter(|path| !path.as_os_str().is_empty())
         .ok_or_else(|| TunerError::ReadConfigDir("Cannot determine home directory".to_string()))?;
     Ok(home.join(".newt").join("model_tuning"))
 }
@@ -192,9 +198,35 @@ mod tests {
         assert_eq!(parse(&text.replace("model = \"m\"\n", "")), off);
     }
 
+    /// An empty login-record path must never place tuning files in the working directory.
+    #[test]
+    fn missing_or_empty_home_keeps_the_directory_error() {
+        for home in [None, Some(PathBuf::new())] {
+            assert!(matches!(
+                tuning_dir_from_home(home),
+                Err(TunerError::ReadConfigDir(_))
+            ));
+        }
+    }
+
+    /// Unix home directories need not be representable as Unicode.
+    #[cfg(unix)]
+    #[test]
+    fn native_home_path_is_preserved() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let home = Path::new(std::ffi::OsStr::from_bytes(b"/profile-\xff"));
+        assert_eq!(
+            tuning_dir_from_home(Some(home.to_path_buf())).unwrap(),
+            home.join(".newt/model_tuning")
+        );
+    }
+
     #[test]
     fn test_model_tuning_dir() {
         let dir = model_tuning_dir().expect("Should return config dir");
         assert!(dir.ends_with(".newt/model_tuning"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:40 EST | Date: 2026-12-27
