@@ -290,26 +290,25 @@ impl Flock {
         self.seats().iter().any(|seat| seat.id == id)
     }
 
-    /// Send the member behind row `id` a message. It is shown in the
-    /// member's view as the operator's words before it is delivered.
+    /// Send an operator line to a durable member and include it in the
+    /// member's log if its inbox accepts it.
     ///
     /// # Errors
-    /// The row is not a live durable member.
+    /// The member is missing, stopping or no longer receiving messages.
     pub fn send(&self, id: u64, text: &str) -> Result<(), String> {
-        let live = self
-            .roster
-            .rows()
+        let delivered = self
+            .seats()
             .iter()
-            .any(|row| row.id == id && row.state.is_live());
-        let seats = self.seats();
-        let seat = seats
-            .iter()
-            .find(|seat| seat.id == id && live)
-            .ok_or("that sub-agent is not running")?;
-        self.roster.record(id, &format!("you: {text}"));
-        seat.inbox
-            .send(Delivery::operator(seat, text))
-            .map_err(|_| "that sub-agent is not running".to_string())
+            .find(|seat| seat.id == id)
+            .is_some_and(|seat| {
+                let message = Delivery::operator(seat, text);
+                self.roster.deliver(id, &format!("you: {text}"), || {
+                    seat.inbox.send(message).is_ok()
+                })
+            });
+        delivered
+            .then_some(())
+            .ok_or_else(|| "that sub-agent is not running".to_owned())
     }
 }
 
@@ -317,4 +316,4 @@ impl Flock {
 #[path = "flock_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:40 EST | Date: 2026-12-27

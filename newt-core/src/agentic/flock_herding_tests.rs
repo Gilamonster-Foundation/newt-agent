@@ -124,6 +124,26 @@ fn herding_preserves_operator_decisions_and_never_falls_back() {
         .contains("unavailable"));
 }
 
+/// #3746. A stopped worker can still have a live row and an open
+/// inbox until shutdown completes. A closed inbox can outlive its reader.
+/// Neither should accept a line or show it as sent in the member view.
+#[test]
+fn herding_unavailable_workers_refuse_operator_messages_before_the_row_ends() {
+    for stopping in [true, false] {
+        let (flock, fake, roster) = flock(Fake::default());
+        let id = spawn(&flock, "scout");
+        if stopping {
+            assert!(flock.stop("scout"));
+        } else {
+            fake.inboxes.lock().unwrap()[0].1.close();
+        }
+        assert_eq!(flock.worker_status(id), WorkerStatus::Unavailable);
+        assert!(flock.send(id, "late").is_err());
+        assert!(roster.log(id).is_empty());
+        assert!(fake.inboxes.lock().unwrap()[0].1.try_recv().is_err());
+    }
+}
+
 #[test]
 fn herding_rechecks_the_worker_after_the_prompt_and_binds_the_conversation() {
     let (flock, fake, _) = flock(Fake::default());
@@ -251,4 +271,4 @@ fn herding_triage_never_sends_or_exposes_feedback_to_a_worker() {
     assert!(held[0].1.try_recv().is_err());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:40 EST | Date: 2026-12-27

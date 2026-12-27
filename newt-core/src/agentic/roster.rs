@@ -209,7 +209,15 @@ struct Entry {
     stop: watch::Sender<bool>,
 }
 
+fn clean_log_line(line: &str) -> String {
+    line.chars().filter(|c| !c.is_control()).collect()
+}
+
 impl Entry {
+    fn available(&self) -> bool {
+        self.row.state.is_live() && !*self.stop.borrow()
+    }
+
     fn push_log(&mut self, line: String) {
         if self.log.len() == LOG_LINES {
             self.log.pop_front();
@@ -325,10 +333,31 @@ impl Roster {
     /// Append one line to member `id`'s log as written, for a line the
     /// harness writes on a member's behalf (the operator's words to it).
     pub fn record(&self, id: u64, line: &str) {
-        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        let line = clean_log_line(line);
         self.update(id, |entry| {
             entry.push_log(line);
         });
+    }
+
+    /// Enqueue an operator line and record only successful deliveries.
+    /// Hold the same lock as stop and finish, so a shutdown cannot slip
+    /// between admission and delivery or a reply precede the operator in
+    /// the log. The callback must only enqueue, never wait for an answer.
+    pub(super) fn deliver(&self, id: u64, line: &str, enqueue: impl FnOnce() -> bool) -> bool {
+        let line = clean_log_line(line);
+        let mut state = self.lock();
+        let Some(entry) = state
+            .members
+            .iter_mut()
+            .find(|e| e.row.id == id && e.available())
+        else {
+            return false;
+        };
+        if !enqueue() {
+            return false;
+        }
+        entry.push_log(line);
+        true
     }
 
     /// A copy of every row, oldest first.
@@ -398,7 +427,7 @@ impl Roster {
         self.lock()
             .members
             .iter()
-            .find(|e| e.row.id == id && e.row.state.is_live() && !*e.stop.borrow())
+            .find(|e| e.row.id == id && e.available())
             .map(|e| e.row.state)
     }
 
@@ -880,3 +909,5 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 #[path = "roster_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:40 EST | Date: 2026-12-27
