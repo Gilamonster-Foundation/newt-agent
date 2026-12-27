@@ -90,12 +90,48 @@ fn title_drag_stays_inside_the_live_occurrence_and_reclamps_on_resize() {
     }
 }
 
+/// #3810. The old panel drag treated the entire viewport row as the
+/// title. Only NewtUI's title hit can resize the host's inline loan.
+#[test]
+fn the_projected_title_owns_an_inline_resize_until_release() {
+    let _guard = default_choice_fixture();
+    let mut layout = Layout::choices(false, &["Yes".into(), "No".into()]);
+    let mut window = layout.open();
+    let area = Rect::new(0, 13, 100, 18);
+    let opening = window.project(area, Some(1), |_| 80).clone();
+    assert_eq!(opening.area.height, area.height);
+    let close = opening.close.unwrap();
+    for (x, y) in [(0, 13), (close.x, close.y), (10, 20)] {
+        window.pointer(event(Down(Left), x, y));
+        let drag = event(Drag(Left), x, 5);
+        assert_eq!(window.edge_size(drag, area), None);
+        window.pointer(drag);
+        assert_ne!(window.pointer(event(Up(Left), x, 5)), Pointer::Close);
+    }
+
+    let mut size = ModalSize::new(area.height);
+    let mut loan = area;
+    window.pointer(event(Down(Left), 10, 13));
+    for (y, height) in [(5, 26), (25, 6)] {
+        let resize = window.edge_size(event(Drag(Left), 10, y), loan).unwrap();
+        assert_eq!(resize, SizeKey::To(height));
+        assert_eq!(
+            window.size_request(&mut size, resize, loan.height),
+            Some(height)
+        );
+        loan = Rect::new(0, y, 100, height);
+        window.project(loan, Some(1), |_| 80);
+    }
+    window.pointer(event(Up(Left), 10, 25));
+    assert_eq!(window.edge_size(event(Drag(Left), 10, 2), loan), None);
+    assert_eq!(window.dialog.selected(), Some(1));
+}
+
 /// A grip resize used to cap the dialog even when Ctrl-Z enlarged the
 /// host viewport. Zoom must restore the grip size and the selected choice.
 #[test]
 fn zoom_after_a_grip_resize_uses_the_loan_and_restores_the_window() {
     let _guard = default_choice_fixture();
-    use crate::modal_size::{ModalSize, SizeKey};
     let mut runtime = setup();
     let mut window = runtime.open();
     let area = Rect::new(0, 38, 102, 19);
@@ -407,4 +443,4 @@ fn reading_a_wide_line_has_a_bottom_bar_disjoint_from_the_legend() {
         .is_none());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:02 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

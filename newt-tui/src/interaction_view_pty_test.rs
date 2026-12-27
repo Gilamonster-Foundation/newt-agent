@@ -2035,9 +2035,28 @@ fn review_git_loop_drag_and_zoom_keep_the_pending_decision_and_draft() {
             panel_height(rows).is_some() && rows.iter().any(|line| line.contains("F4 review loop"))
         })?;
         let initial = panel_height(&opening).unwrap();
-        // Select Deny and drag the top edge (one-based coordinates). Growing,
-        // shrinking and zooming must keep history flush against that edge.
-        let grow = format!("d\x1b[<0;20;{}M\x1b[<32;20;19M\x1b[<0;20;19m", 60 - initial);
+        // #3810. A separate top-row handler used to resize the review
+        // when a drag started in the blank margin beside the title.
+        let top = 60 - initial;
+        let edge = &opening[top - 1];
+        if !edge.starts_with(' ') || !edge.contains('╭') {
+            return Err(format!("the fixture needs a left margin: {edge:?}"));
+        }
+        pty.type_in(&format!("\x1b[<0;1;{top}M\x1b[<32;1;19M\x1b[<0;1;19md"));
+        let (bytes, _) = wait_for_panel_repaint(&pty, 59, |rows| {
+            rows.iter().any(|line| line.contains("> Deny"))
+        })?;
+        stream.push_str(&bytes);
+        // An unchanged loan only repaints the selection row.
+        let selected = erasing_grid(&stream, 59);
+        if panel_height(&selected) != Some(initial) {
+            return Err(format!(
+                "drag outside the review changed its height: {selected:?}"
+            ));
+        }
+        // The same drag on the title grows the loan. Shrinking and
+        // zooming still keep history flush against the top edge.
+        let grow = format!("\x1b[<0;20;{top}M\x1b[<32;20;19M\x1b[<0;20;19m");
         for (keys, height) in [
             (grow.as_str(), 41),
             ("\x1b[1;2B", 40),
@@ -2536,3 +2555,5 @@ fn a_frame_opened_mid_turn_is_not_painted_over_by_the_spinner() {
          asked; intruders={intruders:?}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27
