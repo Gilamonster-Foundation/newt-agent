@@ -359,12 +359,12 @@ fn run_fragmented_arrow(grace_expired: bool) -> (usize, usize, bool) {
         Some(&spill),
         TurnKeyDecoder::default(),
         (10, 100),
-        |timeout| {
+        |_, timeout| {
             let (expected_timeout, ready) = polls.next().expect("unexpected poll");
             assert_eq!(timeout, expected_timeout);
             (i32::from(ready), if ready { libc::POLLIN } else { 0 })
         },
-        |buf| {
+        |_, buf| {
             let fragment = fragments.next().expect("unexpected read");
             buf[..fragment.len()].copy_from_slice(fragment);
             if fragments.peek().is_none() {
@@ -511,3 +511,5 @@ fn ctrl_t_decodes_to_expand_half() {
     // And it does not leak into the type-ahead text buffer.
     assert!(d.take_text().is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25
