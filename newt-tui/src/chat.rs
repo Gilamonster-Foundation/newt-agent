@@ -6018,6 +6018,12 @@ fn session_body(
                         ];
                         if slash_body == "info" {
                             lines.push(format!("newt version: {VERSION}"));
+                            if surface_is_rich {
+                                lines.push(format!(
+                                    "keyboard: {}",
+                                    newt_core::tty::input::keyboard_tier()
+                                ));
+                            }
                             lines.push(format!("active mode: {}", active_operating_mode.as_str()));
                             lines.push(format!(
                                 "active posture: {}",
