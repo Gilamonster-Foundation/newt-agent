@@ -831,7 +831,7 @@ impl Tool for McpSpawnTool {
 /// bounded by the session `caveats`.
 #[cfg(all(unix, feature = "confine"))]
 fn mint_spawn_context(caveats: &Caveats) -> Result<ToolContext> {
-    Gate::new(0)
+    Gate::new(newt_core::session_generation::current())
         .authorize(&McpSpawnTool, caveats)
         .map_err(|e| anyhow!("gate authorize failed: {e}"))
 }
@@ -2869,3 +2869,5 @@ mod env_isolation_tests;
 #[cfg(test)]
 #[path = "lib_tests/workspace_protection.rs"]
 mod workspace_protection_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
