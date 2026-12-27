@@ -49,7 +49,8 @@
 //! downstream consumer, which can build a full `ChatCtx` itself if it needs
 //! one.
 
-use std::thread::JoinHandle;
+mod driven_turn;
+pub use driven_turn::DrivenTurn;
 
 use tokio::sync::oneshot;
 
@@ -416,13 +417,7 @@ pub enum TurnStatus {
     Failed(String),
 }
 
-/// Internal in-flight turn handle: the worker thread, the channel it reports
-/// on, and the cancel signal that races its `block_on`.
-struct InFlight {
-    handle: JoinHandle<()>,
-    rx: oneshot::Receiver<Result<TurnOutcome, String>>,
-    cancel_tx: Option<oneshot::Sender<()>>,
-}
+type InFlight = DrivenTurn<TurnOutcome>;
 
 /// Runtime choices captured for one driver independently of its source-stable
 /// inference configuration. Each submitted turn clones this posture onto the
@@ -580,44 +575,20 @@ impl TurnDriver {
         let config = self.config.clone();
         let runtime = self.runtime.clone();
         let messages = self.transcript.clone();
-        let (tx, rx) = oneshot::channel();
-        let (cancel_tx, cancel_rx) = oneshot::channel();
-        let handle = std::thread::spawn(move || {
-            // A current-thread runtime: no work-stealing, nothing to require
-            // `Send`, and self-contained so the consumer needn't be in a
-            // runtime itself.
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    let _ = tx.send(Err(format!("failed to start turn runtime: {e}")));
-                    return;
-                }
-            };
-            let result = rt.block_on(async move {
-                tokio::select! {
-                    biased;
-                    // Cancellation wins the race when signalled.
-                    _ = cancel_rx => Err("turn cancelled".to_string()),
-                    (out, verdict) = super::shepherd::build_grant::scope_turn(
-                        config.member_build_grant.as_ref(),
-                        super::shepherd::verdict_call::scope_turn(
-                            config.member_verdict,
-                            run_one_turn(&config, &runtime, &messages, &task),
-                        ),
-                    ) => out.map(|outcome| TurnOutcome { verdict, ..outcome }),
-                }
-            });
-            // The receiver may have been dropped (driver went away); fine.
-            let _ = tx.send(result);
-        });
-        self.in_flight = Some(InFlight {
-            handle,
-            rx,
-            cancel_tx: Some(cancel_tx),
-        });
+        self.in_flight = Some(DrivenTurn::spawn(
+            move || async move {
+                let (out, verdict) = super::shepherd::build_grant::scope_turn(
+                    config.member_build_grant.as_ref(),
+                    super::shepherd::verdict_call::scope_turn(
+                        config.member_verdict,
+                        run_one_turn(&config, &runtime, &messages, &task),
+                    ),
+                )
+                .await;
+                out.map(|outcome| TurnOutcome { verdict, ..outcome })
+            },
+            Err("turn cancelled".to_string()),
+        ));
     }
 
     /// Non-blocking poll for the in-flight turn's status.
@@ -677,11 +648,8 @@ impl TurnDriver {
     /// that dispatch resolves (or times out); the cancel signal is honored at
     /// the next `select!` poll point, which in practice is between dispatches.
     pub fn cancel(&mut self) {
-        if let Some(mut in_flight) = self.in_flight.take() {
-            if let Some(cancel_tx) = in_flight.cancel_tx.take() {
-                let _ = cancel_tx.send(());
-            }
-            let _ = in_flight.handle.join();
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.cancel();
         }
     }
 }
@@ -2101,4 +2069,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:19 EST | Date: 2026-12-26
