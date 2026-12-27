@@ -290,7 +290,7 @@ pub use display::{
     Hidden, Recovery, ThinkingFold, NEWT_ORANGE_CT, REPLY_MARKER,
 };
 pub use driver::{
-    HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, TurnDriver, TurnDriverConfig,
+    DrivenTurn, HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, TurnDriver, TurnDriverConfig,
     TurnDriverError, TurnOutcome, TurnStatus,
 };
 pub use experiential::{
@@ -15076,4 +15076,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:48 EST | Date: 2026-12-27

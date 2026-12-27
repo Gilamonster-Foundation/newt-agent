@@ -35,6 +35,36 @@ mod member_hooks {
             .collect()
     }
 
+    /// #2955. After cancellation the receipt remains inspectable but
+    /// the old brief must be closed before the next turn is admitted.
+    #[tokio::test]
+    async fn cancelling_a_member_freezes_its_final_tool_receipt() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (ready, mut pending) = tokio::sync::mpsc::channel(1);
+        Mock::given(path("/api/chat"))
+            .respond_with(move |_: &Request| {
+                ready.try_send(()).unwrap();
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(30))
+                    .set_body_json(json!({"message":{"content":"late"}}))
+            })
+            .mount(&server)
+            .await;
+        let mut driver = member(&server, dir.path(), &["read_file", "list_dir"]);
+        driver.submit("Read data.txt").unwrap();
+        crate::test_guard::hang_guarded("the member's first request", pending.recv())
+            .await
+            .unwrap();
+        driver.retain_member_tools(&["read_file".into()]);
+        let receipt = driver.member_loadout().unwrap();
+        assert_eq!(receipt.tools.len(), 1);
+        driver.cancel();
+        assert!(matches!(driver.poll(), TurnStatus::Idle));
+        driver.retain_member_tools(&[]);
+        assert_eq!(driver.member_loadout(), Some(receipt));
+    }
+
     /// #2955. A cached read and an in-loop budget report used to skip dispatch.
     /// Pause the mock provider between requests to narrow the real driver's
     /// live brief. A real file gives the cache a verifiable, unchanged read.
@@ -309,4 +339,4 @@ mod member_hooks {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:42 EST | Date: 2026-12-27

@@ -259,7 +259,7 @@ impl Field {
             ]),
             Self::Presentation => owned(&[
                 ("docked", "scroll the launch header with the conversation (default)"),
-                ("framed", "pin the header and scroll history above the prompt (experimental)"),
+                ("framed", "experimental pinned header and scrollable history"),
             ]),
             Self::Header => owned(&[
                 ("full", "8 lines with the logo, model and session status"),
@@ -769,10 +769,11 @@ fn configured_tui() -> newt_core::TuiConfig {
 /// Resolve the session overrides when opening settings or applying a change.
 /// The presenter receives the result without reading config on each draw.
 pub(crate) fn frame_preferences(tui: &newt_core::TuiConfig) -> (bool, HeaderSize) {
-    let pinned = match std::env::var("NEWT_TUI_PRESENTATION").as_deref() {
-        Ok("framed") => true,
-        Ok("docked") => false,
-        _ => !tui.scroll_banner,
+    use crate::presentation::Presentation;
+    let pinned = match Presentation::requested() {
+        Some(Presentation::Framed) => true,
+        Some(Presentation::Docked) => false,
+        Some(Presentation::Stream(_)) | None => !tui.scroll_banner,
     };
     let header = match std::env::var("NEWT_HEADER_SIZE").as_deref() {
         Ok("full") => HeaderSize::Full,
@@ -3687,3 +3688,5 @@ mod tests {
         assert!(newt_core::runtime::drain_preference_actions().is_empty());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
