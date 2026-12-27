@@ -308,7 +308,14 @@ fn startup_run_code_paths(tty: &TestTty, dir: &std::path::Path) {
         } else {
             std::thread::scope(|scope| {
                 let input = scope.spawn(|| {
-                    assert!(tty.wait_for_painted_after(start, "q quit", Duration::from_secs(3)));
+                    // #3804. Startup migrates and syncs the configuration
+                    // before painting. The short drain timeout expired before
+                    // the first frame on a busy disk. Use the PTY reach budget.
+                    assert!(tty.wait_for_painted_after(
+                        start,
+                        "q quit",
+                        crate::interaction_view_pty_test::REACH_TIMEOUT,
+                    ));
                     assert!(
                         !tty.painted()[start..].contains("newt: migrated config"),
                         "report must remain pending while splash owns the screen"
@@ -342,9 +349,12 @@ fn startup_run_code_paths(tty: &TestTty, dir: &std::path::Path) {
             let restored = after
                 .find("\x1b[?1049l")
                 .expect("actual splash exits alternate screen");
+            let ready = after
+                .find("q quit")
+                .expect("startup reached the quit control");
             assert!(
-                restored < report,
-                "startup must restore before reporting: {after:?}"
+                ready < restored && restored < report,
+                "startup must show the control and restore before reporting: {after:?}"
             );
         }
         assert_eq!(
@@ -355,3 +365,5 @@ fn startup_run_code_paths(tty: &TestTty, dir: &std::path::Path) {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:10 EST | Date: 2026-12-27
