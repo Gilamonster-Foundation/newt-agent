@@ -14,8 +14,13 @@ read, so a cloned repository cannot supply an inference endpoint.
 
 ## Pick up a saved conversation
 
-Use `newt --resume <name> code .` or `/resume` in a session. Once Newt
-opens the conversation, the preview above the prompt shows the last saved
+When you exit an interactive session, Newt prints `newt --resume <id> code .`
+with the active conversation's full ID. Run that command from the same
+workspace to pick up where you left off. Empty, unsaved conversations and
+`--ephemeral` sessions leave no resume command.
+
+You can also use `newt --resume <name> code .` or browse with `/resume`
+in a session. The preview above the prompt shows the last saved
 request and reply. Long exchanges are shortened to fit. Press **F8** at
 the Rich prompt or enter `/transcript` to read the full conversation.
 Press **q** to return to your draft. The preview and pager run locally

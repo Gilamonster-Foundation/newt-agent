@@ -295,7 +295,7 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             cmd.arg("--mono");
         }
         let mut child = cmd
-            .args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+            .args(["--no-splash", "--no-prompt-for-permissions"])
             .arg("--config")
             .arg(config)
             .env("TERM", "xterm-256color")
@@ -333,6 +333,7 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             assert_eq!(text.matches(expected).count(), 1, "{text}");
         }
         for excluded in [
+            "newt --resume ",
             "F6 history",
             "F7 plan",
             "Session ready",
@@ -362,7 +363,7 @@ fn terminal_command(
     // ambient helper/reporting connection, proxy, permission bypass or input
     // mode reaches the child. Child-only; sibling tests keep their environment.
     common::isolate(&mut cmd, root);
-    cmd.args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+    cmd.args(["--no-splash", "--no-prompt-for-permissions"])
         .arg("--config")
         .arg(config)
         .env("NEWT_DISABLE_OCAP", "0")
@@ -412,6 +413,7 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
     let pty = Pty::open_with_cursor_reply(1, 1);
     let baseline = seed_baseline(&pty, false);
     let child = terminal_command(Surface::Cockpit, root.path(), &config, &pty)
+        .arg("--ephemeral")
         .spawn()
         .unwrap();
     let ready = pty.wait_for_screen(Surface::Cockpit.ready_marker(), BUDGET);
@@ -432,10 +434,52 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
         "ready={ready}, skipped={skipped}, exit={status:?}: {screen:?}"
     );
     assert!(!screen.contains("Startup failed"), "{screen:?}");
+    assert!(!screen.contains("newt --resume "), "{screen:?}");
     Surface::Cockpit.assert_selected(&screen);
     assert_eq!(restored, baseline);
 }
 
+/// Ground the in-memory resume resolver in two real CLI launches. Switch to
+/// an older conversation, then use the printed command without another turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn exit_command_reopens_the_active_conversation() {
+    let (_server, root, config) = provider_fixture().await;
+    let store =
+        newt_core::ConversationStore::new(root.path().join(".newt"), root.path(), 0).unwrap();
+    let id = store.create("Earlier work", None).unwrap();
+    store.append_turn(&id, "Question", "RESUME_MARKER").unwrap();
+    store.create("Later work", None).unwrap();
+
+    let mut args = Vec::<String>::new();
+    for _ in 0..2 {
+        let pty = Pty::open();
+        let child = terminal_command(Surface::Lean, root.path(), &config, &pty)
+            .args(&args)
+            .spawn()
+            .unwrap();
+        if args.is_empty() && pty.wait_for_screen(LEAN_READY, BUDGET) {
+            pty.type_in("/resume Earlier work\r");
+        }
+        let ready = pty.wait_for_screen_after("RESUME_MARKER", LEAN_READY, BUDGET);
+        let mut screen = pty.screen();
+        if ready {
+            pty.type_in("\x04");
+        }
+        let status = wait_for_exit(child, ready).await;
+        screen.push_str(&pty.screen_to_eof());
+        assert!(status.is_some_and(|s| s.success()), "{screen:?}");
+        let command = screen.trim_end().lines().last().unwrap().trim();
+        assert_eq!(command, format!("newt --resume {id} code ."));
+        args = command
+            .split_whitespace()
+            .skip(1)
+            .map(String::from)
+            .collect();
+    }
+}
+
+/// Ground terminal restoration and the saved conversation ID on every surface.
 async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
     let (server, root, config) = provider_fixture().await;
     let pty = if resize_editor {
@@ -582,6 +626,21 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
     assert_eq!(
         restored, baseline,
         "{case}: /exit changed inherited termios"
+    );
+    // Ground the resume resolver in real terminal teardown. Only a saved
+    // conversation has an ID the next process can actually reopen.
+    let store =
+        newt_core::ConversationStore::new(root.path().join(".newt"), root.path(), 0).unwrap();
+    let saved = store.list().unwrap();
+    assert_eq!(saved.len(), usize::from(provider_turn), "{case}");
+    if let [conversation] = saved.as_slice() {
+        let command = format!("newt --resume {} code .", conversation.id);
+        assert!(screen.trim_end().ends_with(&command), "{case}: {screen:?}");
+    }
+    assert_eq!(
+        screen.matches("newt --resume ").count(),
+        saved.len(),
+        "{case}"
     );
 
     let requests = server.received_requests().await.expect("captured requests");

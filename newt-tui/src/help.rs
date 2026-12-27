@@ -657,9 +657,10 @@ Persist with [tui] edit_mode. Press Ctrl-h/^G/:help in-editor for the cheatsheet
             "\
 /exit · /quit (or bare exit/quit, Ctrl-D) — leave the session
 
-Ends the session. Conversations do NOT auto-resume on next launch (#1030): each
-launch starts fresh — use /resume to reopen a past conversation. (Opt into
-auto-resuming the folder's latest with [conversations] resume = true.)"
+When the active conversation is saved, Newt prints a command with its full ID.
+Run it from the same workspace to resume, or use /resume to browse.
+New sessions start fresh by default. Set [conversations] resume = true
+to reopen the latest conversation automatically."
         }
         "help" => {
             "\
