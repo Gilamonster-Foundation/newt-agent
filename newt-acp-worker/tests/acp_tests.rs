@@ -162,24 +162,40 @@ where
     vec![first_resp, second_resp]
 }
 
-#[tokio::test]
-async fn initialize_returns_capabilities() {
-    let backend = mock_backend("");
-    let resp = one(
-        backend,
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-        }),
-    )
-    .await;
+fn acp_fixture() -> Value {
+    serde_json::from_str(include_str!("../../spec/acp-v1.json")).unwrap()
+}
 
-    assert_eq!(resp["id"], 1);
-    assert_eq!(resp["result"]["protocolVersion"], "v0.1");
-    assert_eq!(resp["result"]["serverInfo"]["name"], "newt-acp-worker");
-    assert_eq!(resp["result"]["capabilities"]["prompting"], true);
-    assert_eq!(resp["result"]["capabilities"]["diff_capture"], true);
+/// #2611 I5. The worker used to report a string version and non-ACP
+/// capabilities. Only text is supported, with no advertised extensions.
+#[tokio::test]
+async fn initialize_matches_supported_methods() {
+    let contract = acp_fixture();
+    let mut init = contract["initialize"].clone();
+    for version in [1, 99] {
+        init["params"]["protocolVersion"] = Value::from(version);
+        let response = one(mock_backend(""), init.clone()).await;
+        assert_eq!(response["id"], 1);
+        let mut result = response["result"].clone();
+        let info = result
+            .as_object_mut()
+            .unwrap()
+            .remove("agentInfo")
+            .expect("ACP v1 worker information");
+        assert_eq!(info["name"], "newt-acp-worker");
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(result, contract["result"]);
+    }
+    for method in contract["unsupported"].as_array().unwrap() {
+        let reply = one(
+            mock_backend(""),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 4, "method": method, "params": {},
+            }),
+        )
+        .await;
+        assert_eq!(reply["error"]["code"], -32601);
+    }
 }
 
 #[tokio::test]
@@ -573,7 +589,7 @@ async fn unknown_method_returns_error() {
     )
     .await;
 
-    assert_eq!(resp["error"]["code"], -32603);
+    assert_eq!(resp["error"]["code"], -32601);
     assert!(resp["error"]["message"]
         .as_str()
         .unwrap()
@@ -1057,3 +1073,5 @@ async fn allow_no_key_identity_has_no_parent_key() {
         "AllowNoKey has no operator key — parent_key MUST be None (#93)"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26

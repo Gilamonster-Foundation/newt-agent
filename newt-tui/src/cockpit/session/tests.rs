@@ -24,38 +24,39 @@ fn window(session: &Session) -> std::ops::Range<usize> {
 #[test]
 fn fast_and_slow_launch_accept_no_typeahead_before_success() {
     for n in [0, 1, 75] {
-        let mut s = Session::new(true);
-        assert_eq!(s.measure(80, 24, 3), 24);
-        for event in [
-            key(KeyCode::Char('x')),
-            Event::Paste("future".into()),
-            key(KeyCode::Enter),
-        ] {
-            assert!(s.intercept(&event));
+        for (mut s, start) in [(Session::new(true), 68), (Session::framed(true), 71)] {
+            assert_eq!(s.measure(80, 24, 3), 24);
+            for event in [
+                key(KeyCode::Char('x')),
+                Event::Paste("future".into()),
+                key(KeyCode::Enter),
+            ] {
+                assert!(s.intercept(&event));
+            }
+            assert!(s.capture(&lines(n)));
+            s.measure(80, 24, 3);
+            if n > 0 {
+                assert_eq!(window(&s).end, n);
+            }
+            if n == 75 {
+                // Docked can show seven preamble lines. Reserving the
+                // eight-row logo in Framed leaves room for four.
+                assert_eq!(window(&s), start..75);
+            }
+            assert!(s.transition(Phase::Ready));
+            assert!(!s.transition(Phase::Ready));
+            s.measure(80, 24, 3);
+            assert!(!s.intercept(&key(KeyCode::Enter)));
+            assert!(!s.capture(&lines(1)));
+            assert!(window(&s).is_empty());
+            assert_eq!(s.ui.list("history").unwrap().total_rows(), 1);
+            assert!(s.intercept(&key(KeyCode::F(6))));
+            assert!(s.intercept(&key(KeyCode::Right)));
+            assert_eq!(s.ui.focused(), Some("history"));
+            assert!(s.intercept(&key(KeyCode::Enter)));
+            assert!(s.intercept(&key(KeyCode::Esc)));
+            assert_eq!(s.ui.focused(), Some("prompt"));
         }
-        assert!(s.capture(&lines(n)));
-        s.measure(80, 24, 3);
-        if n > 0 {
-            assert_eq!(window(&s).end, n);
-        }
-        if n == 75 {
-            // At 80x24 the eight-row logo leaves 13 body rows. Forty
-            // percent gives the handle and the last four preamble lines.
-            assert_eq!(window(&s), 71..75);
-        }
-        assert!(s.transition(Phase::Ready));
-        assert!(!s.transition(Phase::Ready));
-        s.measure(80, 24, 3);
-        assert!(!s.intercept(&key(KeyCode::Enter)));
-        assert!(!s.capture(&lines(1)));
-        assert!(window(&s).is_empty());
-        assert_eq!(s.ui.list("history").unwrap().total_rows(), 1);
-        assert!(s.intercept(&key(KeyCode::F(6))));
-        assert!(s.intercept(&key(KeyCode::Right)));
-        assert_eq!(s.ui.focused(), Some("history"));
-        assert!(s.intercept(&key(KeyCode::Enter)));
-        assert!(s.intercept(&key(KeyCode::Esc)));
-        assert_eq!(s.ui.focused(), Some("prompt"));
     }
 }
 
@@ -159,4 +160,4 @@ fn resizing_wider_does_not_round_away_an_interior_reading_position() {
     assert_eq!(window(&s).start, original);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26

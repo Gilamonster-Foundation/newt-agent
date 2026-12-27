@@ -249,7 +249,7 @@ fn active_brand_occupies_the_top_rows_and_tracks_readiness() {
         Vec::new(),
         "my draft",
     );
-    let mut session = Session::new(true);
+    let mut session = Session::framed(true);
     for (phase, working, cue) in [
         (Phase::Starting, false, "input disabled"),
         (Phase::Ready, false, "Newt  ready"),
@@ -375,7 +375,7 @@ fn a_real_terminal_returns_the_header_and_prompt_after_inline_questions() {
     };
     let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
     screen.anchor_footer = true;
-    let mut session = Session::new(false);
+    let mut session = Session::framed(false);
     session.transition(Phase::Ready);
     session.finished_lines();
     let height = session.measure(80, 24, 3);
@@ -477,4 +477,4 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     assert_eq!(transcript_rows(&all).len(), 32);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
