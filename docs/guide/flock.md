@@ -136,6 +136,51 @@ A member’s writes are limited to its worktree and any approved build
 scratch space. Your saved write approvals stay with your own session.
 A read-only reviewer gets neither write permission.
 
+## Send a brief to a named worker
+
+In interactive chat, turn on `/flock shepherd on` and run
+`/flock new reader`. Ask the lead model to use the bundled
+[`herding` skill](../../newt-tui/assets/bundled-skills/herding/SKILL.md)
+to send `reader` a short, specific task.
+
+Review the worker, route, access and brief. **Send once** sends the brief
+and shares the worker’s reply with the lead. **Deny** refuses it. Dismiss
+the dialog to leave it pending, then use `/flock review reader` to reopen it.
+The worker keeps its existing limits. Check the result independently before
+relying on a worker’s report.
+
+Type `/flock` for progress. A busy or unavailable worker receives nothing.
+Newt also stops for ambiguous names. It keeps each dispatch receipt for
+the session, so reconnecting to a pending request or retrying the same
+brief for that task never sends it twice. If the session ends, the workers
+and pending reviews end with it.
+
+### Review dispatch feedback
+
+Persistent chat compares a brief with your last 30 days of decisions for
+the named worker in this workspace. The question flags a change of brief,
+route, permissions or tools. Mixed decisions reduce confidence. A familiar
+request still waits for **Send once**. Closing a question records nothing.
+
+Run `/flock triage` to see the active decisions, newest first. Use the
+first ID on a row to update feedback. These commands leave permissions,
+pending questions and worker inboxes alone.
+
+| Command | Effect |
+| --- | --- |
+| `/flock triage correct ID denied` | Replace one decision. Use `approved` to correct the other way. |
+| `/flock triage retract ID` | Withdraw one decision. |
+| `/flock triage forget ID` | Remove every match for that worker, brief, route, access and tool set. |
+| `/flock triage reset` | Clear all active feedback in this workspace. |
+
+Newt stores a separate journal for each workspace under
+`~/.newt/herding/` or the configured user directory. Rows contain the
+worker name, time, decision, write status and content IDs. The brief,
+file names and replies stay out of the journal. Corrections and removals
+append to the audit trail. Removed and expired evidence has no effect
+after restart. Ephemeral chat skips the journal. If Newt cannot verify the
+journal, it still asks for your decision.
+
 ## Migrate old configuration
 
 Newt rejects `[crew]`, `[crews.<name>]`, `crews/*.toml` drop-ins and the
@@ -166,4 +211,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:08 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
