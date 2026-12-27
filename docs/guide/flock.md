@@ -160,10 +160,39 @@ gone. Setting `NEWT_TEAM` has no effect. Remove it from launch scripts.
 `newt headless --events` writes a contract record with
 `contract_version = "3"`. Inspect `effective_config.flock` and, when
 present, `receipt.features.flock`. A headless worker can serve as a member
-but has no launcher for more members. It reports `off` and `unsupported`,
+but cannot start additional flock members. It reports `off` and `unsupported`,
 including with `--obsessive`. Requiring `flock` stops before inference.
+
+A headless member reports its loadout ID and a map of permitted tool
+names to content IDs in `member_loadout`. The map includes discoverable
+tools. Each tool ID covers its definition and grant. A reviewed Python
+tool's source ID contributes to its tool ID. The reviewer and specialist
+check their receipts in process. This receipt identifies the permitted
+tools. Decisions on individual calls do not change the loadout ID.
+
+An embedded host can call `TurnDriver::retain_member_tools` to remove
+tools from the current brief. The next request omits those tools.
+Adding tools requires a new brief. A durable member takes session
+permissions at launch and keeps its call budget across messages.
+
+Use `LiveHooks` to observe progress and command output. For one member
+brief, pass a `newt_core::agentic::MemberToolHook` to
+`TurnDriver::submit_with_member_hook`. In `before_call`, return
+`MemberToolAction::Cancel` to skip one call. Use `LimitReadLines(n)` to
+lower the line count for one `read_file` page or `LimitGrepResults(n)`
+to lower the match count for `grep`. SmartHarness omits `grep`.
+A larger cap preserves the caller’s count or the tool’s default. A zero
+cap or a cap for a different tool cancels the call.
+
+Return true from `redact_result` to withhold completed text from the
+model. The tool's effects and any output already streamed to the
+operator remain.
+
+See [the tool set comparison](member-tools-comparison.md) for a worked
+example and [reviewed tools](user-tools.md) for the separate opt-in that
+lets a shepherd request a read-only Python specialist.
 
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:08 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
