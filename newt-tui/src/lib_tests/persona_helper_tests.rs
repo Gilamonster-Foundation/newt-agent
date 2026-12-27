@@ -370,14 +370,37 @@ fn gila_skill_template_parses() {
 fn seed_gila_skill_writes_when_missing_and_is_idempotent() {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("skills");
-    seed_gila_skill(&root).unwrap();
+    seed_default_skills(&root).unwrap();
     let path = root.join("gila-personal-assistant").join("SKILL.md");
     assert_eq!(fs::read_to_string(&path).unwrap(), GILA_SKILL);
+    let brief = root.join("herding/SKILL.md");
+    assert_eq!(fs::read_to_string(&brief).unwrap(), HERDING_SKILL);
 
     // A user's locally-edited copy is NOT clobbered on the next seed.
     fs::write(&path, "edited by the user").unwrap();
-    seed_gila_skill(&root).unwrap();
+    fs::write(&brief, "local edits").unwrap();
+    seed_default_skills(&root).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "edited by the user");
+    assert_eq!(fs::read_to_string(&brief).unwrap(), "local edits");
+}
+
+#[test]
+fn herding_is_shipped_with_the_harness_actions_and_blockers() {
+    let skill = newt_skills::Skill::parse(HERDING_SKILL, "").unwrap();
+    assert_eq!(skill.name, "herding");
+    for keyword in [
+        "list",
+        "dispatch",
+        "status",
+        "busy",
+        "approval",
+        "unavailable",
+        "ambiguous",
+        "/flock triage",
+        "retract",
+    ] {
+        assert!(HERDING_SKILL.contains(keyword), "{keyword}");
+    }
 }
 
 #[serial_test::serial(real_fs)]
@@ -385,8 +408,9 @@ fn seed_gila_skill_writes_when_missing_and_is_idempotent() {
 fn seed_gila_skill_is_discoverable_via_newt_skills() {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("skills");
-    seed_gila_skill(&root).unwrap();
+    seed_default_skills(&root).unwrap();
     let found = newt_skills::discover(&root);
+    assert!(found.iter().any(|s| s.name == "herding"));
     assert!(
         found.iter().any(|s| s.name == "gila-personal-assistant"),
         "seeded skill resolves via newt_skills::discover"
@@ -854,3 +878,5 @@ fn coach_altitude_annotates_coach_soul_label_in_report() {
         "coach identity must be the first labelled span, not unattributed; got {labels:?}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
