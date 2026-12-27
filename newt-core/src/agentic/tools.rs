@@ -1424,9 +1424,10 @@ fn build_authorized(
             reads.remove(&root);
         }
     }
-    baseline.leq(caveats) || super::shepherd::build_grant::permits(root, &baseline) || gate.as_deref_mut().is_some_and(|gate| {
+    let generation = crate::session_generation::current();
+    baseline.leq_at(caveats, generation) || super::shepherd::build_grant::permits(root, &baseline) || gate.as_deref_mut().is_some_and(|gate| {
         let permission = lifecycle_build_request(&root.to_string_lossy(), display, build, escalation_note);
-        matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
+        matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq_at(&allowed,generation))
     })
 }
 
@@ -7108,4 +7109,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

@@ -1099,7 +1099,7 @@ pub(crate) async fn compress(
             .iter()
             .any(|m| m["content"].as_str() == Some(content))
     };
-    let pinned_path = match working_set_from_history(req.messages, req.budget, req.est) {
+    let pin = match working_set_from_history(req.messages, req.budget, req.est) {
         Some((path, content)) if !in_protected_tail(&content) => {
             let at = pruned
                 .iter()
@@ -1111,11 +1111,11 @@ pub(crate) async fn compress(
                 })
                 .unwrap_or(0);
             pruned.insert(at, working_set_card(&path, &content));
-            Some(path)
+            Some((at, path))
         }
         _ => None,
     };
-    let boundary = if pinned_path.is_some() {
+    let boundary = if pin.is_some() {
         compute_boundary_with_protected_tail(
             &pruned,
             req.budget,
@@ -1164,16 +1164,7 @@ pub(crate) async fn compress(
         } else {
             CompressAction::StaticFallback
         };
-        let mut body = body.unwrap_or_else(|| static_fallback_text(middle));
-        // #319: the summary is prose and does NOT preserve verbatim file
-        // contents. A coding model that recalls an API/signature from the
-        // summary will hallucinate it. Name the files read in the compacted
-        // span with an explicit re-read directive so the model treats its
-        // memory of them as stale and re-reads instead of inventing.
-        if let Some(crumb) = reread_breadcrumb(middle, pinned_path.as_deref()) {
-            body.push_str("\n\n");
-            body.push_str(&crumb);
-        }
+        let body = body.unwrap_or_else(|| static_fallback_text(middle));
         // #661 group B (progressive disclosure): store the verbatim (redacted)
         // evicted middle in the session compaction store and name its content handle,
         // so the model can losslessly recover an exact detail the lossy summary
@@ -1181,7 +1172,7 @@ pub(crate) async fn compress(
         // closed `redact_secrets` table `spill:` uses): only the redacted span is
         // ever retained. The summary is demoted from sole replacement to a catalog
         // card over a retrievable span.
-        if let Some(handle) = stage_compaction_span(
+        let handle = stage_compaction_span(
             req.compaction_store,
             req.compaction_stage,
             &middle
@@ -1189,18 +1180,52 @@ pub(crate) async fn compress(
                 .map(render_message_raw)
                 .collect::<Vec<_>>()
                 .join("\n"),
-        ) {
-            body.push_str(&format!(
-                "\n\n[the full verbatim text of this compacted span is retrievable with \
-                 memory_fetch(\"compaction:{handle}\") — use it to recover an exact detail \
-                 this summary dropped, instead of guessing]"
-            ));
-        }
+        );
+        let summary_for = |pinned_path: Option<&str>| {
+            let mut text = body.clone();
+            // #319: prose loses verbatim signatures and types. Name the
+            // files to re-read, excluding only the one still visible.
+            if let Some(crumb) = reread_breadcrumb(middle, pinned_path) {
+                text.push_str("\n\n");
+                text.push_str(&crumb);
+            }
+            if let Some(handle) = &handle {
+                text.push_str(&format!(
+                    "\n\n[the full verbatim text of this compacted span is retrievable with \
+                     memory_fetch(\"compaction:{handle}\") — use it to recover an exact detail \
+                     this summary dropped, instead of guessing]"
+                ));
+            }
+            summary_message(&text)
+        };
         // (4) Assembly with the REFERENCE-ONLY prefix + end marker.
         let mut out = Vec::with_capacity(boundary.head + 1 + (pruned.len() - boundary.tail_start));
         out.extend_from_slice(&pruned[..boundary.head]);
-        out.push(summary_message(&body));
-        out.extend_from_slice(&pruned[boundary.tail_start..]);
+        out.push(summary_for(pin.as_ref().map(|(_, path)| path.as_str())));
+        let tail = &pruned[boundary.tail_start..];
+        out.extend_from_slice(tail);
+        // #1761: prefer the working set over older, optional history.
+        // Once only the protected tool exchange remains, a read that
+        // fits its per-file cap can still crowd out the whole request.
+        if let Some((at, _)) = pin.filter(|(at, _)| {
+            *at < boundary.head
+                && req.hard_budget
+                && req.authoritative
+                && trailing_tool_group_len_with_protected_tail(tail, replay_protected_tail_len)
+                    == tail.len()
+        }) {
+            let total = estimate_tokens(&out, req.est);
+            if total > req.budget {
+                let fallback = summary_for(None);
+                let kept = total
+                    - estimate_value_tokens(&out[at], req.est)
+                    - estimate_value_tokens(&out[boundary.head], req.est);
+                if kept + estimate_value_tokens(&fallback, req.est) <= req.budget {
+                    out[boundary.head] = fallback;
+                    out.remove(at);
+                }
+            }
+        }
         (out, action)
     };
 
@@ -2552,3 +2577,5 @@ mod test_support;
 #[cfg(test)]
 #[path = "compress_tests/calibration.rs"]
 mod calibration_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:20 EST | Date: 2026-12-26

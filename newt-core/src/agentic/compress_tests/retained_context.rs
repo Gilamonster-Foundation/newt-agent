@@ -252,6 +252,53 @@ async fn most_recent_target_read_is_pinned_and_survives_compaction() {
     );
 }
 
+/// #1761. A small read can fit the per-file cap but its working-set card
+/// can still push the complete request over the hard limit by one token.
+#[tokio::test]
+async fn an_optional_read_pin_yields_only_when_the_whole_exchange_needs_room() {
+    let body = "source line\n".repeat(32);
+    let messages = vec![
+        sys("workspace and policy"),
+        active_prompt_card(),
+        user("convert the document"),
+        assistant_call("read_file", json!({"path": "document.html"})),
+        tool_result(&body),
+        assistant_call(
+            "write_file",
+            json!({"path": "answer.md", "content": "abc ".repeat(500)}),
+        ),
+        tool_result("wrote answer.md"),
+    ];
+    // Force the older read into the middle. Measure the actual card and
+    // summary so this boundary survives changes to the message templates.
+    let roomy = run(&messages, 2_400, Some(6), None, &mut CompressState::new()).await;
+    assert!(roomy
+        .messages
+        .iter()
+        .any(|m| m["content"].as_str().is_some_and(|s| s.contains(&body))));
+    for (budget, pinned) in [(roomy.tokens_after, true), (roomy.tokens_after - 1, false)] {
+        let out = run(&messages, budget, Some(6), None, &mut CompressState::new()).await;
+        assert!(
+            out.tokens_after <= budget,
+            "{} > {budget}",
+            out.tokens_after
+        );
+        assert!(out.messages.starts_with(&messages[..1]));
+        assert!(out.messages.contains(&messages[1]));
+        assert!(out.messages.contains(&messages[2]));
+        assert!(out.messages.ends_with(&messages[5..]));
+        let text = out
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.contains(&body), pinned);
+        assert_eq!(text.contains("RE-READ"), !pinned);
+        assert!(text.contains("document.html"));
+    }
+}
+
 /// The pin tracks the LATEST read: when the model moves on to a second
 /// file, that file becomes the working set and the earlier one reverts to a
 /// re-read breadcrumb. One card per round — a stale pin must not stick.
@@ -351,3 +398,5 @@ async fn knowledge_base_stable_base_survives_compression() {
              (the protected head — the stable base E relies on)"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:20 EST | Date: 2026-12-26
