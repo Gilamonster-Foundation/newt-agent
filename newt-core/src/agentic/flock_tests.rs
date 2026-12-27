@@ -2,10 +2,13 @@ use super::*;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "flock_herding_tests.rs"]
+mod herding;
+
 /// Hands out a member's inbox and keeps the receivers, as a process would.
 #[derive(Default)]
 struct Fake {
-    inboxes: Mutex<Vec<(String, UnboundedReceiver<String>, Member)>>,
+    inboxes: Mutex<Vec<(String, UnboundedReceiver<Delivery>, Member)>>,
     refuse: bool,
 }
 
@@ -15,7 +18,7 @@ impl FlockLauncher for Fake {
         name: &str,
         member: Member,
         _: &MemberAuthority,
-    ) -> Result<UnboundedSender<String>, String> {
+    ) -> Result<UnboundedSender<Delivery>, String> {
         if self.refuse {
             return Err("no process".into());
         }
@@ -115,7 +118,7 @@ fn a_message_reaches_its_member_and_shows_in_the_view_as_the_operators() {
     let id = flock.id_of("a").unwrap();
     flock.send(id, "hello").unwrap();
     let got = fake.inboxes.lock().unwrap()[0].1.try_recv().unwrap();
-    assert_eq!(got, "hello");
+    assert_eq!(got.text(), "hello");
     assert_eq!(roster.log(id), ["you: hello"]);
 }
 
