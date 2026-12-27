@@ -156,6 +156,14 @@ impl Session {
         Ok(())
     }
 
+    /// Tests of the persistent header opt in just as a live session does.
+    #[cfg(test)]
+    pub(in crate::cockpit) fn framed(color: bool) -> Self {
+        let mut session = Self::new(color);
+        session.configure(true, 40, 3);
+        session
+    }
+
     /// Existing [tui] preferences parameterize the shipped layout. An
     /// explicitly supplied document owns its own presentation policy.
     pub(super) fn configure(&mut self, sticky: bool, percent: u8, preview: u16) {
@@ -198,3 +206,5 @@ impl Session {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
