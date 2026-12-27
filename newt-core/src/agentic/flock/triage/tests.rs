@@ -281,11 +281,15 @@ fn herding_feedback_keeps_prior_decisions_readable_at_capacity() {
 fn herding_feedback_expires_and_does_not_trust_future_records() {
     let (_root, store) = fixture();
     let request = review(&member());
-    let now = chrono::Utc::now().timestamp();
-    let _id = store.remember(&request, true).unwrap();
-    assert_eq!(store.active_at(now + 2).unwrap().len(), 1);
-    assert!(store.active_at(now - 10).unwrap().is_empty());
-    assert!(store.active_at(now + LIFETIME + 2).unwrap().is_empty());
+    store.remember(&request, true).unwrap();
+    // #3746. Directory creation and locking can take longer than the
+    // old two-second allowance. Exercise both exact journal boundaries.
+    let (_, lines) = store.verified().unwrap();
+    let recorded = lines[0].node.payload().at;
+    assert!(store.active_at(recorded - 1).unwrap().is_empty());
+    assert_eq!(store.active_at(recorded).unwrap().len(), 1);
+    assert_eq!(store.active_at(recorded + LIFETIME - 1).unwrap().len(), 1);
+    assert!(store.active_at(recorded + LIFETIME).unwrap().is_empty());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:05 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:40 EST | Date: 2026-12-27
