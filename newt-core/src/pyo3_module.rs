@@ -497,6 +497,16 @@ pub fn register(py: Python<'_>, parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyProviderConfig>()?;
     m.add_class::<PyConfig>()?;
     m.add("NewtError", py.get_type::<PyNewtError>())?;
+    // The CLI and wheel consume exactly the same static declaration parser.
+    let packager = PyModule::from_code(
+        py,
+        &std::ffi::CString::new(include_str!("agentic/user_tools/pack.py"))?,
+        c"newt_agent/user_tools.py",
+        c"newt_agent.user_tools",
+    )?;
+    parent.add("newt_tool", packager.getattr("newt_tool")?)?;
     parent.add_submodule(&m)?;
     Ok(())
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
