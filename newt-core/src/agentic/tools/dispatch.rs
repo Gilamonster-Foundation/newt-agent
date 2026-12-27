@@ -569,6 +569,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
                 }
                 result.push_str(&format!("Permission refused ({cause}); a retry or a permission request cannot override this refusal."));
             }
+            let result = super::member_hook::redact_result(name, args, result);
             if let Some(invocation) = invocation {
                 if let Err(error) = invocation.observe(
                     &result,
@@ -651,3 +652,5 @@ mod stack_tests {
         assert!(size < 16 * 1024, "dispatch future occupies {size} bytes");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
