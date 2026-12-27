@@ -63,6 +63,17 @@ fn an_operator_read_alias_keeps_its_launch_binding() {
     });
 }
 
+impl UserTools {
+    /// Both kinds of dynamic name for wire tests. Missing arguments in the
+    /// scripted calls keep the interpreter and reviewer out of these tests.
+    pub(in crate::agentic) fn for_metrics_test(root: &Path) -> Self {
+        let tool = bind(root, MANIFEST, "body", &Caveats::top()).unwrap();
+        let mut catalog = Self::bundle(root, [tool]).unwrap();
+        catalog.specialist = Some(python());
+        catalog
+    }
+}
+
 #[test]
 fn schemas_and_source_ids_follow_the_same_snapshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -245,7 +256,10 @@ fn operator_visibility_also_caps_promotion_and_member_inheritance() {
     );
     assert_eq!(shown, definitions);
     assert!(policy.user_tools().is_some());
+    assert!(settings.is_bound_user_tool("user_length"));
+    assert!(!settings.is_bound_user_tool(SPAWN));
     settings.allow_list = Some(vec!["read_file".into()]);
+    assert!(!settings.is_bound_user_tool("user_length"));
     let (shown, policy) = select_exposed(
         definitions.clone(),
         &settings,
@@ -276,4 +290,4 @@ fn operator_visibility_also_caps_promotion_and_member_inheritance() {
 mod confined;
 mod parameters;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:36 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:23 EST | Date: 2026-12-27
