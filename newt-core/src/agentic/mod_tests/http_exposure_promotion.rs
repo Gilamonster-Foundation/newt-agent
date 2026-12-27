@@ -134,26 +134,25 @@ impl Wire {
     }
 
     /// Point `context` at this wire and run the turn.
-    async fn run(self, mut context: ChatCtx<'_>, mcp: &mut dyn McpTools) {
+    async fn run(self, mut context: ChatCtx<'_>, mcp: &mut dyn McpTools) -> u32 {
         let _settings = default_loop_settings();
-        match self {
-            Self::Ollama => {
-                chat_complete(context, mcp).await.unwrap();
-            }
+        let (_, _, _, hallucinations) = match self {
+            Self::Ollama => chat_complete(context, mcp).await.unwrap(),
             Self::ChatCompletions => {
                 context.kind = BackendKind::Openai;
-                chat_complete(context, mcp).await.unwrap();
+                chat_complete(context, mcp).await.unwrap()
             }
             Self::Responses => {
                 context.kind = BackendKind::Openai;
-                openai_responses_complete(context, mcp).await.unwrap();
+                openai_responses_complete(context, mcp).await.unwrap()
             }
             Self::Anthropic => {
                 context.kind = BackendKind::Anthropic;
                 context.api_key = Some("sk-ant-test");
-                chat_complete(context, mcp).await.unwrap();
+                chat_complete(context, mcp).await.unwrap()
             }
-        }
+        };
+        hallucinations
     }
 }
 
@@ -220,6 +219,53 @@ macro_rules! per_wire {
         }
     };
 }
+
+/// #2955. The static name table counted even a tool Newt had just offered.
+/// A bad argument does not invent a name. A user_ prefix cannot register one.
+async fn dynamic_tool_metrics(wire: Wire) {
+    use crate::agentic::user_tools::UserTools;
+    use crate::config::ExposureProfile::{Full, Minimal};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let catalog = Arc::new(UserTools::for_metrics_test(&root));
+    let names = ["spawn_agent", "user_length", "user_invented"];
+    for (enabled, profile) in [(false, Full), (true, Full), (true, Minimal)] {
+        let calls = names.map(|name| (name, serde_json::json!({})));
+        let (server, requests) = scripted(wire, calls.into()).await;
+        let messages = msgs();
+        let caveats = Caveats::top();
+        let uri = server.uri();
+        let mut phantom = Vec::new();
+        let mut context = ctx(&uri, &messages, &caveats);
+        context.workspace = root.to_str().unwrap();
+        context.action_nudges = false;
+        context.exposure.user_tools = enabled.then(|| catalog.clone());
+        context.exposure.profile = profile;
+        context.phantom_reaches = Some(&mut phantom);
+        let count = wire.run(context, &mut NoMcp).await;
+        let first = wire.tool_names(&requests.lock().unwrap()[0]);
+        for name in &names[..2] {
+            assert_eq!(first.iter().any(|n| n == name), enabled && profile == Full);
+        }
+        let unknown: Vec<_> = phantom.iter().map(|p| p.name_as_called.as_str()).collect();
+        let expected = if enabled { &names[2..] } else { &names[..] };
+        assert_eq!(
+            (count as usize, unknown.as_slice()),
+            (expected.len(), expected),
+            "{wire:?}, {profile:?}, enabled={enabled}"
+        );
+        assert!(phantom
+            .iter()
+            .all(|p| p.resolution == crate::PhantomResolution::Unknown));
+    }
+}
+
+per_wire!(dynamic_tool_metrics:
+    dynamic_tool_metrics_ollama,
+    dynamic_tool_metrics_chat_completions,
+    dynamic_tool_metrics_responses,
+    dynamic_tool_metrics_anthropic);
 
 /// #2331 child 1: an authorized tool the exposure controller leaves off the
 /// wire is discoverable and becomes callable without a mode toggle.
@@ -1564,3 +1610,5 @@ per_wire!(the_preview_tool_set_is_what_the_wire_loop_sends:
     the_preview_tool_set_matches_the_chat_completions_request,
     the_preview_tool_set_matches_the_responses_request,
     the_preview_tool_set_matches_the_anthropic_request);
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:23 EST | Date: 2026-12-27
