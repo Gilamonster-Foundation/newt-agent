@@ -1,4 +1,4 @@
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::ResetColor;
 use std::io::{self, IsTerminal, Write};
 use std::marker::PhantomData;
@@ -94,10 +94,10 @@ pub fn read_prompt_window_line(
                 previous = frame;
                 first = false;
             }
-            if !event::poll(Duration::from_millis(250))? {
+            let Some(event) = super::input::next(Duration::from_millis(250))? else {
                 continue;
-            }
-            let key = match event::read()? {
+            };
+            let key = match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => key,
                 Event::Paste(text) => {
                     value.extend(text.chars().filter(|ch| !ch.is_control()));
@@ -156,10 +156,10 @@ pub fn modal_prompt_controls<'w>(window: &'w PromptWindow) -> io::Result<PromptC
 
 impl ControlReader for PromptControlReader<'_> {
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<PromptLine>> {
-        if !event::poll(timeout)? {
+        let Some(event) = super::input::next(timeout)? else {
             return Ok(None);
-        }
-        match event::read()? {
+        };
+        match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => Ok(prompt_control(&key)),
             _ => Ok(None),
         }
@@ -542,6 +542,12 @@ mod raw_guard_tests {
             unsafe {
                 let mut t: libc::termios = std::mem::zeroed();
                 assert_eq!(libc::tcgetattr(0, &mut t), 0);
+                // Darwin marks pending input when canonical mode returns.
+                // Compare all configured flags across nested guards (#1416).
+                #[cfg(target_os = "macos")]
+                {
+                    t.c_lflag &= !libc::PENDIN;
+                }
                 t.c_lflag
             }
         }
@@ -569,6 +575,34 @@ mod raw_guard_tests {
                 libc::close(self.master);
             }
         }
+    }
+
+    /// #1416. The turn, canonical prompt and inner editor each restore
+    /// their immediate parent, including after a nested reader panics.
+    #[serial_test::serial(tty_arbiter)]
+    #[test]
+    fn a_prompt_inside_a_turn_restores_each_mode_on_unwind() {
+        let _stdin = StdinPty::install();
+        StdinPty::set_canonical_echo(true);
+        let baseline = StdinPty::lflag();
+        let turn = RawGuard::cbreak().unwrap();
+        let interrupted = StdinPty::lflag();
+        assert_eq!(interrupted & (libc::ISIG | libc::ICANON | libc::ECHO), 0);
+        let result = std::panic::catch_unwind(|| {
+            let _prompt = RawGuard::prompt().unwrap();
+            let prompt = StdinPty::lflag();
+            assert_eq!(prompt, interrupted | libc::ICANON | libc::ECHO);
+            let editor = RawGuard::enter().unwrap();
+            assert_eq!(StdinPty::lflag() & (libc::ICANON | libc::ECHO), 0);
+            drop(editor);
+            assert_eq!(StdinPty::lflag(), prompt);
+            panic!("reader failed");
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"reader failed"));
+        assert_eq!(StdinPty::lflag(), interrupted);
+        drop(turn);
+        assert_eq!(StdinPty::lflag(), baseline);
     }
 
     /// The bug (#1669 cockpit): with crossterm's process-global raw-mode
@@ -816,3 +850,5 @@ mod echo_policy {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:48 EST | Date: 2026-12-27
