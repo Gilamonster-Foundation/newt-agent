@@ -32,7 +32,7 @@ pub(crate) struct State {
     pinned: Option<(ContentId, Vec<u8>)>,
     review: Option<review::Review>,
     /// Set by `render`: the envelope it built carries no fact worth showing.
-    factless: bool,
+    pub(super) factless: bool,
 }
 
 #[derive(Debug)]
@@ -349,3 +349,5 @@ impl State {
 fn literal(text: &str) -> String {
     crate::worktree_adoption::task_path_literal(Path::new(&capture::bounded(text, 2048)))
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:57 EST | Date: 2026-12-25

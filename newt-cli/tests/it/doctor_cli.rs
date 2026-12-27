@@ -633,3 +633,45 @@ args = ["mcp"]
         .stdout(predicate::str::contains("restricted [stdio] — OK"))
         .stdout(predicate::str::contains("read_file"));
 }
+
+/// #1761. The operator should hear about a small configured window before
+/// sending any prompt. Both diagnostic surfaces must leave the config alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn small_window_warning_at_startup_and_in_doctor() {
+    let server = chat_gateway(200).await;
+    let home = common::isolated_root();
+    let text = format!(
+        r#"default_backend = "fixture"
+[tui]
+num_ctx = 4096
+[[backends]]
+name = "fixture"
+kind = "openai"
+api = "chat_completions"
+model = "test-model"
+endpoint = "{}"
+"#,
+        server.uri()
+    );
+    let config = write_config(&text);
+    doctor(&config, &home)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("num_ctx = 4096"));
+    common::newt_at(home.path())
+        .env("NEWT_NO_MODEL_PULL", "1")
+        .args([
+            "--ephemeral",
+            "--no-splash",
+            "--no-prompt-for-permissions",
+            "--config",
+        ])
+        .arg(config.path())
+        .write_stdin("/exit\n")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("num_ctx = 4096"));
+    assert_eq!(std::fs::read_to_string(config.path()).unwrap(), text);
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:18 EST | Date: 2026-12-25

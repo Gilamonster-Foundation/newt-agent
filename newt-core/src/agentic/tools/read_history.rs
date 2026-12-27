@@ -59,12 +59,105 @@ impl FileRead {
     }
 }
 
+/// Use the same pager, including its continuation validation. Both the line
+/// span and byte cost are reduced so even a single long line can make progress.
+fn narrower_page(
+    path: &str,
+    contents: &str,
+    offered: &str,
+    span: Range<Cursor>,
+    budget: super::output_budget::PageBudget,
+) -> Option<(String, Cursor)> {
+    let room = budget.room?;
+    let tokens = room.cost(offered) / 2;
+    if tokens <= super::ReadRoom::notice_bound(room.estimation) {
+        return None;
+    }
+    let (line, column) = span.start;
+    let limit = span.end.0.saturating_sub(line).div_ceil(2).max(1);
+    let smaller = super::output_budget::PageBudget {
+        room: Some(super::ReadRoom {
+            tokens,
+            reserve: 0,
+            whole: 0,
+            ..room
+        }),
+        ..budget
+    };
+    let page = super::output_budget::fit_read_page(
+        path,
+        contents,
+        Some(line),
+        Some(limit),
+        Some(column),
+        smaller,
+    )
+    .ok()?;
+    let next = crate::prune::read_page_continuation(&page, path, line, column)?;
+    (next > span.start && next < span.end && page.len() < offered.len()).then_some((page, next))
+}
+
+/// #1761. Keep one smaller alternative for a measured request. The normal
+/// pager creates it from the same authorized bytes while they are in hand.
+/// We retain neither a second full file nor a pathname to reopen on retry.
+struct SmallerPage {
+    call_id: String,
+    path: String,
+    offered: RawContentId,
+    page: String,
+    previous: Vec<Range<Cursor>>,
+    span: Range<Cursor>,
+}
+
 /// Owned by a single turn; no global cache and no filesystem reads. Identity
 /// comes from the exact authorized bytes used to produce the page/map.
 #[derive(Default)]
-pub(crate) struct ReadHistory(HashMap<String, FileRead>);
+pub(crate) struct ReadHistory {
+    files: HashMap<String, FileRead>,
+    counted_call: Option<String>,
+    smaller: Option<Box<SmallerPage>>,
+}
 
 impl ReadHistory {
+    /// Only the newest read can be retried. A response, another tool or a
+    /// different turn retires the pending page.
+    pub(crate) fn expect_count(&mut self, id: Option<&str>) {
+        self.smaller = None;
+        self.counted_call = id.map(str::to_owned);
+    }
+
+    /// A provider measured the pending request over budget. An altered,
+    /// redacted or already replaced result must never be reconstructed here.
+    pub(crate) fn narrow_counted_page(
+        &mut self,
+        messages: &mut [serde_json::Value],
+        disclosure: Option<&crate::ocap::DisclosureFilter>,
+    ) -> bool {
+        let Some(smaller) = self.smaller.take() else {
+            return false;
+        };
+        let Some(tool) = messages.iter_mut().rev().find(|m| m["role"] == "tool") else {
+            return false;
+        };
+        let Some(text) = tool["content"].as_str() else {
+            return false;
+        };
+        if tool["tool_call_id"] != smaller.call_id
+            || smaller.offered != RawContentId::from_content(text.as_bytes())
+            || disclosure.is_some_and(|d| d.leaks(&smaller.page))
+            || crate::redact::redact_secrets(&smaller.page) != smaller.page
+        {
+            return false;
+        }
+        let Some(state) = self.files.get_mut(&smaller.path) else {
+            return false;
+        };
+        state.served = smaller.previous;
+        state.record(smaller.span);
+        tool["content"] = serde_json::Value::String(smaller.page);
+        true
+    }
+
     pub(crate) fn read(
         &mut self,
         path: &str,
@@ -77,12 +170,15 @@ impl ReadHistory {
         use super::output_budget::fit_read_page;
         let budget = budget.into();
         let content_id = RawContentId::from_content(contents.as_bytes());
-        let state = self.0.entry(path.to_owned()).or_insert_with(|| FileRead {
-            content_id,
-            plain_read: false,
-            map_served: false,
-            served: Vec::new(),
-        });
+        let state = self
+            .files
+            .entry(path.to_owned())
+            .or_insert_with(|| FileRead {
+                content_id,
+                plain_read: false,
+                map_served: false,
+                served: Vec::new(),
+            });
         if state.content_id != content_id {
             *state = FileRead {
                 content_id,
@@ -137,7 +233,22 @@ impl ReadHistory {
                     .nth(start.0 - 1)
                     .is_some_and(|line| start.1 < line.chars().count()))
         {
-            state.record(start..next.unwrap_or(eof));
+            let end = next.unwrap_or(eof);
+            if let Some(call_id) = self.counted_call.take() {
+                self.smaller = narrower_page(path, contents, &page, start..end, budget).map(
+                    |(shorter, to)| {
+                        Box::new(SmallerPage {
+                            call_id,
+                            path: path.to_owned(),
+                            offered: RawContentId::from_content(page.as_bytes()),
+                            page: shorter,
+                            previous: state.served.clone(),
+                            span: start..to,
+                        })
+                    },
+                );
+            }
+            state.record(start..end);
         }
         page
     }

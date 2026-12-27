@@ -105,6 +105,9 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     };
 
     diagnose_exec_grants(&config);
+    if let Some(warning) = crate::input_window::configured_warning(&config) {
+        println!("  {warning}");
+    }
 
     println!("\nConfigured backends:");
     for entry in config.backends() {
@@ -1642,3 +1645,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25

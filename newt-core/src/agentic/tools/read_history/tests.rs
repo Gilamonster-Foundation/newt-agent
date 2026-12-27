@@ -332,3 +332,64 @@ fn map_render_ends_when_the_room_is_below_the_reserve() {
         "a cut map leaves the reserve free"
     );
 }
+
+fn counted_room() -> super::super::output_budget::PageBudget {
+    super::super::output_budget::PageBudget {
+        tool_offload: false,
+        room: Some(super::super::ReadRoom {
+            tokens: 5000,
+            reserve: 0,
+            whole: 0,
+            next_step: 5000,
+            estimation: Default::default(),
+        }),
+    }
+}
+
+/// #1761. A page declined by the exact count must not advance the cursor
+/// beyond its shorter replacement. Other ranges already seen stay served.
+#[test]
+fn a_counted_retry_replaces_only_the_unsent_span() {
+    let mut history = ReadHistory::default();
+    let source = (1..=500)
+        .map(|n| format!("line {n:04} content\n"))
+        .collect::<String>();
+    let path = "input.txt";
+    history.read(path, &source, Some(490), None, None, false);
+    history.expect_count(Some("read-1"));
+    let offered = history.read(path, &source, None, None, None, counted_room());
+    let mut messages = [
+        serde_json::json!({"role":"tool","tool_call_id":"read-1","content":offered}),
+        serde_json::json!({"role":"user","content":"Follow the instruction."}),
+    ];
+    assert!(history.narrow_counted_page(&mut messages, None));
+    let page = messages[0]["content"].as_str().unwrap();
+    assert!(page.len() < offered.len());
+    let next = crate::prune::read_page_continuation(page, path, 1, 0).unwrap();
+    assert_eq!(
+        history.files[path].served,
+        [(1, 0)..next, (490, 0)..(501, 0)]
+    );
+    assert_eq!(messages[1]["content"], "Follow the instruction.");
+    assert!(!history.narrow_counted_page(&mut messages, None));
+}
+
+/// #1761. A page after disclosure filtering, a differently identified call,
+/// or another tool cannot be replaced from the pending source.
+#[test]
+fn a_counted_retry_preserves_changed_or_unrelated_output() {
+    let source = "x".repeat(8_000);
+    for (id, changed) in [("other", false), ("call", true)] {
+        let mut history = ReadHistory::default();
+        history.expect_count(Some("call"));
+        let text = history.read("input", &source, None, None, None, counted_room());
+        assert!(
+            history.smaller.is_some(),
+            "the long line needs a char_offset page"
+        );
+        let body = if changed { "withheld" } else { text.as_str() };
+        let mut messages = [serde_json::json!({"role":"tool","tool_call_id":id,"content":body})];
+        assert!(!history.narrow_counted_page(&mut messages, None));
+        assert_eq!(messages[0]["content"], body);
+    }
+}

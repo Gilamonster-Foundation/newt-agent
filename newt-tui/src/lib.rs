@@ -9164,7 +9164,7 @@ fn psyche_apply_summary(
 ///   1. `NEWT_NUM_CTX` env var (set by `--num-ctx` CLI flag or manually)
 ///   2. `[tui] num_ctx` in config
 ///   3. None → Ollama uses the model's compiled-in default
-fn num_ctx(cfg: &newt_core::Config) -> Option<u32> {
+pub fn num_ctx(cfg: &newt_core::Config) -> Option<u32> {
     if let Ok(val) = std::env::var("NEWT_NUM_CTX") {
         if let Ok(n) = val.trim().parse::<u32>() {
             return Some(n);
@@ -10886,4 +10886,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26

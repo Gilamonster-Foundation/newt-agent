@@ -1576,6 +1576,7 @@ async fn run_chat_turn(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
+        observed_facts.omit_empty_report = exposure.windowed_headless;
         observed_facts.planning = match selected_target::root(workspace, worktree_session) {
             Ok(root) => output_budget::guidance(
                 output_allowance,
@@ -1792,7 +1793,7 @@ async fn run_chat_turn(
                     color,
                     cancellable(
                         cancel,
-                        smart_harness::compress(
+                        context_recovery::before_dispatch(
                             CompressRequest {
                                 messages: &messages,
                                 budget: pipeline_budget,
@@ -1811,6 +1812,7 @@ async fn run_chat_turn(
                             summarizer,
                             compress_state,
                             smart_harness,
+                            exposure.windowed_headless,
                         ),
                     ),
                 )
@@ -1835,7 +1837,11 @@ async fn run_chat_turn(
                     // cause — a poisoned learned budget and an append-only preset
                     // are both known reasons to land here — so the message is
                     // built from `outcome.refusal`, never assumed.
-                    anyhow::bail!("{}", refusal_bail_message(outcome.refusal, current, model));
+                    anyhow::bail!(send_budget::InputBudgetExceeded(refusal_bail_message(
+                        outcome.refusal,
+                        current,
+                        model
+                    )));
                 }
                 if outcome.fired {
                     // N2: a hard-budget compression whose assembled result is
@@ -3410,6 +3416,7 @@ async fn run_chat_turn(
             // the same the ceiling is in. The rendered string then flows through
             // all the normal bookkeeping below (ok, tool_events, phantom_reaches,
             // spill), so aliases recorded as Rewrites stay correct.
+            let mut reply_room = None;
             let result = if tools::is_context_remaining_call(name) {
                 let report = budget::render_context_budget(
                     prompt_tracker.current(&messages, Some(&tools), cal, estimation),
@@ -3508,7 +3515,8 @@ async fn run_chat_turn(
                             ),
                             cal,
                             estimation,
-                        ),
+                        )
+                        .map(|room| room.for_turn(exposure.windowed_headless, &mut reply_room)),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -3670,6 +3678,8 @@ async fn run_chat_turn(
             // #867 Part A: ledger the verified paths this result surfaced
             // BEFORE the offload may spill the text out of the transcript.
             observed_paths.record(&result, &mut observed_resolver);
+            let result =
+                tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
             smart_harness::push_tool_return(
                 &mut messages,
                 serde_json::json!({
@@ -5829,6 +5839,16 @@ fn read_only_action_nudge(
             )
         })
         .unwrap_or_default();
+    if exposure.windowed_headless {
+        // #1761. A long reminder could occupy the last page's entire
+        // budget. Mark the short advice as replaceable loop guidance.
+        return format!(
+            "{} {read_only_rounds} read-only rounds so far. Follow the latest operator instruction, \
+             including newer steering and stop or report-only requests. Respect denials. \
+             Preserve completed work. If ready, {act_clause}. Otherwise continue or explain the blocker.{round_clause}",
+            compress::LOOP_GUIDANCE_PREFIX,
+        );
+    }
     let permission_recovery = permission_recovery_guidance(exposure);
     workflow_guidance(
         format!(
@@ -6888,12 +6908,18 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
+        observed_facts.omit_empty_report = exposure.windowed_headless;
         observed_facts.planning = match selected_target::root(workspace, worktree_session) {
             Ok(root) => output_budget::guidance(
                 Some(generation_bounds::output_cap(
                     generation_policy.output_allowance,
-                    None,
-                    0,
+                    generation_window.filter(|_| exposure.windowed_headless),
+                    authoritative_request_budget(
+                        send_budget,
+                        send_budget_authoritative,
+                        mid_loop_trim_tokens,
+                    )
+                    .unwrap_or_default(),
                 )?),
                 step_ledger,
                 &root,
@@ -7078,7 +7104,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 // send budget rests on a believed ceiling (mirrors the Ollama
                 // loop). A lone-HWM guard is non-authoritative → fails open.
                 let token_fired = mid_loop_trim_tokens.is_some_and(|t| t > 0 && current > t);
-                let compression = smart_harness::compress(
+                let compression = context_recovery::before_dispatch(
                     CompressRequest {
                         messages: &messages,
                         budget: pipeline_budget,
@@ -7105,6 +7131,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     summarizer,
                     compress_state,
                     smart_harness,
+                    exposure.windowed_headless,
                 );
                 let Some(outcome) = cancellable(cancel, compression).await else {
                     return Ok((
@@ -7119,7 +7146,11 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     print_harness_notice(&notice, color);
                 }
                 if outcome.action == CompressAction::Refused {
-                    anyhow::bail!("{}", refusal_bail_message(outcome.refusal, current, model));
+                    anyhow::bail!(send_budget::InputBudgetExceeded(refusal_bail_message(
+                        outcome.refusal,
+                        current,
+                        model
+                    )));
                 }
                 if outcome.fired {
                     // N2 (mirrors the Ollama path): flag a still-over-budget
@@ -7425,6 +7456,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             match dispatch {
                 Ok(j) => {
                     // Success renews recovery attempts, not the learned budget.
+                    read_history.expect_count(None);
                     cw_retries = 0;
                     break (j, round_est_raw);
                 }
@@ -7446,6 +7478,38 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             );
                         }
                         continue;
+                    }
+                    // #1761. The endpoint counted the actual request and
+                    // declined it before generation. Send a smaller verified
+                    // page through the same gate, never replay a side effect.
+                    if cw_retries < 2
+                        && request_budget.is_some_and(|cap| measured > cap)
+                        && read_history.narrow_counted_page(&mut messages, disclosure)
+                    {
+                        prompt_tracker.invalidate();
+                        let projected = estimate_request_tokens(
+                            &openai_chat_wire_messages(&messages)?,
+                            tools_supported.then_some(&tools),
+                            estimation,
+                        );
+                        if projected < round_est_raw
+                            && request_budget.is_some_and(|cap| calibrate_up(projected, cal) <= cap)
+                        {
+                            context_recovery::record(
+                                &mut solve_obs,
+                                smart_harness,
+                                round,
+                                cw_retries + 1,
+                                round_est_raw,
+                                Some(calibrate_up(projected, cal)),
+                            )?;
+                            print_harness_notice(
+                                "The input count exceeded the window. Retrying with a smaller file page.",
+                                color,
+                            );
+                            cw_retries += 1;
+                            continue;
+                        }
                     }
                     // Graceful context-window overflow recovery: parse the model's
                     // real limit, tighten the budget, compress, and retry once (#223;
@@ -8568,6 +8632,13 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let id = vc.call_id.as_str();
             let name = vc.name.as_str();
             let args = vc.args.clone();
+            read_history.expect_count(
+                (count_client.is_some()
+                    && rewrites_history
+                    && smart_harness.is_none()
+                    && name == "read_file")
+                    .then_some(id),
+            );
             announce_tool_activity(name);
             // Per-tool head: any frame from the PREVIOUS tool in this batch
             // comes down before this iteration's first writer (the debug /
@@ -8683,6 +8754,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             // OpenAI-compatible endpoints do not receive `num_ctx`, but a local
             // endpoint's operator-declared window still provides the displayed
             // input ceiling. Cloud endpoints normally leave it unset.
+            let mut reply_room = None;
             let result = if tools::is_context_remaining_call(name) {
                 let report = budget::render_context_budget(
                     prompt_tracker.current(&messages, Some(&tools), cal, estimation),
@@ -8726,59 +8798,62 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
-                        read_room: openai_chat_wire_messages(&messages).ok().and_then(|wire| {
-                            send_budget::tool_result_room(
-                                authoritative_request_budget(
-                                    send_budget,
-                                    send_budget_authoritative,
-                                    mid_loop_trim_tokens,
-                                ),
-                                send_budget::committed_request_tokens(
-                                    &wire,
-                                    tools_supported.then_some(&tools),
-                                    estimation,
-                                ),
-                                loop_added_tokens(
-                                    NextSend::after(
-                                        &workflow_runtime,
-                                        workflow_runtime.consecutive_read_only_rounds,
-                                        action_nudges,
+                        read_room: openai_chat_wire_messages(&messages)
+                            .ok()
+                            .and_then(|wire| {
+                                send_budget::tool_result_room(
+                                    authoritative_request_budget(
+                                        send_budget,
+                                        send_budget_authoritative,
+                                        mid_loop_trim_tokens,
                                     ),
-                                    step_ledger,
-                                    &exposure,
-                                    prompt_disposition,
-                                    estimation,
-                                ),
-                                send_budget::TriggerFit::new(
-                                    full_message_request_pressure_tokens(
-                                        prompt_tracker.current(
+                                    send_budget::committed_request_tokens(
+                                        &wire,
+                                        tools_supported.then_some(&tools),
+                                        estimation,
+                                    ),
+                                    loop_added_tokens(
+                                        NextSend::after(
+                                            &workflow_runtime,
+                                            workflow_runtime.consecutive_read_only_rounds,
+                                            action_nudges,
+                                        ),
+                                        step_ledger,
+                                        &exposure,
+                                        prompt_disposition,
+                                        estimation,
+                                    ),
+                                    send_budget::TriggerFit::new(
+                                        full_message_request_pressure_tokens(
+                                            prompt_tracker.current(
+                                                &messages,
+                                                tools_supported.then_some(&tools),
+                                                cal,
+                                                estimation,
+                                            ),
                                             &messages,
                                             tools_supported.then_some(&tools),
                                             cal,
                                             estimation,
                                         ),
-                                        &messages,
-                                        tools_supported.then_some(&tools),
-                                        cal,
-                                        estimation,
-                                    ),
-                                    messages.len(),
-                                    [
-                                        authoritative_request_budget(
-                                            send_budget,
-                                            send_budget_authoritative,
+                                        messages.len(),
+                                        [
+                                            authoritative_request_budget(
+                                                send_budget,
+                                                send_budget_authoritative,
+                                                mid_loop_trim_tokens,
+                                            ),
                                             mid_loop_trim_tokens,
-                                        ),
-                                        mid_loop_trim_tokens,
-                                        send_budget,
-                                    ],
-                                    compaction_trigger_policy,
-                                    mid_loop_trim_threshold,
-                                ),
-                                cal,
-                                estimation,
-                            )
-                        }),
+                                            send_budget,
+                                        ],
+                                        compaction_trigger_policy,
+                                        mid_loop_trim_threshold,
+                                    ),
+                                    cal,
+                                    estimation,
+                                )
+                            })
+                            .map(|room| room.for_turn(exposure.windowed_headless, &mut reply_room)),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -8947,6 +9022,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             // #867 Part A: ledger verified paths (see the Ollama path).
             observed_paths.record(&result, &mut observed_resolver);
+            let result =
+                tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
             smart_harness::push_tool_return(
                 &mut messages,
                 serde_json::json!({
@@ -9985,6 +10062,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
+        observed_facts.omit_empty_report = exposure.windowed_headless;
         observed_facts.planning = match selected_target::root(workspace, worktree_session) {
             Ok(root) => output_budget::guidance(
                 Some(max_tokens),
@@ -10153,7 +10231,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     trigger.budget
                 };
                 let token_fired = mid_loop_trim_tokens.is_some_and(|t| t > 0 && current > t);
-                let compression = smart_harness::compress(
+                let compression = context_recovery::before_dispatch(
                     CompressRequest {
                         messages: &messages,
                         budget: pipeline_budget,
@@ -10176,6 +10254,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     summarizer,
                     compress_state,
                     smart_harness,
+                    exposure.windowed_headless,
                 );
                 let Some(outcome) = cancellable(cancel, compression).await else {
                     return Ok((
@@ -10190,7 +10269,11 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     print_harness_notice(&notice, color);
                 }
                 if outcome.action == CompressAction::Refused {
-                    anyhow::bail!("{}", refusal_bail_message(outcome.refusal, current, model));
+                    anyhow::bail!(send_budget::InputBudgetExceeded(refusal_bail_message(
+                        outcome.refusal,
+                        current,
+                        model
+                    )));
                 }
                 if outcome.fired {
                     let suffix = if trigger.hard_budget && outcome.tokens_after > pipeline_budget {
@@ -11695,6 +11778,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 AttributionEpoch::new(attribution, git_tool, &round_model, name);
             // #727: intercept the read-only budget self-read (mirrors the
             // OpenAI path — `num_ctx` never rides this wire either).
+            let mut reply_room = None;
             let result = if tools::is_context_remaining_call(name) {
                 let report = budget::render_context_budget(
                     prompt_tracker.current(&messages, Some(&tools), cal, estimation),
@@ -11792,7 +11876,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                                     cal,
                                     estimation,
                                 )
-                            }),
+                            })
+                            .map(|room| room.for_turn(exposure.windowed_headless, &mut reply_room)),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -11954,6 +12039,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             // #867 Part A: ledger verified paths (mirrors the OpenAI path).
             observed_paths.record(&result, &mut observed_resolver);
+            let result =
+                tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
             // The tool result stays `role:"tool"` in the internal shape;
             // `anthropic_wire_messages` folds each consecutive run into ONE
             // user message of tool_result blocks (`tool_use_id` = this id)
@@ -12854,12 +12941,13 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             true,
         );
         observed_facts.verbatim = exposure.verbatim_system;
+        observed_facts.omit_empty_report = exposure.windowed_headless;
         observed_facts.planning = match selected_target::root(workspace, worktree_session) {
             Ok(root) => output_budget::guidance(
                 Some(generation_bounds::output_cap(
                     generation_policy.output_allowance,
-                    None,
-                    0,
+                    generation_window.filter(|_| exposure.windowed_headless),
+                    budget_state.actionable_input_budget().unwrap_or_default(),
                 )?),
                 step_ledger,
                 &root,
@@ -13001,7 +13089,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         compress_state,
                         color,
                         smart_harness,
-                        false,
+                        exposure.windowed_headless,
                         &exposure,
                     );
                     let Some(outcome) = cancellable(cancel, compression).await else {
@@ -13866,6 +13954,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             // The Responses loop has no PromptTracker, so `used` is the chars/4
             // estimate of the ACTUAL Responses request; num_ctx is normally unset
             // here, so the report is honestly ceiling-less.
+            let mut reply_room = None;
             let result = if tools::is_context_remaining_call(name) {
                 // #1528: the self-read must describe the NEXT dispatch, so it reads
                 // the SAME derivation the preflight enforces against — the
@@ -13948,7 +14037,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                             None,
                             cal,
                             estimation,
-                        ),
+                        )
+                        .map(|room| room.for_turn(exposure.windowed_headless, &mut reply_room)),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -14114,6 +14204,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 .await;
             record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
             observed_paths.record(&result, &mut observed_resolver);
+            let result =
+                tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
             smart_harness::push_tool_return(
                 &mut input,
                 serde_json::json!({
@@ -14973,4 +15065,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26

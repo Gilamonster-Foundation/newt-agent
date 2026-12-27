@@ -22,6 +22,10 @@ pub(super) fn guidance(
         return format!("[Harness output planning; not assistant-authored]\nPer-reply output budget: unknown (no configured provider allowance). {copy}");
     };
     let retype = cap / 4;
+    // #1761. Do not ask for a large rewrite in a constrained reply.
+    if exposure.windowed_headless && ledger.is_none() && copy_from {
+        return format!("[Harness output planning; not assistant-authored]\nPer-reply output budget: {cap} tokens. Retype at most {retype} tokens. For larger changes use write_file with copy_from {{path, start_line, end_line}}, a local transform, or small saved steps.");
+    }
     let mut note = format!("[Harness output planning; not assistant-authored]\nPer-reply output budget: {cap} tokens (configured ceiling; request admission may lower it). Keep all retyped content in one reply at most {retype} tokens (one quarter), leaving room for reasoning and tool syntax. {copy}");
     let Some(ledger) = ledger else {
         return note;
@@ -252,3 +256,5 @@ mod tests {
         assert!(note.contains("at most 200 tokens"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:16 EST | Date: 2026-12-25

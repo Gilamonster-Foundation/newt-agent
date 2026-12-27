@@ -109,19 +109,34 @@ impl<'a> TurnClaims<'a> {
         report.set_notices(&root, notices);
     }
 
+    #[cfg(test)]
     pub(crate) fn observed_report(
         &self,
         workspace: &str,
         scope: &crate::Scope<String>,
         prose: &str,
     ) -> String {
+        self.model_report(workspace, scope, prose, false)
+            .expect("full report always includes the empty state")
+    }
+
+    /// Decide under the lock that rendered the report. Even when a small
+    /// window omits an empty envelope, the canonical report stays pinned.
+    pub(crate) fn model_report(
+        &self,
+        workspace: &str,
+        scope: &crate::Scope<String>,
+        prose: &str,
+        omit_empty: bool,
+    ) -> Option<String> {
         let root = match root(workspace, self.session) {
             Ok(root) => root,
-            Err(error) => return error,
+            Err(error) => return Some(error),
         };
         let mut report = self.report.lock().expect("report state");
         report.bind(&root, scope);
-        report.render(&root, scope, prose)
+        let rendered = report.render(&root, scope, prose);
+        (!omit_empty || !report.factless).then_some(rendered)
     }
 
     pub(crate) fn annotate(
@@ -151,3 +166,5 @@ impl<'a> TurnClaims<'a> {
         )
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:57 EST | Date: 2026-12-25
