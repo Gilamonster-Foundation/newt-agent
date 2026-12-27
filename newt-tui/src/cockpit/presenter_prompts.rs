@@ -27,7 +27,7 @@ fn set_size(cols: u16, rows: u16) {
     assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
 }
 
-fn resize(p: &mut Presenter, cols: u16, rows: u16) {
+pub(super) fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     set_size(cols, rows);
     tests_pty::signal_winch(std::process::id());
     let end = Instant::now() + Duration::from_secs(2);
@@ -1111,4 +1111,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:15 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:19 EST | Date: 2026-12-27
