@@ -20,6 +20,7 @@ pub mod permission_challenge;
 pub mod permissions;
 pub mod posture;
 pub mod preset;
+pub mod tool_filter;
 
 pub use caveats::{permits_path, CaveatsExt, CountBoundExt, ScopeExt};
 pub use permissions::{
@@ -28,3 +29,5 @@ pub use permissions::{
     BOUND_REASON_PREFIX,
 };
 pub use preset::{CaveatProfile, NamedPermissionPreset, ScopeKeyword, ScopeSpec};
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
