@@ -1,4 +1,4 @@
-use super::*;
+use newtui::layout::{ModalSize, SizeKey, FILL, MIN_ROWS};
 
 const KEYS: [SizeKey; 7] = [
     SizeKey::Grow,
@@ -126,3 +126,5 @@ fn to_sets_the_height_floors_at_the_minimum_and_leaves_zoom() {
     assert!(!zoomed.zoomed());
     assert_eq!(zoomed.requested(), 10);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27
