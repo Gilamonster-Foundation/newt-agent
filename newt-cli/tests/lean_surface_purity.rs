@@ -14,7 +14,8 @@
 //! bump and pass on a real regression — and committing one would also put an
 //! operator's paths and hostnames into a public repo. What is *invariant* about
 //! the lean surface is the shape of the bytes: **no cursor control, no erase, no
-//! alternate screen, no mouse tracking**, on every non-rich configuration.
+//! alternate screen, no mouse tracking, no keyboard negotiation** on every
+//! non-rich configuration.
 //!
 //! Structural claims that ARE deterministic (wrapping math, prompt-token
 //! expansion, footer-mode resolution) are pinned as pure unit tests in
@@ -68,6 +69,18 @@ const FORBIDDEN: &[(&str, &[&[u8]])] = &[
         ],
     ),
     ("scroll region", &[b"\x1b[r", b"\x1bM", b"\x1bD"]),
+    // #1416. Detect the probe itself, even when a pipe never answers it.
+    (
+        "keyboard negotiation",
+        &[
+            b"\x1b[?u",
+            b"\x1b[c",
+            b"\x1b[>1u",
+            b"\x1b[<1u",
+            b"\x1b[>4;2m",
+            b"\x1b[>4;0m",
+        ],
+    ),
 ];
 
 /// One lean configuration: how it is invoked, and under what environment.
@@ -254,3 +267,5 @@ async fn run_lean(bin: &Path, case: &Case) -> Vec<u8> {
         .expect("collect newt output");
     output.stdout
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:18 EST | Date: 2026-12-26
