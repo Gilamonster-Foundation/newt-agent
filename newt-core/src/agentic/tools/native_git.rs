@@ -221,7 +221,10 @@ fn approve_network_read_with(
         harness_bound: true,
     };
     match gate.ask_dependency_fetch(&prepared, &request) {
-        PermissionDecision::Allow(granted) if prepared.leq(&granted) => {
+        PermissionDecision::Allow(granted)
+            if prepared.leq_at(&granted, crate::session_generation::current()) =>
+        {
+            prepared = prepared.meet(&granted);
             // Only consent can reach discovery's host subprocess, and discovery
             // authenticates Git before its first exec. The prompt covers Git's
             // http(s) helpers; SSH hardening is unchanged.
@@ -230,7 +233,7 @@ fn approve_network_read_with(
                 // The exact helper paths were unknown before consent. Reuse the
                 // non-interactive gate refresh to enforce preset/delegation bounds
                 // on them, retaining only this invocation's prepared authority.
-                if !matches!(gate.refresh_caveats(&prepared), PermissionDecision::Allow(bounded) if prepared.leq(&bounded))
+                if !matches!(gate.refresh_caveats(&prepared), PermissionDecision::Allow(bounded) if prepared.leq_at(&bounded,crate::session_generation::current()))
                 {
                     return Err("denied: Git transport helpers exceed the session's authority ceiling. No network command ran.".into());
                 }
@@ -6492,3 +6495,5 @@ mod governed_push_tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25

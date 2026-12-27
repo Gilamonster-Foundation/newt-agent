@@ -1165,7 +1165,10 @@ fn bridle_registry(
             shell
         }
     };
-    agent_bridle::Registry::builder().tool(shell).build()
+    agent_bridle::Registry::builder()
+        .generation(crate::session_generation::current())
+        .tool(shell)
+        .build()
 }
 
 /// #1176: should an about-to-run command be shadow-recorded? Exactly when it
@@ -4816,4 +4819,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

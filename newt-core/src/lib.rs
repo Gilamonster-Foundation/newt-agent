@@ -95,6 +95,7 @@ pub mod lifecycle;
 /// Generic agent lifecycle events — the seam integrations subscribe to.
 pub mod loop_watch;
 pub mod markup;
+pub mod session_generation;
 /// MCP config surface — moved to the `newt-mcp-config` crate; re-exported
 /// here so existing `newt_core::mcp::*` consumers keep compiling. The three
 /// modules are re-exported individually (not the crate alias) because
@@ -445,4 +446,4 @@ mod test_chat_ctx {
     include!("../tests/support/chat_ctx.rs");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
