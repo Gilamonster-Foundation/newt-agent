@@ -35,6 +35,18 @@ pub(super) fn creation_failure_hint(
         return None;
     }
     let words = standalone_git_words(source)?;
+    // #3754. Do not treat a process exit status as proof of a missing
+    // capability. A stash may already have taken effect before failing.
+    if words == ["git", "stash"]
+        && ["stdout", "stderr"].iter().all(|key| {
+            envelope
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v.trim().is_empty())
+        })
+    {
+        return Some("\nGit gave no diagnostic. Check `git status` and `git stash list` before retrying. Ask the operator to inspect the checkout if the state is unclear.");
+    }
     // Admission allows only -C before the subcommand, not config overrides.
     let mut global = words.iter().skip(1);
     let mut word = global.next()?;
@@ -108,6 +120,55 @@ fn revision_oid(cwd: &Path, revision: &str, read: &crate::Scope<String>) -> Opti
         &held,
     )
     .ok()
+}
+
+/// #3754. A detached task has no branch-derived metadata grant. Ask
+/// before running Git, while the normal workspace and command limits apply.
+/// A compound command, a different gitdir and a raw commit get no request.
+pub(super) fn metadata_requests(
+    mut declared: Vec<PermissionRequest>,
+    source: &str,
+    workspace: &str,
+    brokered: bool,
+    authority: &Caveats,
+) -> Vec<PermissionRequest> {
+    if !newt_policy::caveats::permits_path(&authority.fs_write, workspace) {
+        return declared;
+    }
+    let Some(words) = standalone_git_words(source) else {
+        return declared;
+    };
+    let commit = match words.as_slice() {
+        [git, verb, ..] if git == "git" && verb == "commit" && brokered => true,
+        [git, verb, flag, ..]
+            if git == "git"
+                && verb == "restore"
+                && matches!(flag.as_str(), "--worktree" | "-W") =>
+        {
+            false
+        }
+        _ => return declared,
+    };
+    let reason = if commit {
+        "Record the reviewed commit in this worktree's Git metadata and object store"
+    } else {
+        "Lock the worktree index while Git restores the requested files"
+    };
+    for target in crate::git_hardening::linked_git_write_targets(Path::new(workspace), commit) {
+        let kind = DenialKind::FsWrite;
+        if newt_policy::caveats::permits_path(&authority.fs_write, &target) {
+            continue;
+        }
+        declared.retain(|r| r.kind != kind || r.target != target);
+        declared.push(PermissionRequest {
+            tool: "run_command".into(),
+            kind,
+            target,
+            reason: format!("{reason} for {source:?}"),
+            harness_bound: true,
+        });
+    }
+    declared
 }
 
 /// Literal standalone Git argv, shared by advisory notices and task recording.
@@ -1266,3 +1327,24 @@ mod command_cwd_tests;
 #[cfg(test)]
 #[path = "../tools_tests/worktree_detect.rs"]
 mod detect_tests;
+
+/// #3754. Explain an empty, unsuccessful stash result without attributing
+/// it to a permission denial. A real diagnostic still stands on its own.
+#[test]
+fn an_empty_failed_stash_result_offers_a_diagnostic() {
+    let hint = |command: &str, code: i32, err: &str| {
+        creation_failure_hint(
+            command,
+            &serde_json::json!({"exit_code":code,"stderr":err,"stdout":""}),
+            ".",
+            &crate::Scope::none(),
+        )
+    };
+    let line = hint("git stash", 1, "").unwrap();
+    assert!(line.contains("git status") && !line.contains("denied"));
+    assert!(hint("git stash", 0, "").is_none());
+    assert!(hint("git stash", 1, "note").is_none());
+    assert!(hint("git stash && git status", 1, "").is_none());
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26

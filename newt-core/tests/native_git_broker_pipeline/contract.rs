@@ -9,6 +9,9 @@ mod diagnostics;
 mod pr_merge;
 #[path = "pre_push.rs"]
 mod pre_push;
+#[cfg(target_os = "linux")]
+#[path = "rebase.rs"]
+mod rebase;
 #[path = "contract_removal.rs"]
 mod removal;
 #[path = "contract_siblings.rs"]
@@ -78,6 +81,11 @@ pub fn run() {
         .build()
         .unwrap()
         .block_on(async {
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|arg| arg == "--git-in-progress") {
+                rebase::run().await;
+                return;
+            }
             if std::env::args().any(|arg| arg == "--review-git-loop") {
                 review_git_loop().await;
                 changed_script_during_review().await;
@@ -96,6 +104,8 @@ pub fn run() {
                 detached_branch_wrappers().await;
                 removal::run().await;
                 siblings::run().await;
+                #[cfg(target_os = "linux")]
+                rebase::run().await;
                 for wrapper in [false, true] {
                     creation_and_security(wrapper).await;
                 }
@@ -1232,4 +1242,4 @@ async fn diff3_child_precedes_redirect() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26

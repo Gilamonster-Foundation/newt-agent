@@ -5334,6 +5334,9 @@ async fn execute_authorized_tool(
             };
             let git_shell_caveats = dispatch_caveats_for_git_shell(cmd, commit_workspace, &invocation_caveats);
             let commit_broker_used = commit_broker.is_some();
+            let filesystem_requests = worktree::metadata_requests(
+                filesystem_requests,cmd,commit_workspace,commit_broker_used,&git_shell_caveats,
+            );
             let ref_move = commit_requested
                 .then(|| {
                     crate::git_hardening::own_branch_for_commit_ref_move(std::path::Path::new(
@@ -7094,4 +7097,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:28 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
