@@ -1090,12 +1090,8 @@ pub(super) const BASE_TOOL_NAMES: &[&str] = &[
     "request_permissions",
 ];
 
-/// Every tool newt can dispatch by name — the base tools plus every registered
-/// one — DERIVED from [`BASE_TOOL_NAMES`] + [`EXTENDED_TOOL_REGISTRY`] so it can
-/// never drift from the advertised set. Single source of truth for
-/// [`is_hallucination`] (which names are real) and [`nearest_tool_name`]
-/// (suggestion candidates). MCP `server__tool` names contain `__` and are
-/// matched separately.
+/// Built-in names for [`is_hallucination`] and [`nearest_tool_name`].
+/// The turn checks its bound user tools separately. MCP names use `__`.
 pub(super) static ALL_TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     BASE_TOOL_NAMES
         .iter()
@@ -1167,8 +1163,6 @@ pub(crate) fn is_hallucination(tool_name: &str, args: &serde_json::Value) -> boo
     if tool_name.contains("__") {
         return false;
     }
-    // #894: derived from BASE_TOOL_NAMES + EXTENDED_TOOL_REGISTRY, so it can
-    // never drift from the advertised set.
     !ALL_TOOL_NAMES.contains(&tool_name)
         && !crate::agentic::shepherd::verdict_call::offered_as(tool_name)
 }
@@ -1454,3 +1448,5 @@ pub(super) fn unknown_tool_message(name: &str) -> String {
         ),
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:23 EST | Date: 2026-12-27
