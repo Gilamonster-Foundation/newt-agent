@@ -5,7 +5,6 @@ use super::super::content_spill::{self, SpillStore};
 use super::super::display::ToolPresentation;
 #[cfg(any(test, feature = "confine"))]
 use super::denial_recovery_hint;
-use super::live_output::{LiveOutputRelay, LiveOutputSession};
 use super::output_budget::{
     self, cap_model_output, cap_model_output_with_handle, max_output_tokens, output_head_tokens,
 };
@@ -14,6 +13,7 @@ use super::{
 };
 #[cfg(feature = "confine")]
 use super::{permission_granted_result, requests_are_replay_safe};
+use crate::agentic::{LiveOutputRelay, LiveOutputSession};
 use crate::ExecOutcome;
 #[cfg(feature = "confine")]
 use newt_policy::permissions::PermissionDecision;
@@ -1250,7 +1250,7 @@ pub(super) fn exec_floor_permits(
 pub(super) async fn dispatch_bridled_shell(
     args: serde_json::Value,
     caveats: &newt_policy::caveats::Caveats,
-    sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    sink: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
     let wall = command_wall(
         args.get("cmd")
@@ -1280,7 +1280,7 @@ pub(super) async fn dispatch_bridled_build_shell(
     source: &str,
     cwd: &std::path::Path,
     request: &crate::confined_exec::ExecRequest,
-    sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    sink: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
     wall: std::time::Duration,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
@@ -1324,7 +1324,7 @@ pub(super) async fn dispatch_bridled_build_shell(
 pub(super) async fn dispatch_bridled_shell_with_floor(
     mut args: serde_json::Value,
     caveats: &newt_policy::caveats::Caveats,
-    sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    sink: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     strength_floor: Option<agent_bridle::EnforcementFloor>,
     execution_lease: Option<std::sync::Arc<dyn Send + Sync>>,
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
@@ -1556,7 +1556,7 @@ pub(super) async fn exec_confined_command(
     permission_gate: &mut Option<&mut dyn PermissionGate>,
     tool_offload: bool,
     spill_store: Option<&dyn SpillStore>,
-    live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     presentation: &mut dyn ToolPresentation,
     command_budget: crate::RunCommandBudget,
 ) -> (String, ExecOutcome) {
@@ -1572,7 +1572,7 @@ pub(super) async fn exec_confined_command(
         permission_gate,
         tool_offload,
         spill_store,
-        live_tool_output,
+        live_output,
         presentation,
         CommandGuard::default(),
         &mut None,
@@ -1637,7 +1637,7 @@ pub(super) async fn exec_confined_command_with_broker(
     permission_gate: &mut Option<&mut dyn PermissionGate>,
     tool_offload: bool,
     spill_store: Option<&dyn SpillStore>,
-    live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     presentation: &mut dyn ToolPresentation,
     guard: CommandGuard,
     // #2636 finding 1 / #2681: typed signal for a structured pre-exec denial
@@ -1755,7 +1755,7 @@ pub(super) async fn exec_confined_command_with_broker(
         {
             presentation.preview(notice, 1);
         }
-        let mut live = LiveOutputSession::start(live_tool_output);
+        let mut live = LiveOutputSession::start(live_output);
         let run = host_shell_dispatch(
             route,
             if route == ShellRoute::BashSh {
@@ -1810,7 +1810,7 @@ pub(super) async fn exec_confined_command_with_broker(
         permission_gate,
         tool_offload,
         spill_store,
-        live_tool_output,
+        live_output,
         presentation,
         guard,
         pre_exec_missing,
@@ -1835,7 +1835,7 @@ async fn exec_bridled(
     _permission_gate: &mut Option<&mut dyn PermissionGate>,
     _tool_offload: bool,
     _spill_store: Option<&dyn SpillStore>,
-    _live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    _live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     _presentation: &mut dyn ToolPresentation,
     _guard: CommandGuard,
     _pre_exec_missing: &mut Option<Vec<PermissionRequest>>,
@@ -1866,7 +1866,7 @@ async fn exec_bridled(
     permission_gate: &mut Option<&mut dyn PermissionGate>,
     tool_offload: bool,
     spill_store: Option<&dyn SpillStore>,
-    live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     presentation: &mut dyn ToolPresentation,
     guard: CommandGuard,
     pre_exec_missing: &mut Option<Vec<PermissionRequest>>,
@@ -2007,7 +2007,7 @@ async fn exec_bridled(
             dispatch_bridled_shell_with_floor(
                 dispatch_args.clone(),
                 caveats,
-                live_tool_output.clone(),
+                live_output.clone(),
                 floor,
                 execution_lease.clone(),
                 command_broker.clone(),
@@ -2184,7 +2184,7 @@ async fn exec_bridled(
                             let retried = match dispatch_bridled_shell_with_floor(
                                 dispatch_args,
                                 &widened,
-                                live_tool_output,
+                                live_output,
                                 None,
                                 execution_lease.clone(),
                                 command_broker,
@@ -2727,7 +2727,7 @@ async fn drain_host_pipe<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     output: &mut Vec<u8>,
     live: Option<std::sync::Arc<LiveOutputRelay>>,
-    stream: crate::agentic::ToolOutputStream,
+    stream: crate::agentic::LiveOutputStream,
 ) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt as _;
 
@@ -3046,13 +3046,13 @@ where
                 stdout,
                 &mut out,
                 live.clone(),
-                crate::agentic::ToolOutputStream::Stdout
+                crate::agentic::LiveOutputStream::Stdout
             ),
             drain_host_pipe(
                 stderr,
                 &mut err,
                 live,
-                crate::agentic::ToolOutputStream::Stderr
+                crate::agentic::LiveOutputStream::Stderr
             ),
         )?;
         wait.await
@@ -3262,13 +3262,13 @@ async fn supervise_windows_shell(
                 stdout,
                 &mut out,
                 live.clone(),
-                crate::agentic::ToolOutputStream::Stdout
+                crate::agentic::LiveOutputStream::Stdout
             ),
             drain_host_pipe(
                 stderr,
                 &mut err,
                 live,
-                crate::agentic::ToolOutputStream::Stderr
+                crate::agentic::LiveOutputStream::Stderr
             ),
         )?;
         Ok::<_, std::io::Error>(status)
@@ -4815,3 +4815,5 @@ mod route_selection_tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
