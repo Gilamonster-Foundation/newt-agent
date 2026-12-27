@@ -1886,6 +1886,34 @@ pub(crate) fn ask_choice(ask: Ask<'_>, definition: &InteractionDefinition) -> Op
     }
 }
 
+/// Deny or one allow, nothing longer-lived. `Some("allow")` only on the allow key.
+pub(crate) fn ask_once(
+    ask: crate::settings_form::Ask<'_>,
+    question: &str,
+    allow: &'static str,
+) -> Option<String> {
+    use newt_interaction::SemanticRole::{Allow, Deny};
+    use newt_policy::permissions::ChoiceSpec;
+    let form = crate::permissions::choice_form(
+        question,
+        &[
+            ChoiceSpec {
+                id: "deny",
+                label: "Deny",
+                key: "n",
+                role: Deny,
+            },
+            ChoiceSpec {
+                id: "allow",
+                label: allow,
+                key: "y",
+                role: Allow,
+            },
+        ],
+    );
+    crate::settings_form::ask_choice(ask, &form.definition)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
