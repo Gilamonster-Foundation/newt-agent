@@ -488,6 +488,10 @@ impl Guard<'_, '_> {
     }
 }
 impl PermissionGate for Guard<'_, '_> {
+    fn session_clock(&self) -> Option<newt_policy::generation::SessionClock> {
+        self.inner.as_deref().and_then(|gate| gate.session_clock())
+    }
+
     fn refresh_caveats(&mut self, baseline: &Caveats) -> PermissionDecision {
         let decision = self.inner.as_deref_mut().map_or_else(
             || PermissionDecision::Allow(baseline.clone()),
@@ -1347,4 +1351,4 @@ fn an_empty_failed_stash_result_offers_a_diagnostic() {
     assert!(hint("git stash && git status", 1, "").is_none());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:13 EST | Date: 2026-12-26

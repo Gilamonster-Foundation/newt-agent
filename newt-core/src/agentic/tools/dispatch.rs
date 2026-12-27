@@ -455,6 +455,39 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
     disposition: PromptDisposition,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<Option<String>> {
+    // Check the live session before even predicting a presentation. In
+    // particular, file tools cannot use a copy of a grant after revocation.
+    use newt_policy::CaveatsExt as _;
+    let clock = collab
+        .permission_gate
+        .as_deref()
+        .and_then(|gate| gate.session_clock())
+        .or_else(crate::session_generation::clock);
+    let generation = clock.as_ref().map_or(0, |clock| clock.current());
+    if !caveats.permits_generation(generation) {
+        let refusal = "capability denied: the permission belongs to an expired session generation";
+        display.call_for(
+            collab.invocation.map(|call| call.occurrence()),
+            name,
+            "permission expired",
+        );
+        if let Some(slot) = collab
+            .execution
+            .or_else(|| collab.invocation.map(|call| call.execution_slot()))
+        {
+            let _ = slot.set(crate::ExecOutcome::Denied);
+        }
+        if let Some(call) = collab.invocation {
+            call.observe(
+                refusal,
+                Some(crate::ExecOutcome::Denied),
+                collab.spill_store,
+            )?;
+        }
+        display.execution(Some(crate::ExecOutcome::Denied));
+        display.result(refusal);
+        return Ok(Some(refusal.into()));
+    }
     // Prediction and execution share the same call-local cwd projection; the
     // original model arguments still reach the invocation/audit boundary.
     let presentation_args = shell::command_args_with_default_cwd(
@@ -530,6 +563,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
             caveats,
             Box::pin(execution),
         );
+        let execution = crate::session_generation::scope(clock, execution);
         tokio::pin!(execution);
         tokio::select! {
             biased;
@@ -653,4 +687,4 @@ mod stack_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:09 EST | Date: 2026-12-27

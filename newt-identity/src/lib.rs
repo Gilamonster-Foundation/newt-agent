@@ -162,6 +162,13 @@ pub fn enforced_caveats(key: &AgentKey) -> Result<Caveats, IdentityError> {
     Ok(key.cert().metadata.caveats.clone())
 }
 
+/// Verify a session grant against the caller's live generation. Never take
+/// the generation from the key or from an untrusted request.
+pub fn enforced_caveats_at(key: &AgentKey, generation: u64) -> Result<Caveats, IdentityError> {
+    key.cert().verify_at(generation)?;
+    Ok(key.cert().metadata.caveats.clone())
+}
+
 /// Build the signed metadata for a session key. `issued_at` is a *claim* in a
 /// signed cert (never a coordination primitive), so wall-clock is appropriate.
 fn meta(role: &str, caveats: Caveats) -> AgentMetadata {
@@ -345,6 +352,20 @@ mod tests {
     }
 
     #[test]
+    fn generation_scoped_operating_key_needs_the_current_session() {
+        let dir = TempDir::new().unwrap();
+        let root = session_root(&fresh_user(&dir));
+        let wanted = Caveats {
+            valid_for_generation: newt_core::Scope::only([11]),
+            ..preset_caveats(PermissionPreset::WorkspaceDev)
+        };
+        let key = attenuate(&root, &wanted).unwrap();
+        assert!(enforced_caveats(&key).is_err());
+        assert_eq!(enforced_caveats_at(&key, 11).unwrap(), wanted);
+        assert!(enforced_caveats_at(&key, 12).is_err());
+    }
+
+    #[test]
     fn operating_key_cannot_widen() {
         // The headline ocap property: a key holding workspace-dev authority
         // cannot delegate FULL access — attenuation is structural, so a
@@ -488,3 +509,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
