@@ -120,7 +120,6 @@ mod live_spill;
 #[cfg(all(test, unix, feature = "rich-tui"))]
 mod panel_raw_mode_pty_test;
 mod permissions;
-#[cfg(feature = "rich-tui")]
 mod presentation;
 mod prompt;
 /// §6.5 — the PTY regression proof that a permission prompt stays VISIBLE when
@@ -10886,4 +10885,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26

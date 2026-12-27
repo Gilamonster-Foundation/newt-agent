@@ -76,9 +76,17 @@ pub(crate) fn resolve_gutter_setting() -> Option<u16> {
         .or(Some(DEFAULT_DRAFT_INDENT))
 }
 
-/// Resolve the configured footer mode: `NEWT_FOOTER` env > `[tui].footer` > `Auto`.
+/// An explicit Stream launch also uses the plain prompt template. Other
+/// presentations honor the footer override and the operator's configuration.
 pub(crate) fn footer_mode() -> newt_core::FooterMode {
     use newt_core::FooterMode;
+    #[cfg(feature = "rich-tui")]
+    if matches!(
+        crate::presentation::Presentation::requested(),
+        Some(crate::presentation::Presentation::Stream(_))
+    ) {
+        return FooterMode::Off;
+    }
     if let Ok(v) = std::env::var("NEWT_FOOTER") {
         match v.to_lowercase().as_str() {
             "off" | "plain" | "0" | "false" => return FooterMode::Off,
@@ -467,4 +475,4 @@ mod reads_do_not_publish {
     }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26

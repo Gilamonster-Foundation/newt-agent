@@ -42,6 +42,7 @@ const TURN_METRICS: &str = " 32 in / 12 out · ~$0.0440";
 #[derive(Clone, Copy, Debug)]
 enum Surface {
     Lean,
+    ExplicitStream,
     Dumb,
     Short,
     #[cfg(feature = "rich-tui")]
@@ -64,6 +65,10 @@ impl Surface {
             Self::Lean => {
                 cmd.env("NEWT_FOOTER", "off").env("NEWT_NO_COCKPIT", "1");
             }
+            Self::ExplicitStream => {
+                cmd.env("NEWT_FOOTER", "on")
+                    .env("NEWT_TUI_PRESENTATION", "stream");
+            }
             Self::Dumb | Self::Short => {
                 cmd.env("NEWT_FOOTER", "on");
                 #[cfg(feature = "rich-tui")]
@@ -85,7 +90,7 @@ impl Surface {
 
     fn ready_marker(self) -> &'static str {
         match self {
-            Self::Lean | Self::Dumb | Self::Short => LEAN_READY,
+            Self::Lean | Self::ExplicitStream | Self::Dumb | Self::Short => LEAN_READY,
             #[cfg(feature = "rich-tui")]
             // The classic editor exists only between turns. In the cockpit
             // this hint follows the turn flag, not whether ReadLine is pending:
@@ -98,7 +103,7 @@ impl Surface {
         let cockpit = screen.contains("\x1b[?7l"); // Presenter::open disables wrap.
         assert!(!screen.contains("cockpit unavailable"), "{screen:?}");
         match self {
-            Self::Lean | Self::Dumb | Self::Short => {
+            Self::Lean | Self::ExplicitStream | Self::Dumb | Self::Short => {
                 assert!(
                     screen.contains(LEAN_READY),
                     "lean editor missing: {screen:?}"
@@ -295,7 +300,7 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             cmd.arg("--mono");
         }
         let mut child = cmd
-            .args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+            .args(["--no-splash", "--no-prompt-for-permissions"])
             .arg("--config")
             .arg(config)
             .env("TERM", "xterm-256color")
@@ -333,6 +338,7 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             assert_eq!(text.matches(expected).count(), 1, "{text}");
         }
         for excluded in [
+            "newt --resume ",
             "F6 history",
             "F7 plan",
             "Session ready",
@@ -362,7 +368,7 @@ fn terminal_command(
     // ambient helper/reporting connection, proxy, permission bypass or input
     // mode reaches the child. Child-only; sibling tests keep their environment.
     common::isolate(&mut cmd, root);
-    cmd.args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+    cmd.args(["--no-splash", "--no-prompt-for-permissions"])
         .arg("--config")
         .arg(config)
         .env("NEWT_DISABLE_OCAP", "0")
@@ -412,6 +418,7 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
     let pty = Pty::open_with_cursor_reply(1, 1);
     let baseline = seed_baseline(&pty, false);
     let child = terminal_command(Surface::Cockpit, root.path(), &config, &pty)
+        .arg("--ephemeral")
         .spawn()
         .unwrap();
     let ready = pty.wait_for_screen(Surface::Cockpit.ready_marker(), BUDGET);
@@ -432,10 +439,52 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
         "ready={ready}, skipped={skipped}, exit={status:?}: {screen:?}"
     );
     assert!(!screen.contains("Startup failed"), "{screen:?}");
+    assert!(!screen.contains("newt --resume "), "{screen:?}");
     Surface::Cockpit.assert_selected(&screen);
     assert_eq!(restored, baseline);
 }
 
+/// Ground the in-memory resume resolver in two real CLI launches. Switch to
+/// an older conversation, then use the printed command without another turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn exit_command_reopens_the_active_conversation() {
+    let (_server, root, config) = provider_fixture().await;
+    let store =
+        newt_core::ConversationStore::new(root.path().join(".newt"), root.path(), 0).unwrap();
+    let id = store.create("Earlier work", None).unwrap();
+    store.append_turn(&id, "Question", "RESUME_MARKER").unwrap();
+    store.create("Later work", None).unwrap();
+
+    let mut args = Vec::<String>::new();
+    for _ in 0..2 {
+        let pty = Pty::open();
+        let child = terminal_command(Surface::Lean, root.path(), &config, &pty)
+            .args(&args)
+            .spawn()
+            .unwrap();
+        if args.is_empty() && pty.wait_for_screen(LEAN_READY, BUDGET) {
+            pty.type_in("/resume Earlier work\r");
+        }
+        let ready = pty.wait_for_screen_after("RESUME_MARKER", LEAN_READY, BUDGET);
+        let mut screen = pty.screen();
+        if ready {
+            pty.type_in("\x04");
+        }
+        let status = wait_for_exit(child, ready).await;
+        screen.push_str(&pty.screen_to_eof());
+        assert!(status.is_some_and(|s| s.success()), "{screen:?}");
+        let command = screen.trim_end().lines().last().unwrap().trim();
+        assert_eq!(command, format!("newt --resume {id} code ."));
+        args = command
+            .split_whitespace()
+            .skip(1)
+            .map(String::from)
+            .collect();
+    }
+}
+
+/// Ground terminal restoration and the saved conversation ID on every surface.
 async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
     let (server, root, config) = provider_fixture().await;
     let pty = if resize_editor {
@@ -530,7 +579,9 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
             // Enter completes rather than submits. Paste the complete command
             // so Enter is a submission, just as an operator's full-line paste.
             match surface {
-                Surface::Lean | Surface::Dumb | Surface::Short => pty.type_in("/exit\r"),
+                Surface::Lean | Surface::ExplicitStream | Surface::Dumb | Surface::Short => {
+                    pty.type_in("/exit\r");
+                }
                 #[cfg(feature = "rich-tui")]
                 Surface::RichPerTurn | Surface::Cockpit => {
                     pty.type_in("\x1b[200~/exit\x1b[201~\r");
@@ -582,6 +633,21 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
     assert_eq!(
         restored, baseline,
         "{case}: /exit changed inherited termios"
+    );
+    // Ground the resume resolver in real terminal teardown. Only a saved
+    // conversation has an ID the next process can actually reopen.
+    let store =
+        newt_core::ConversationStore::new(root.path().join(".newt"), root.path(), 0).unwrap();
+    let saved = store.list().unwrap();
+    assert_eq!(saved.len(), usize::from(provider_turn), "{case}");
+    if let [conversation] = saved.as_slice() {
+        let command = format!("newt --resume {} code .", conversation.id);
+        assert!(screen.trim_end().ends_with(&command), "{case}: {screen:?}");
+    }
+    assert_eq!(
+        screen.matches("newt --resume ").count(),
+        saved.len(),
+        "{case}"
     );
 
     let requests = server.received_requests().await.expect("captured requests");
@@ -645,6 +711,14 @@ async fn operator_exit_after_a_provider_turn_preserves_full_termios() {
     }
 }
 
+/// #3805. A named Stream override used to fall through to Docked on
+/// a full-sized terminal. Force the footer on to check precedence too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn explicit_stream_turn_leaves_a_capable_terminal_unchanged() {
+    run_case(Surface::ExplicitStream, true, true, false).await;
+}
+
 /// #3805. Forcing a footer used to start a cockpit on a terminal without
 /// cursor support or space for the editor. Both still owe a complete turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -668,4 +742,4 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:39 EST | Date: 2026-12-26

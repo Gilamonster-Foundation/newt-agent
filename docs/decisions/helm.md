@@ -22,7 +22,7 @@ scheduler decisions, agent loop, context management and identity. Add no
 orchestrator, background monitor or evidence store. A link to an existing
 panel leaves Lookout and that panel enforces its own permissions.
 
-## What the source supports
+## Inventory before the change
 
 Paths and lines refer to the inventory revision above.
 
@@ -40,9 +40,8 @@ The old scheduler crate has retired. Plans continue through shepherd.
 
 ## Rules and their tests
 
-The Authority Register v1.0 supplies the laws below. Each planned test
-belongs to the step named in the table. A planned test provides no
-evidence until it runs.
+The Authority Register v1.0 supplies the laws below. Each row names
+the test that protects it and the step that introduces it.
 
 | Rule | Applicable laws | Regression test |
 | --- | --- | --- |
@@ -68,8 +67,18 @@ workspace coverage pass only exercises the core projection.
 3. Start a separate, persistent `newt` conversation under the same user.
    Send one message there. In **your sessions**, choose **attach** for
    that conversation. Send another message in the terminal and watch
-   the tab update. The terminal retains ownership. Avoid sending from
-   the tab when demonstrating observation.
+   the tab update. The terminal retains ownership. The tab starts
+   read-only unless the operator approved this hub for injection.
+4. Choose **Lookout** or open [the worker roster](http://127.0.0.1:8880/workers).
+   A pending decision links to the session that owns the offer. The
+   **Why** panel distinguishes a worker’s account from the harness
+   record and shows the source id beside each statement.
+
+An ordinary follow has no prompt form. To grant injection, follow the
+[signed approval steps](../../newt-web/README.md#follow-a-local-session).
+Open a fresh follow after granting approval. Revocation takes effect on
+the next submission. The original session can separately offer a
+decision to the web. Lookout itself cannot answer it.
 
 ### See two Dock instances mirror a conversation
 
@@ -82,6 +91,7 @@ command checks the narrower mirror grant separately.
 ```sh
 cargo test --manifest-path newt-mesh/Cargo.toml --lib dock_lifecycle_over_loopback_mesh -- --ignored --nocapture
 cargo test --manifest-path newt-mesh/Cargo.toml --lib a_mirror_scope_caller_can_read_but_never_inject
+cargo test --manifest-path newt-mesh/Cargo.toml --lib docked_host_serves_its_hub_over_an_uplink_and_accepts_no_inbound -- --ignored
 ```
 
 ### Run Shakedown
@@ -98,13 +108,37 @@ The harness starts a local server, a simulated model and headless
 Chromium. The mobile exercise sends a prompt and checks the rendered
 reply and diagram. A real backend or another machine is unnecessary.
 
+### Observe an ACP cancellation
+
+The worker accepts [ACP v1 text prompts](https://agentclientprotocol.com/protocol/prompt-turn).
+The [contract fixture](../../spec/acp-v1.json) shows an exchange.
+Use an absolute workspace directory and the session id returned by
+`session/new`. A `session/cancel` notification requests cancellation.
+The original prompt gets its stop reason when the turn actually ends.
+The client may receive a final text update before a normal stop.
+
+Open Lookout and refresh **Recent ACP activity**. Each status cites the
+existing event journal. A long cancellation stays pending while the
+turn driver waits for its worker. Each state contains only the session
+id and the observation. Prompt text and replies stay out of the journal.
+An absent journal or broken chain cannot confirm termination.
+
+If you set `NEWT_WEB_STATE_DIR`, explicitly point both the worker and
+newt-web to the same `NEWT_EVENT_JOURNAL` file to see activity there.
+An empty journal setting disables this view. The older coding commands
+use separate sessions and keep their own dispatch contract.
+
+```sh
+cargo test -p newt-acp-worker --test acp_tests initialize_matches_supported_methods
+cargo test -p newt-acp-worker --test acp_v1
+```
+
 ## Evidence and limits
 
 | Status | Scope | Gate |
 | --- | --- | --- |
-| Verified in source | Scratch and follow tabs, single-writer ownership, signed mesh grants and both dial directions | `newt-web.yml`, `newt-web-drive.yml`, `mesh-integration.yml`. The loopback lifecycle exercise runs in the full mesh tier. |
-| Simulated | Shakedown Markdown and diagram rendering and the mobile prompt flow | `newt-web/tests/headless/cockpit.spec.mjs` under `newt-web.yml` |
-| Unsupported today | Combined roster, per-session evidence, enforced mirror-only follow, remote attention, typed transport outcomes and confirmed ACP cancellation | C1 through C5 need their own checks before promotion. |
-| Outside this decision | Roster submissions, automatic acceptance of proposals, OpenAB, a terminal twin and full IDE compatibility | Untrusted remote workers remain blocked on `b1-os-isolation`. A local exercise makes no deployment or external adapter claim. |
+| Verified | Local liveness and attention, read-only follows, signed grants and revocation, cited turn and offer evidence, typed Dock outcomes, ACP cancellation states and journal checks | Core, standalone web and mesh tests, ACP contract tests. The direct and uplink transport exercises use loopback and disposable identities. |
+| Simulated | Shakedown checks Lookout links, Markdown, diagrams and the mobile prompt flow. The ACP fixture holds an inference job open until the test releases it. | `newt-web/tests/headless/cockpit.spec.mjs` and `newt-acp-worker/tests/acp_v1.rs` |
+| Unsupported | Untrusted remote workers, submissions from Lookout, automatic acceptance of proposals, remote cancellation over Dock, HTTP evidence, OpenAB, a terminal twin and full IDE compatibility | Untrusted workers remain blocked on `b1-os-isolation`. ACP text sessions cannot run tools or accept MCP servers. A local exercise makes no deployment or external adapter claim. |
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:25 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26
