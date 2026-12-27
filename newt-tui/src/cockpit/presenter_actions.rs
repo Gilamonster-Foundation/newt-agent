@@ -1,10 +1,12 @@
 //! #3792. Ground the keyboard route and single scrollback handoff in a
 //! disposable real terminal. The action feed is local and deterministic.
 use super::*;
-use crate::cockpit::test_tty::TestTty;
+use crate::cockpit::test_tty::{modes_equal, termios_of, TestTty};
 use crate::completed_spill::CompletedSpillArchive;
 use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
 
+/// #3806. Docked keeps the same subject, plan, draft and status while
+/// tools stream into history and an earlier result is being inspected.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_actions_hold_the_draft_and_commit_once() {
@@ -12,10 +14,37 @@ fn rich_actions_hold_the_draft_and_commit_once() {
 }
 
 pub(crate) fn rich_actions_case() {
+    use newt_core::StepLedger;
+
     let tty = TestTty::for_session();
+    let before = termios_of(0);
     let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
     presenter.begin_session(false).unwrap();
     assert_eq!((presenter.screen.cols, presenter.screen.rows), (80, 24));
+    presenter
+        .handle_request(SurfaceRequest::Startup(Signal::Configure {
+            sticky: false,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Never,
+        }))
+        .unwrap();
+    presenter
+        .handle_request(SurfaceRequest::SetRuntimeContext {
+            model: "fixture-model".into(),
+            endpoint: String::new(),
+            gauge: Some((128, Some(1024))),
+            session: "Investigate build".into(),
+        })
+        .unwrap();
+    let ledger = Arc::new(newt_core::SessionStepLedger::default());
+    ledger.set_plan(&["Build".into(), "Verify".into()]);
+    presenter
+        .handle_request(SurfaceRequest::Startup(Signal::Plan(
+            crate::cockpit::session::plan::reader(ledger.clone()),
+        )))
+        .unwrap();
     let archive = Arc::new(CompletedSpillArchive::default());
     presenter
         .handle_request(SurfaceRequest::SetSpillArchive(archive.clone()))
@@ -41,23 +70,65 @@ pub(crate) fn rich_actions_case() {
     };
     first.complete(result(101), &"an earlier failure\n".repeat(28), None);
     retry.start(2);
-    retry.write(2, ToolOutputStream::Stdout, b"retry in progress\n");
+    let write_progress = |bytes: &[u8]| retry.write(2, ToolOutputStream::Stdout, bytes);
+    write_progress(b"retry in progress\n");
     // Ratatui can skip blanks with cursor motion. Inspect the completed
     // terminal grid rather than searching the encoded updates for prose.
     let paint = |p: &mut Presenter| {
         let from = tty.painted().len();
         p.draw().unwrap();
-        assert!(tty.wait_for_painted_after(from, "\x1b[?2026l", Duration::from_secs(2)));
+        // A prior redraw can still be in the pty when we record the
+        // offset. Wait for this frame's own marker before reading the grid.
+        const FRAME: &str = "\x1b[0m\x1b[0m\x1b[0m\x1b[0m";
+        p.screen.tty.write_all(FRAME.as_bytes()).unwrap();
+        assert!(tty.wait_for_painted_after(from, FRAME, Duration::from_secs(2)));
         crate::interaction_view_pty_test::erasing_grid(&tty.painted(), 24).join("\n")
     };
     let live = paint(&mut presenter);
     assert!(live.contains("retry in progress"), "{live}");
+    let check_footer = |grid: &str, plan: &str, draft: &str| {
+        assert!(grid.contains(plan), "{grid}");
+        assert!(grid.contains("[Investigate build]"), "{grid}");
+        assert!(grid.contains(draft), "{grid}");
+        assert!(grid.find(plan) < grid.find("[Investigate build]"), "{grid}");
+        assert!(
+            grid.find("[Investigate build]") < grid.find(draft),
+            "{grid}"
+        );
+        assert!(
+            grid.lines().last().unwrap().contains("fixture-model"),
+            "{grid}"
+        );
+    };
+    check_footer(&live, "▼ Plan 0/2", "❯ keep draft");
+    tty.type_bytes(b"\x1b[18~\x1b[D\x1b");
+    presenter.poll_keys().unwrap();
+    ledger.advance();
+    write_progress(b"verifying results\n");
+    let folded = paint(&mut presenter);
+    check_footer(&folded, "▶ Plan 1/2", "❯ keep draft");
+    assert!(folded.contains("verifying results"), "{folded}");
     tty.type_bytes(b"\x1b[17~\x1b[Z\x1b[C");
     presenter.poll_keys().unwrap();
     let old = paint(&mut presenter);
     assert!(old.contains("an earlier failure"), "{old}");
     tty.type_bytes(b"\x1b[6~\r \x1b[200~do not submit\x1b[201~");
     presenter.poll_keys().unwrap();
+    assert_eq!(presenter.editor.draft(), "keep draft");
+    assert_eq!(presenter.queued.len(), 0);
+    // An approval borrows the same terminal while we are away from
+    // the draft. Its reply belongs to that question alone.
+    {
+        let window = newt_core::tty::Terminal::suspend_for_prompt_to(
+            presenter.screen.tty.try_clone().unwrap(),
+            newt_core::tty::TerminalTaker::PermissionAuthorization,
+        );
+        window.ask("Allow fixture? [y/N] ").unwrap();
+        tty.type_bytes(b"n\n");
+        presenter.poll_keys().unwrap();
+        assert_eq!(window.read_line().unwrap().trim_end(), "n");
+    }
+    assert!(presenter.session.as_ref().unwrap().inspecting());
     assert_eq!(presenter.editor.draft(), "keep draft");
     assert_eq!(presenter.queued.len(), 0);
     retry.complete(result(0), "42 passed", None);
@@ -71,6 +142,8 @@ pub(crate) fn rich_actions_case() {
     tty.type_bytes(b"this ");
     presenter.poll_keys().unwrap();
     assert_eq!(presenter.editor.draft(), "keep this draft");
+    check_footer(&paint(&mut presenter), "▶ Plan 1/2", "❯ keep this draft");
+    assert_eq!(presenter.screen.viewport_rect().bottom(), 24);
     let transcript = presenter
         .screen
         .tail
@@ -87,6 +160,10 @@ pub(crate) fn rich_actions_case() {
     assert!(transcript.find("exit 101").unwrap() < transcript.find("OK Ran").unwrap());
     assert!(transcript.find("OK Ran").unwrap() < transcript.find("assistant reply").unwrap());
     assert!(!transcript.contains("an earlier failure") && !transcript.contains("42 passed"));
+    assert_eq!(transcript.matches("assistant reply").count(), 1);
+    assert_eq!(transcript.matches("another reply").count(), 1);
+    assert!(!transcript.contains("Investigate build"));
+    assert!(!transcript.contains("keep this draft"));
 
     // #3860. Once a report takes the action channel, there may be no
     // subsequent PTY line to wake the transcript until the model replies.
@@ -113,7 +190,39 @@ pub(crate) fn rich_actions_case() {
         1
     );
     assert_eq!(presenter.editor.draft(), "keep this draft");
+
+    // A tall paste is inserted at the restored cursor. Resize on each
+    // side of the Docked minimum without accepting or repainting it as history.
+    let paste = (1..=200).map(|i| format!("line {i}\n")).collect::<String>();
+    presenter.on_event(Event::Paste(paste.clone())).unwrap();
+    let expected = format!("keep this {paste}draft");
+    // Resizing moves rows from the visible tail into the reader cache
+    // or under the footer. Check their identity and order across all three.
+    let rows = |p: &Presenter| {
+        p.screen
+            .scrollback
+            .older
+            .iter()
+            .chain(&p.screen.tail)
+            .chain(&p.screen.covered)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let retained = rows(&presenter);
+    for size in [(11, 4), (12, 5), (80, 24)] {
+        super::prompt_acceptance::resize(&mut presenter, size.0, size.1);
+        assert_eq!(presenter.editor.draft(), expected);
+        assert_eq!(rows(&presenter), retained);
+        assert_eq!(presenter.queued.len(), 0);
+    }
+    let tall = paint(&mut presenter);
+    assert!(tall.contains("line 200"), "{tall}");
+    assert!(
+        tall.lines().last().unwrap().contains("fixture-model"),
+        "{tall}"
+    );
     presenter.finish().unwrap();
+    assert!(modes_equal(&before, &termios_of(0)));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:19 EST | Date: 2026-12-27
