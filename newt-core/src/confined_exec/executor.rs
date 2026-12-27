@@ -237,7 +237,11 @@ impl ConstrainedExecutor {
             // Seatbelt net:none Kernel witness (agent-bridle#416 round-2
             // review, item 1) — this is the exact route
             // `seatbelt_net_deny_all_runs_kernel_denied` exercises.
-            .stdin(agent_bridle::ConfinedStdio::Null)
+            .stdin(if req.input.is_some() {
+                agent_bridle::ConfinedStdio::Piped
+            } else {
+                agent_bridle::ConfinedStdio::Null
+            })
             .stdout(agent_bridle::ConfinedStdio::Piped)
             .stderr(agent_bridle::ConfinedStdio::Piped)
             .held_read_roots(req.build_held_read_roots());
@@ -277,6 +281,15 @@ impl ConstrainedExecutor {
         let keep = req.output_tail;
         let out_thread = std::thread::spawn(move || drain_pipe(out_pipe, keep));
         let err_thread = std::thread::spawn(move || drain_pipe(err_pipe, keep));
+        // Feed stdin concurrently so a child that stops reading cannot hold
+        // the deadline or cancellation loop behind a full pipe.
+        let input_thread = req.input.as_ref().map(|input| {
+            let pipe = child.child.stdin.take();
+            let input = std::sync::Arc::clone(&input.0);
+            std::thread::spawn(move || {
+                pipe.is_some_and(|mut pipe| std::io::Write::write_all(&mut pipe, &input).is_ok())
+            })
+        });
 
         // Bounded wait: poll for exit until the optional deadline. At the
         // deadline (leader still alive → pgid valid, no pid-reuse race) SIGKILL
@@ -335,12 +348,13 @@ impl ConstrainedExecutor {
         }
         let stdout = out_thread.join().unwrap_or_default();
         let stderr = err_thread.join().unwrap_or_default();
+        let input_sent = input_thread.is_none_or(|writer| writer.join().unwrap_or(false));
 
         Ok(ConfinedOutput {
             toolchains: req.toolchains.clone(),
             // A killed/timed-out run is never a success even if the reaped status
             // is a signal-death the OS reports oddly.
-            success: status.success() && !timed_out,
+            success: status.success() && !timed_out && input_sent,
             code: status.code(),
             stdout,
             stderr,
@@ -1029,3 +1043,5 @@ mod tests {
         assert_eq!(tool.required(), Caveats::top());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
