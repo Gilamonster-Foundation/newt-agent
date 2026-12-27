@@ -30,6 +30,12 @@ use agent_mesh_core::{
 use newt_core::dock_registry::PairingStep;
 use serde::{Deserialize, Serialize};
 
+mod errors;
+mod evidence;
+use errors::refused;
+pub use errors::DockError;
+pub use evidence::{DockAttention, DockEvidence, DockObservedTurn};
+
 /// Topic (under the operator's user namespace) for dock requests.
 pub const DOCK_TOPIC: &str = "newt/dock/v1";
 /// Capability tag a dockable agent advertises in mDNS so a hub can pre-filter.
@@ -141,6 +147,7 @@ pub fn dock_instance(state_dir: &Path) -> std::io::Result<String> {
 }
 
 const DOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_LIMIT: usize = 30;
 
 /// A dock request from a hub to a peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +156,10 @@ pub enum DockRequest {
     ListSessions,
     /// Mirror one session's transcript (read-only).
     Transcript { conv: String },
+    /// Read offer references for the peer's current sessions.
+    Attention,
+    /// Read tool evidence and turn references for one session.
+    Evidence { conv: String },
     /// Enqueue a prompt into the peer's session (D2 — the peer runs it).
     Inject { conv: String, text: String },
 }
@@ -158,6 +169,8 @@ pub enum DockRequest {
 pub enum DockReply {
     Sessions(Vec<DockSessionInfo>),
     Transcript(DockTranscript),
+    Attention(DockAttention),
+    Evidence(DockEvidence),
     Injected,
     NotFound,
     Error(String),
@@ -213,7 +226,7 @@ fn authorize_caller(state_dir: &Path, caller_agent_fp: &str) -> Result<Authz, Do
     }
     match approved_record(state_dir, caller_agent_fp) {
         Some(record) => Ok(Some(record.scope)),
-        None => Err(DockReply::Error(format!(
+        None => Err(refused(&format!(
             "caller {}… is not an approved dock on this peer (run `newt dock approve` here)",
             &caller_agent_fp[..12.min(caller_agent_fp.len())]
         ))),
@@ -325,17 +338,20 @@ fn handle_dock(state_dir: &Path, authz: Authz, req: DockRequest) -> DockReply {
     // over the MESH too, not only over HTTP, so a forcible undock is complete
     // across transports.
     if state_dir.join(DOCK_DISABLED_MARKER).exists() {
-        return DockReply::Error("dock exposure disabled by the operator".into());
+        return refused("dock exposure disabled by the operator");
     }
     // Per-operation scope enforcement (skipped only under the unsafe opt-out):
     // a Mirror dock may read but not inject.
     if let Some(scope) = authz {
         let permitted = match &req {
-            DockRequest::ListSessions | DockRequest::Transcript { .. } => scope.allows_read(),
+            DockRequest::ListSessions
+            | DockRequest::Transcript { .. }
+            | DockRequest::Attention
+            | DockRequest::Evidence { .. } => scope.allows_read(),
             DockRequest::Inject { .. } => scope.allows_inject(),
         };
         if !permitted {
-            return DockReply::Error(format!(
+            return refused(&format!(
                 "caller's dock scope `{}` does not permit this operation",
                 scope.as_wire()
             ));
@@ -346,11 +362,13 @@ fn handle_dock(state_dir: &Path, authz: Authz, req: DockRequest) -> DockReply {
     // transcript/inject paths re-open FENCED at the conversation's own workspace.
     let open = |ws: &Path| ConversationStore::new(state_dir, ws, 1000);
     match req {
+        DockRequest::Attention => evidence::attention(state_dir),
+        DockRequest::Evidence { conv } => evidence::evidence(state_dir, &conv),
         DockRequest::ListSessions => match open(state_dir).and_then(|s| {
             let list = s.list_all()?;
             Ok(list
                 .into_iter()
-                .take(30)
+                .take(SESSION_LIMIT)
                 .map(|(c, workspace)| {
                     let live = s
                         .live_owner(&c.id)
@@ -683,7 +701,7 @@ impl DockClient {
         &self,
         peer: impl Into<DockPeer>,
         req: &DockRequest,
-    ) -> anyhow::Result<DockReply> {
+    ) -> Result<DockReply, DockError> {
         match peer.into() {
             DockPeer::Direct(peer) => {
                 let topic = Topic::new(self.user_fp, DOCK_TOPIC);
@@ -705,10 +723,10 @@ impl DockClient {
     pub async fn list_sessions(
         &self,
         peer: impl Into<DockPeer>,
-    ) -> anyhow::Result<Vec<DockSessionInfo>> {
+    ) -> Result<Vec<DockSessionInfo>, DockError> {
         match self.request(peer, &DockRequest::ListSessions).await? {
             DockReply::Sessions(s) => Ok(s),
-            other => Err(anyhow::anyhow!("unexpected dock reply: {other:?}")),
+            other => Err(DockError::unexpected(other)),
         }
     }
 
@@ -720,14 +738,13 @@ impl DockClient {
         &self,
         peer: impl Into<DockPeer>,
         conv: &str,
-    ) -> anyhow::Result<DockTranscript> {
+    ) -> Result<DockTranscript, DockError> {
         match self
             .request(peer, &DockRequest::Transcript { conv: conv.into() })
             .await?
         {
             DockReply::Transcript(t) => Ok(t),
-            DockReply::NotFound => Err(anyhow::anyhow!("no such session on the peer")),
-            other => Err(anyhow::anyhow!("unexpected dock reply: {other:?}")),
+            other => Err(DockError::unexpected(other)),
         }
     }
 
@@ -740,7 +757,7 @@ impl DockClient {
         peer: impl Into<DockPeer>,
         conv: &str,
         text: &str,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), DockError> {
         match self
             .request(
                 peer,
@@ -752,8 +769,7 @@ impl DockClient {
             .await?
         {
             DockReply::Injected => Ok(()),
-            DockReply::NotFound => Err(anyhow::anyhow!("no such session on the peer")),
-            other => Err(anyhow::anyhow!("unexpected dock reply: {other:?}")),
+            other => Err(DockError::unexpected(other)),
         }
     }
 
@@ -1023,6 +1039,120 @@ mod tests {
         );
     }
 
+    fn publish_test_offer(store: &newt_core::ConversationStore, conv: &str) -> String {
+        use newt_core::{Action, Audience, OfferDanger, Question};
+        use newt_policy::PermissionAction;
+        let definition = newt_core::interaction_adapter::question_to_definition(&Question {
+            markdown: "private-request".into(),
+            actions: vec![
+                Action::new(PermissionAction::AllowOnce, "a", "allow once"),
+                Action::new(PermissionAction::Deny, "d", "deny"),
+            ],
+            note: None,
+        })
+        .unwrap();
+        store
+            .publish_interaction_offer(conv, &definition, OfferDanger::High, &[Audience::Terminal])
+            .unwrap()
+    }
+
+    /// #2611 C4. Recent history stays bounded, but new conversations
+    /// must never push a waiting decision out of the hub's attention view.
+    #[test]
+    fn older_pending_offers_outlive_the_recent_session_window() {
+        let root = tempfile::tempdir().unwrap();
+        let store =
+            newt_core::ConversationStore::new(root.path(), root.path(), SESSION_LIMIT + 1).unwrap();
+        let older = store.create("waiting", None).unwrap();
+        let id = publish_test_offer(&store, &older);
+        for _ in 0..SESSION_LIMIT {
+            store.create("recent", None).unwrap();
+        }
+
+        let read = |req| handle_dock(root.path(), Some(DockScope::Mirror), req);
+        let DockReply::Sessions(sessions) = read(DockRequest::ListSessions) else {
+            panic!("expected the legacy session window");
+        };
+        assert_eq!(sessions.len(), SESSION_LIMIT);
+        assert!(sessions.iter().all(|s| s.id != older));
+
+        let DockReply::Attention(offers) = read(DockRequest::Attention) else {
+            panic!("expected offer references");
+        };
+        assert_eq!(offers.get(&older), Some(&Some(id.clone())));
+        assert!(sessions.iter().all(|s| offers.get(&s.id) == Some(&None)));
+        let DockReply::Evidence(record) = read(DockRequest::Evidence {
+            conv: older.clone(),
+        }) else {
+            panic!("expected the older session's evidence");
+        };
+        assert_eq!(record.pending.as_ref(), Some(&id));
+
+        assert!(store.cancel_interaction_offer(&older, &id).unwrap());
+        let DockReply::Attention(offers) = read(DockRequest::Attention) else {
+            panic!("expected current attention after cancellation");
+        };
+        assert!(!offers.contains_key(&older));
+        assert_eq!(offers.len(), SESSION_LIMIT);
+    }
+
+    /// #2611. A mirror sees the pending offer id and tool evidence, never
+    /// the private argument value, action definition or a submission handle.
+    #[test]
+    fn mirror_reads_offer_and_tool_references_without_consuming_them() {
+        use newt_core::{ConversationStore, ToolEvent};
+        let root = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(root.path(), root.path(), 20).unwrap();
+        let conv = store.create("review", None).unwrap();
+        let event = ToolEvent::from_call(
+            "read_file",
+            &serde_json::json!({"path":"private-argument"}),
+            true,
+            None,
+        );
+        store
+            .append_turn_full(&conv, "review", "done", &[event], &[], &[], None, None)
+            .unwrap();
+        let id = publish_test_offer(&store, &conv);
+        let (_, ids, _) = ConversationStore::observe_session(root.path(), &conv)
+            .unwrap()
+            .unwrap();
+        let read = |req| handle_dock(root.path(), Some(DockScope::Mirror), req);
+        let DockReply::Attention(offers) = read(DockRequest::Attention) else {
+            panic!("the roster needs offer references");
+        };
+        assert_eq!(offers.get(&conv), Some(&Some(id.clone())));
+        let response = read(DockRequest::Evidence { conv: conv.clone() });
+        let wire = serde_json::to_string(&response).unwrap();
+        assert!(!wire.contains("private-argument") && !wire.contains("private-request"));
+        let DockReply::Evidence(evidence) = serde_json::from_str(&wire).unwrap() else {
+            panic!("the why panel needs evidence");
+        };
+        assert_eq!(evidence.pending.as_ref(), Some(&id));
+        assert_eq!(evidence.turns.len(), 1);
+        assert_eq!(evidence.turns[0].id, ids[0]);
+        assert_eq!(evidence.turns[0].events[0].tool, "read_file");
+        assert_eq!(
+            store
+                .pending_interaction_offer(&conv)
+                .unwrap()
+                .unwrap()
+                .instance_id,
+            id
+        );
+        assert!(store.cancel_interaction_offer(&conv, &id).unwrap());
+        let DockReply::Attention(offers) = read(DockRequest::Attention) else {
+            panic!()
+        };
+        assert_eq!(offers.get(&conv), Some(&None));
+        assert!(matches!(
+            read(DockRequest::Evidence {
+                conv: "missing".into()
+            }),
+            DockReply::NotFound
+        ));
+    }
+
     #[test]
     fn handle_dock_lists_mirrors_and_injects() {
         let dir = tempfile::tempdir().unwrap();
@@ -1185,6 +1315,8 @@ mod tests {
 
         for req in [
             DockRequest::ListSessions,
+            DockRequest::Attention,
+            DockRequest::Evidence { conv: conv.clone() },
             DockRequest::Transcript { conv: conv.clone() },
             DockRequest::Inject {
                 conv: conv.clone(),
@@ -1233,6 +1365,8 @@ mod tests {
 
         for req in [
             DockRequest::ListSessions,
+            DockRequest::Attention,
+            DockRequest::Evidence { conv: conv.clone() },
             DockRequest::Transcript { conv: conv.clone() },
             DockRequest::Inject {
                 conv: conv.clone(),
@@ -1879,8 +2013,9 @@ mod tests {
         .await
         .expect("the host uplinks within 5s");
 
-        let refusal = |r: anyhow::Result<Vec<DockSessionInfo>>| r.unwrap_err().to_string();
-        let unapproved = refusal(hub.list_sessions(laptop).await);
+        let unapproved = hub.list_sessions(laptop).await.unwrap_err();
+        assert!(matches!(unapproved, DockError::Refused(_)));
+        let unapproved = unapproved.to_string();
         assert!(
             unapproved.contains("is not an approved dock"),
             "the host itself refuses an unapproved hub: {unapproved}"
@@ -1892,6 +2027,13 @@ mod tests {
             sessions.iter().any(|s| s.title == "laptop session"),
             "{sessions:?}"
         );
+        let alerts = hub.attention(laptop).await.unwrap();
+        assert_eq!(alerts.get(&conv), Some(&None));
+        let evidence = hub.evidence(laptop, &conv).await.unwrap();
+        assert!(evidence
+            .turns
+            .iter()
+            .any(|turn| turn.assistant.contains("UPLINK_REPLY")));
         let t = hub.transcript(laptop, &conv).await.unwrap();
         assert!(t
             .turns
@@ -1926,8 +2068,8 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(
-                direct.downcast_ref::<agent_mesh_bus::BusError>(),
-                Some(agent_mesh_bus::BusError::Transport(_))
+                direct,
+                DockError::Unreachable(ref bus) if matches!(bus.as_ref(), agent_mesh_bus::BusError::Transport(_))
             ),
             "a dial to the docked host must be refused, got {direct:?}"
         );
@@ -2107,3 +2249,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:25 EST | Date: 2026-12-26

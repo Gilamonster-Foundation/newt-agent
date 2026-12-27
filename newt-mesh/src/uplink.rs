@@ -52,7 +52,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::dock::{
-    dock_agent, hub_standing, serve_dock, DockReply, DockRequest, DockRole, HubStanding,
+    dock_agent, hub_standing, serve_dock, DockError, DockReply, DockRequest, DockRole, HubStanding,
 };
 use newt_core::dock_registry::{pairing, pairing_commitment, Pairing, PairingReply, PairingStep};
 
@@ -750,10 +750,10 @@ impl UplinkHub {
         &self,
         host: Fingerprint,
         request: DockRequest,
-    ) -> anyhow::Result<DockReply> {
-        let link = self
-            .live_link(host)
-            .ok_or_else(|| anyhow::anyhow!("host {} has no open uplink", host.short()))?;
+    ) -> Result<DockReply, DockError> {
+        let offline =
+            || DockError::unreachable(format!("host {} has no open uplink", host.short()));
+        let link = self.live_link(host).ok_or_else(offline)?;
         let now = Instant::now();
         let deadline = now + ANSWER_TIMEOUT;
         let id = CorrelationId::new_random().0;
@@ -761,14 +761,14 @@ impl UplinkHub {
         {
             let mut work = link.work.lock().unwrap();
             if work.closed.is_some() {
-                anyhow::bail!("host {} has no open uplink", host.short());
+                return Err(offline());
             }
             work.prune(now);
             if work.queued.len() + work.dispatched.len() >= MAX_OUTSTANDING {
-                anyhow::bail!(
+                return Err(DockError::Refused(format!(
                     "host {} already has {MAX_OUTSTANDING} dock requests outstanding",
                     host.short()
-                );
+                )));
             }
             work.queued.push_back(Job {
                 id,
@@ -784,11 +784,15 @@ impl UplinkHub {
         link.queued.notify_one();
         match tokio::time::timeout_at(deadline, answered).await {
             Ok(Ok(reply)) => Ok(reply),
-            _ => Err(anyhow::anyhow!(
+            Ok(Err(_)) if Instant::now() < deadline => Err(DockError::unreachable(format!(
+                "host {} lost its reply, the outcome is unknown",
+                host.short()
+            ))),
+            _ => Err(DockError::Timeout(format!(
                 "host {} did not answer over its uplink in time \
                  (if it had already taken the request, its outcome is unknown)",
                 host.short()
-            )),
+            ))),
         }
     }
 }
@@ -912,7 +916,7 @@ mod tests {
         hub: &Arc<UplinkHub>,
         host: Fingerprint,
         req: DockRequest,
-    ) -> JoinHandle<anyhow::Result<DockReply>> {
+    ) -> JoinHandle<Result<DockReply, DockError>> {
         let task = tokio::spawn({
             let hub = hub.clone();
             async move { hub.request(host, req).await }
@@ -1018,6 +1022,32 @@ mod tests {
         assert!(asking.await.unwrap().is_err(), "times out before any poll");
         let work = hub.poll_now(fp(1), Poll::answering(None)).await;
         assert!(work.job.is_none(), "expired work delivered: {:?}", work.job);
+    }
+
+    /// #2611 I4. A poll may have delivered a mutation even when its reply
+    /// goes missing. Never resubmit it, including after another poll.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_reply_never_retries_inject() {
+        let hub = Arc::new(UplinkHub::default());
+        drop(hub.open(fp(1)));
+        let asking = ask(&hub, fp(1), inject()).await;
+        let first = hub.poll_now(fp(1), Poll::answering(None)).await;
+        assert!(matches!(first.job, Some((_, DockRequest::Inject { .. }))));
+        assert!(hub
+            .poll_now(fp(1), Poll::answering(None))
+            .await
+            .job
+            .is_none());
+        assert!(matches!(
+            asking.await.unwrap(),
+            Err(crate::DockError::Timeout(_))
+        ));
+        assert!(hub
+            .poll_now(fp(1), Poll::answering(None))
+            .await
+            .job
+            .is_none());
+        assert_eq!(hub.outstanding(fp(1)), 0);
     }
 
     /// The deadline is enforced at dispatch, not only by the requester noticing
@@ -1540,3 +1570,5 @@ mod tests {
         hub.close().await.unwrap();
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:25 EST | Date: 2026-12-26
