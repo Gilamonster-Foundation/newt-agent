@@ -214,6 +214,7 @@ pub mod request_preview;
 pub mod request_report;
 mod tool_args;
 pub mod tool_set;
+pub mod user_tools;
 // #952/#1669: operator steering submitted mid-turn, drained at the next
 // round boundary as a genuine operator message.
 mod steering;
@@ -1057,7 +1058,7 @@ pub fn chat_complete_with_prompt_and_artifacts<'ctx, 'turn>(
 
 /// Interactive dispatch can resume an exhausted generation at its current round.
 pub fn chat_complete_routed<'ctx, 'turn>(
-    ctx: ChatCtx<'ctx>,
+    mut ctx: ChatCtx<'ctx>,
     turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
     prompt_source: Option<&'turn dyn PromptSource>,
     artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
@@ -1068,14 +1069,18 @@ pub fn chat_complete_routed<'ctx, 'turn>(
        + use<'ctx, 'turn> {
     // Box once at dispatch so the headless turn thread holds only a pointer
     // while the provider loop drives inference and tools.
-    Box::pin(run_chat_turn(
-        ctx,
-        turn_prompt_context,
-        prompt_source,
-        artifact_source,
-        artifact_sink,
-        mcp,
-        handoff,
+    let route = user_tools::specialist::route(&mut ctx);
+    Box::pin(user_tools::specialist::scope(
+        route,
+        run_chat_turn(
+            ctx,
+            turn_prompt_context,
+            prompt_source,
+            artifact_source,
+            artifact_sink,
+            mcp,
+            handoff,
+        ),
     ))
 }
 
@@ -15065,4 +15070,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:36 EST | Date: 2026-12-27
