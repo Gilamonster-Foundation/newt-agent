@@ -139,10 +139,27 @@ pub(crate) fn rich_dialog_case() {
                     if rows != height {
                         set_size(80, rows);
                     }
-                    reached &= texts.iter().all(|text| seen(at, text));
+                    // #1416. The first frame may include cold startup. Wait
+                    // for its contents before sending a fold or resize. Keep
+                    // the shorter repaint deadline for subsequent actions.
+                    let first = shots.is_empty();
+                    reached &= texts.iter().all(|text| {
+                        if first {
+                            tty.wait_for_painted_after(
+                                at,
+                                text,
+                                crate::interaction_view_pty_test::REACH_TIMEOUT,
+                            )
+                        } else {
+                            seen(at, text)
+                        }
+                    });
                     // A resize repaints every row. Keep what was there when
                     // the terminal grew: the window must not leave any of it.
                     shots.push(grid(if rows < height { at } else { 0 }, rows));
+                    if !reached {
+                        break;
+                    }
                     (at, height) = (tty.painted().len(), rows);
                 }
                 tty.type_bytes(b"\x1b");
@@ -1121,4 +1138,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:10 EST | Date: 2026-12-27
