@@ -54,6 +54,7 @@ fs_write = ["src/parser.rs"]
 id = "parser"
 instruction = "Handle an empty record"
 needs = "edit"
+context = ["src/parser.rs"]
 verify = "cargo test"
 [subtask.caveat_policy]
 fs_read = "all"
@@ -64,6 +65,12 @@ Here only the host runs `cargo test`. It needs workspace write permission
 to set up the worktree. The member can edit only `src/parser.rs` inside
 that worktree. Session and role limits still apply. None of these steps
 requests network access.
+
+Use `context` to assign existing files to a coder. The member's
+`write_file` tool lists only those paths. The assignment cannot expand
+the role, team or session permissions. A missing file or a path outside
+the write grant stops the step. The host keeps the acceptance check,
+even for `edit_and_build`. Retrying the step keeps the same assignment.
 
 Omit `team_ceiling` to derive it from the leaves. Preview and execution both
 reject a wider ceiling and name the excess permissions.
@@ -159,4 +166,4 @@ including with `--obsessive`. Requiring `flock` stops before inference.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 06:46 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:08 EST | Date: 2026-12-26

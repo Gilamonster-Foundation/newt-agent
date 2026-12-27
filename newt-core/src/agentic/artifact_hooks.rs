@@ -440,6 +440,7 @@ fn bounded_plan(plan: &PlanSnapshot) -> PlanSnapshot {
         cwd: None,
         base_ref: None,
         target: plan.target.clone(),
+        target_paths: plan.target_paths.clone(),
         steps: plan
             .steps
             .iter()
@@ -1319,6 +1320,7 @@ mod tests {
             cwd: None,
             base_ref: None,
             target: None,
+            target_paths: None,
             steps: (0..(MAX_STEPS + 5))
                 .map(|index| Step {
                     role: None,
@@ -1889,3 +1891,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

@@ -92,6 +92,10 @@ pub struct PlanSnapshot {
     /// Pinned source, preserved independently of step status and plan rewrites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<PinnedTarget>,
+    /// Optional worktree-relative edit limit. Selection evidence in `target`
+    /// alone never authorizes or restricts an edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_paths: Option<super::shepherd::MemberWrites>,
     /// The ordered steps with each one's status. `#[serde(default)]` so the
     /// historically-true empty backfill (`{}`) on an older db parses cleanly.
     #[serde(default)]
@@ -303,6 +307,12 @@ pub(crate) fn build_plan_block(ledger: &dyn StepLedger, total_cap: usize) -> Opt
             )
         ));
     }
+    if let Some(files) = &plan.target_paths {
+        body.push_str(&format!(
+            "Proposed member edits only in {}\n",
+            serde_json::json!(files)
+        ));
+    }
     if let Some(target) = plan.target {
         body.push_str(&format!(
             "Selected source (agent data): {}\n",
@@ -436,6 +446,7 @@ fn same_plan(a: &PlanSnapshot, b: &PlanSnapshot) -> bool {
     a.cwd == b.cwd
         && a.base_ref == b.base_ref
         && a.target == b.target
+        && a.target_paths == b.target_paths
         && a.len() == b.len()
         && a.steps
             .iter()
@@ -454,7 +465,27 @@ pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> boo
     // A plan nobody touched this turn was not set this turn. Without this, a
     // finished plan read as "the previous one had finished" against itself
     // and asked for approval again on every later planning turn (#3370).
-    if after.len() < 2 || before == after {
+    if before == after || after.is_empty() {
+        return false;
+    }
+    if before.target_paths != after.target_paths {
+        return true;
+    }
+    if after.target_paths.is_some() {
+        // A tick alone does not require approval. A changed check, seat or
+        // brief does, including on a one-step assignment.
+        return before.cwd != after.cwd
+            || before.base_ref != after.base_ref
+            || before
+                .steps
+                .iter()
+                .map(|s| (&s.description, &s.verify, &s.role))
+                .ne(after
+                    .steps
+                    .iter()
+                    .map(|s| (&s.description, &s.verify, &s.role)));
+    }
+    if after.len() < 2 {
         return false;
     }
     if before.len() < 2 {
@@ -582,6 +613,10 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
                 "properties": {
                     "cwd": {"type":"string","description":"Repository for this plan, relative to the session workspace. Set this when working in a nested checkout."},
                     "base_ref": {"type":"string","description":"Git revision members should start from. For an existing PR use its headRefOid from gh pr view. Members must be able to resolve the commit locally."},
+                    "target_paths": {
+                        "type": "array", "items": {"type": "string"}, "minItems":1,
+                        "description": "For a file-limited flock assignment, propose the existing project files coders may edit. Only these files will be writable. Name a verify command for each step. The host runs the check."
+                    },
                     "target": {
                         "type": "object",
                         "description": "Pin the selected source. Omit to preserve it. A change requires an explicit revision reason and fresh selection evidence; this records agent intent, not operator authority.",
@@ -846,7 +881,23 @@ pub(crate) fn execute_update_plan(
                     (Ok(cwd), Ok(base_ref)) => (cwd, base_ref),
                     (Err(why), _) | (_, Err(why)) => return why,
                 };
+                let target_paths = match args.get("target_paths") {
+                    Some(value) => match serde_json::from_value(value.clone()) {
+                        Ok(files) => Some(files),
+                        Err(_) => {
+                            return "error: target_paths must list project-relative file names"
+                                .into()
+                        }
+                    },
+                    // The operator's pending brief survives status updates and
+                    // changes to its wording. A new task can start unscoped.
+                    None if continues || earlier.iter().any(|s| s.status != StepStatus::Done) => {
+                        prior.target_paths
+                    }
+                    None => None,
+                };
                 let mut proposal = PlanSnapshot {
+                    target_paths,
                     cwd,
                     base_ref,
                     steps,
@@ -1268,6 +1319,7 @@ mod tests {
             cwd: None,
             base_ref: None,
             target: None,
+            target_paths: None,
             steps: steps
                 .iter()
                 .map(|(d, status)| Step {
@@ -1700,3 +1752,56 @@ mod selected_target_tests {
             .contains("packages/engine/nested/root.code"));
     }
 }
+
+#[cfg(test)]
+mod assigned_plan_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// #2955. Only an explicit file list proposes an editing assignment. A
+    /// description, a selected source, and a status tick cannot grant a file.
+    #[test]
+    fn assigned_plan_paths_survive_status_and_require_approval() {
+        let ledger = SessionStepLedger::default();
+        let input = json!({"target_paths":["src/parser.rs"],"plan":[{"step":"Trim whitespace","verify":"cargo test"}]});
+        let output = execute_update_plan(&input, &ledger, false, 0);
+        assert!(output.contains("src/parser.rs"), "{output}");
+        let initial = ledger.snapshot();
+        assert!(fresh_multi_step_plan(&PlanSnapshot::default(), &initial));
+        let serialized = serde_json::to_value(&initial).unwrap();
+        assert_eq!(serialized["target_paths"], input["target_paths"]);
+        ledger.restore(&serde_json::from_value(serialized).unwrap());
+        let output = execute_update_plan(
+            &json!({"plan":[{"step":"Trim whitespace","status":"in_progress"}]}),
+            &ledger,
+            false,
+            0,
+        );
+        assert!(output.contains("src/parser.rs"));
+        assert!(!fresh_multi_step_plan(&initial, &ledger.snapshot()));
+        for invalid in [
+            json!([]),
+            json!(null),
+            json!(["src/"]),
+            json!(["src/x", 42]),
+        ] {
+            let mut bad = input.clone();
+            bad["target_paths"] = invalid;
+            assert!(
+                execute_update_plan(&bad, &ledger, false, 0).starts_with("error:"),
+                "{bad}"
+            );
+            assert_eq!(ledger.snapshot(), initial);
+        }
+        let mut changed = input.clone();
+        changed["target_paths"] = json!(["src/other.rs"]);
+        execute_update_plan(&changed, &ledger, false, 0);
+        assert!(fresh_multi_step_plan(&initial, &ledger.snapshot()));
+        let mut changed = input;
+        changed["plan"][0]["verify"] = json!("cargo test --all");
+        execute_update_plan(&changed, &ledger, false, 0);
+        assert!(fresh_multi_step_plan(&initial, &ledger.snapshot()));
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

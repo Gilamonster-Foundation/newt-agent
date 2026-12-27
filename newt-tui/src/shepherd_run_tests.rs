@@ -11,6 +11,7 @@ use std::time::Duration;
 #[cfg(feature = "rich-tui")]
 pub(crate) fn approved_test_checkout() -> ApprovedCheckout {
     ApprovedCheckout {
+        plan: Box::default(),
         host: Arc::new(Host::default()),
         anchor: "approved-anchor".into(),
         start: "approved-start".into(),
@@ -184,6 +185,7 @@ fn deps<'a>(
     cancel: &'a AtomicBool,
 ) -> ShepherdDeps<'a> {
     ShepherdDeps {
+        approved_plan: Box::new(ledger.snapshot()),
         start_commit: None,
         host: Arc::new(Host {
             hang,
@@ -1690,4 +1692,20 @@ fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() 
     assert!(routes.destinations[0].is_some());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25
+/// #2955. Changing the check invalidates the approval before any member runs.
+#[tokio::test(start_paused = true)]
+async fn edited_check_after_approval_requires_another_decision() {
+    let roster = roster();
+    let ledger = ledger(&[("Trim a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let deps = deps(false, &roster, &ledger, &cancel);
+    let mut changed = ledger.snapshot();
+    changed.steps[0].verify = Some("cargo test --all".into());
+    ledger.restore(&changed);
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.notice.contains("changed after approval"));
+    assert!(end.tip.is_none());
+    assert_eq!(changed, ledger.snapshot());
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

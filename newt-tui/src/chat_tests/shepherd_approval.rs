@@ -76,6 +76,7 @@ fn approve(
         },
         auto_approve,
         shepherd,
+        None,
     )
 }
 
@@ -871,3 +872,46 @@ fn investigation_approval_names_the_report_and_omits_the_default_build() {
         assert_eq!(tdd_notice(&plan, None), None);
     }
 }
+
+/// #3834. A single scoped job needs an isolated worker. The approval names
+/// both the exact project check and the file, even on a single-step plan.
+#[test]
+fn assigned_plan_approval_shows_files_and_the_host_check() {
+    use newt_core::config::ShepherdSetting;
+    let plan:newt_core::PlanSnapshot=serde_json::from_value(serde_json::json!({
+        "target_paths":["src/parser.rs"],
+        "steps":[{"description":"Trim whitespace","status":"Active","verify":"cargo test --test parser"}]
+    })).unwrap();
+    assert_eq!(
+        ShepherdAt::for_plan(ShepherdSetting::On, &plan, false, true).at,
+        AtApproval::Shepherd
+    );
+    let roles = newt_core::agentic::shepherd::Roles::bundled();
+    let (notice, _) = plan_check_notices(&plan, None, Some(&roles.coder), true, false);
+    let notice = notice.join("\n");
+    assert!(notice.contains("src/parser.rs"), "{notice}");
+    assert!(notice.contains("cargo test --test parser"), "{notice}");
+    assert!(!notice.contains("Coders may also"), "{notice}");
+    let states = ConversationModeStates::default();
+    let parent = objective();
+    let mut gate = Gate::answering("n");
+    let effects = run_plan_approval_with(
+        Some(&mut gate),
+        PlanEntry::ModelDuringAct,
+        &states.plan,
+        &states.plan_draft,
+        Some(&parent),
+        PlanApprovalSeed {
+            exit_guidance: "",
+            ledger_plan: None,
+        },
+        false,
+        at(AtApproval::Shepherd),
+        Some(&plan),
+    );
+    assert!(effects.shepherd.is_none() && effects.queued.is_none());
+    assert!(gate.asked[0].contains("src/parser.rs"));
+    assert!(gate.asked[0].contains("cargo test --test parser"));
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

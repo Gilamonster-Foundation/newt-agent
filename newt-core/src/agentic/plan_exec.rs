@@ -277,12 +277,8 @@ pub async fn run_plan_with_reground(
                     if let Some(fixed) = reground.reground(&e, &task.goal) {
                         reground_used += 1;
                         plan.set_instruction(&id, &fixed);
-                        // #812: a reground proves the leaf's grounding was
-                        // wrong, so a scope derived from that same grounding
-                        // is stale — clear it or the retry deterministically
-                        // re-refuses the corrected edit and the "self-healing"
-                        // path heals nothing.
-                        plan.clear_context(&id);
+                        // New evidence changes the instruction, never the
+                        // file assignment the operator approved (#2955).
                         plan.mark(&id, SubtaskStatus::Pending, None);
                         continue;
                     }
@@ -632,12 +628,9 @@ deps = ["scoped"]
     }
 
     #[tokio::test]
-    async fn reground_retry_clears_the_stale_scope() {
-        // #812 adversarial-review regression: a reground PROVES the leaf's
-        // grounding was wrong, so a scope derived from that grounding is
-        // stale — if it survived the retry, the corrected edit would be
-        // deterministically re-refused and the "self-healing" path would
-        // heal nothing. The retried dispatch must carry NO scope.
+    async fn reground_retry_preserves_the_approved_scope() {
+        // #2955. New evidence can fix the instruction. Changing which files
+        // are writable needs a new approval.
         struct FixIt;
         impl Reground for FixIt {
             fn reground(&self, _error: &str, _instruction: &str) -> Option<String> {
@@ -662,9 +655,9 @@ context = ["src/wrong.rs"]
             "the original dispatch carried the (wrong) scope"
         );
         let retried = seen.iter().find(|(_, t, _, _)| t == "fixed step").unwrap();
-        assert!(
-            retried.3.is_none(),
-            "the reground cleared the stale scope — the retry runs unfenced"
+        assert_eq!(
+            retried.3, first.3,
+            "a retry cannot broaden an approved assignment"
         );
     }
 
@@ -768,4 +761,4 @@ context = ["src/wrong.rs"]
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

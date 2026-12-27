@@ -177,16 +177,6 @@ impl Plan {
         }
     }
 
-    /// Drop a subtask's file scope by id (#812). Used by re-grounding: a
-    /// reground means the leaf's grounding was demonstrably wrong, so a
-    /// derived-from-the-same-grounding fence is stale — the retry runs
-    /// unfenced rather than deterministically re-refusing the corrected edit.
-    pub fn clear_context(&mut self, id: &str) {
-        if let Some(s) = self.subtasks.iter_mut().find(|s| s.id == id) {
-            s.context.clear();
-        }
-    }
-
     /// #1062: bind a node to the commit that realizes it — set
     /// [`artifact_ref.commit`](ArtifactRef::commit) (and `branch` when given),
     /// preserving any existing `pr`/`branch`. This is what lets the objective
@@ -338,14 +328,10 @@ pub struct Subtask {
     #[serde(default)]
     // INERT-CODE-RATCHET: F10 WIRE: parallel_ok is serialized but ready siblings still run sequentially.
     pub parallel_ok: bool,
-    /// The leaf's FILE SCOPE — its write lane (#812), not reading material.
-    /// At dispatch this is forwarded as `args["scope"]` and intersected into
-    /// the effective writable set (worktree ∩ fs_write ∩ scope): a meet-only
-    /// convenience fence that can only narrow, never widen. Empty = unfenced
-    /// (pre-#812 behavior). Matching is exact-file or directory-prefix, with
-    /// `./` and trailing-`/` normalized; degenerate entries (`""`, `"."`)
-    /// fail open. Populated by the harness's own def-site grounding, with
-    /// model-declared `files` appended as untrusted augmentation.
+    /// Optional finite file assignment (#812, #2955). Use existing project
+    /// files. Each name narrows the worktree and role grants. Missing, invalid
+    /// or ambiguous targets stop a scoped brief. Empty keeps the ordinary
+    /// worktree grant. New instructions cannot drop an approved assignment.
     #[serde(default)]
     pub context: Vec<String>,
     /// Optional verify command whose **enforced** result gates the subtask
@@ -1342,4 +1328,4 @@ parent = "pl"
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

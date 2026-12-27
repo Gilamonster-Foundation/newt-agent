@@ -212,6 +212,9 @@ impl MemberHost for FakeHost {
     fn root(&self) -> String {
         "/ws".to_string()
     }
+    fn check_files(&self, _: &str, _: &MemberWrites) -> Result<(), String> {
+        Ok(())
+    }
     fn open(&self, base_ref: &str) -> Result<String, String> {
         let mut state = self.state.lock().unwrap();
         state.opened += 1;
@@ -3485,7 +3488,7 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
         member_check: None,
         team_calls: crate::CountBound::Unlimited,
         step_calls: crate::CountBound::Unlimited,
-        scope: vec![],
+        scope: None,
     };
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -3538,4 +3541,120 @@ async fn an_edit_only_leaf_leaves_the_approved_check_with_the_host() {
     assert!(state.repairs.iter().all(|&repair| !repair));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:04 EST | Date: 2026-12-25
+both!(an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check);
+/// #2955. A brief used to mention its file while handing the coder a whole checkout.
+async fn an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check() {
+    let roster = roster();
+    let mut fake = FakeHost::new(&roster);
+    fake.coder = vec![Coder::WritesFile("src/parser.rs")];
+    let (runner, host) = runner(fake, &roster);
+    let specs = steps(1, Some("cargo check"));
+    let runner = runner.with_approved_checks(approved_checks(&specs));
+    let mut plan = plan_from_steps(None, &specs);
+    // #757, #749. The same EditAndBuild step becomes edit-only once the
+    // operator assigns a file. The host's exact check survives denied Exec.
+    assert!(plan.member_check_steps().contains("step-1"));
+    plan.subtasks[0].context = vec!["./src/parser.rs".into()];
+    assert!(plan.member_check_steps().is_empty());
+    assert_eq!(
+        plan.subtasks[0].to_flock_task(&Caveats::top()).caveats.exec,
+        Scope::none()
+    );
+    let session = Caveats {
+        max_calls: crate::CountBound::AtMost(2),
+        ..Caveats::top()
+    };
+    let run = run_plan(&mut plan, &session, &runner).await;
+    assert!(run.complete, "{run:?}");
+    let state = host.state.lock().unwrap();
+    let grant = &state.seats[0].1;
+    let expected = std::path::Path::new("wt1@HEAD").join("src/parser.rs");
+    assert_eq!(
+        grant.fs_write,
+        Scope::only([expected.to_string_lossy().into_owned()])
+    );
+    assert_eq!(grant.exec, Scope::none());
+    assert_eq!(grant.net, Scope::none());
+    assert!(state.build_grants.iter().all(Option::is_none));
+    assert_eq!(state.seats.len(), 2);
+    assert_eq!(grant.max_calls, crate::CountBound::AtMost(2));
+    assert_eq!(state.seats[1].1.max_calls, crate::CountBound::AtMost(1));
+    assert_eq!(state.seats[1].1.fs_write, Scope::none());
+    assert_eq!(state.seats[1].1.exec, Scope::none());
+    assert!(state.repairs.iter().all(|&repair| !repair));
+    assert_eq!(
+        state
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("check "))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["check cargo check"]
+    );
+    assert_eq!(runner.trials().0[0].node.payload.checks[0].exit, Some(0));
+}
+
+both!(a_file_assignment_cannot_expand_a_narrower_team_grant);
+/// #2955 / #757. The host may open a checkout. A file beyond the team
+/// ceiling must stop the step before a coder or check starts.
+async fn a_file_assignment_cannot_expand_a_narrower_team_grant() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let specs = steps(1, Some("cargo check"));
+    let runner = runner.with_approved_checks(approved_checks(&specs));
+    let mut plan = plan_from_steps(None, &specs);
+    plan.subtasks[0].context = vec!["tests/parser.rs".into()];
+    plan.team_ceiling = Some(CaveatPolicy {
+        fs_read: ScopeSpec::default(),
+        fs_write: ScopeSpec::Items(vec!["src/parser.rs".into()]),
+        ..Default::default()
+    });
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(!run.complete, "{run:?}");
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.opened, 1);
+    assert!(state.seats.is_empty());
+    assert!(!state.calls.iter().any(|call| call.starts_with("check ")));
+    assert!(state.landed.is_empty());
+}
+
+both!(a_change_outside_the_assignment_never_reaches_the_landing);
+/// #2955. Check both rename paths and fail closed before running a project check.
+async fn a_change_outside_the_assignment_never_reaches_the_landing() {
+    let roster = roster();
+    let mut fake = FakeHost::new(&roster);
+    fake.coder = vec![Coder::WritesFile("tests/parser.rs")];
+    let (runner, host) = runner(fake, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    plan.subtasks[0].context = vec!["src/parser.rs".into()];
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(!run.complete);
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    assert!(runner.trials().0[0].node.payload.checks.is_empty());
+}
+
+both!(malformed_file_assignments_never_turn_into_unrestricted_briefs);
+async fn malformed_file_assignments_never_turn_into_unrestricted_briefs() {
+    use serde_json::json;
+    for scope in [
+        json!([""]),
+        json!(["."]),
+        json!(["../out"]),
+        json!(["src/x", false]),
+        json!("a"),
+    ] {
+        let roster = roster();
+        let (runner, host) = runner(FakeHost::new(&roster), &roster);
+        let request = json!({"task":"Fix parser","scope":scope});
+        assert!(
+            runner
+                .dispatch("flock", &request, &Caveats::top())
+                .await
+                .is_err(),
+            "{scope}"
+        );
+        assert_eq!(host.state.lock().unwrap().opened, 0);
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

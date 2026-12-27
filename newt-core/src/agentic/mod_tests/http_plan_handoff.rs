@@ -7,6 +7,7 @@ async fn pending_plan_final_answer_nudges_before_handoff() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -67,6 +68,7 @@ async fn findings_summary_with_stale_plan_nudges_update_plan_then_continues() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -167,6 +169,7 @@ async fn completed_plan_final_answer_is_accepted() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![Step {
             role: None,
             result: None,
@@ -193,6 +196,7 @@ async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
         cwd: None,
         base_ref: None,
         target: None,
+        target_paths: None,
         steps: vec![
             Step {
                 role: None,
@@ -245,3 +249,5 @@ async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
         "must not stop on the continuing-with narration: {reply}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25

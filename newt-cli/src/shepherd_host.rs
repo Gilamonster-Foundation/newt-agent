@@ -705,6 +705,26 @@ impl MemberHost for WorktreeHost {
         Ok((std::sync::Arc::new(host), commit))
     }
 
+    fn check_files(
+        &self,
+        workspace: &str,
+        files: &newt_core::agentic::shepherd::MemberWrites,
+    ) -> Result<(), String> {
+        for path in files.paths() {
+            let file = Path::new(workspace).join(path);
+            // Resolve under the new worktree only. The member binds each
+            // physical grant again immediately before building its tool list.
+            if !file.symlink_metadata().is_ok_and(|m| m.is_file())
+                || !file.canonicalize().is_ok_and(|actual| actual == file)
+            {
+                return Err(format!(
+                    "assigned path {path:?} must be an existing project file"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn open(&self, base_ref: &str) -> Result<String, String> {
         let workspace = WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref)
             .map_err(|error| error.to_string())?;
@@ -1910,4 +1930,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
