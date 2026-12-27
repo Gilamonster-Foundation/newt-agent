@@ -42,6 +42,7 @@ const TURN_METRICS: &str = " 32 in / 12 out · ~$0.0440";
 #[derive(Clone, Copy, Debug)]
 enum Surface {
     Lean,
+    ExplicitStream,
     Dumb,
     Short,
     #[cfg(feature = "rich-tui")]
@@ -64,6 +65,10 @@ impl Surface {
             Self::Lean => {
                 cmd.env("NEWT_FOOTER", "off").env("NEWT_NO_COCKPIT", "1");
             }
+            Self::ExplicitStream => {
+                cmd.env("NEWT_FOOTER", "on")
+                    .env("NEWT_TUI_PRESENTATION", "stream");
+            }
             Self::Dumb | Self::Short => {
                 cmd.env("NEWT_FOOTER", "on");
                 #[cfg(feature = "rich-tui")]
@@ -85,7 +90,7 @@ impl Surface {
 
     fn ready_marker(self) -> &'static str {
         match self {
-            Self::Lean | Self::Dumb | Self::Short => LEAN_READY,
+            Self::Lean | Self::ExplicitStream | Self::Dumb | Self::Short => LEAN_READY,
             #[cfg(feature = "rich-tui")]
             // The classic editor exists only between turns. In the cockpit
             // this hint follows the turn flag, not whether ReadLine is pending:
@@ -98,7 +103,7 @@ impl Surface {
         let cockpit = screen.contains("\x1b[?7l"); // Presenter::open disables wrap.
         assert!(!screen.contains("cockpit unavailable"), "{screen:?}");
         match self {
-            Self::Lean | Self::Dumb | Self::Short => {
+            Self::Lean | Self::ExplicitStream | Self::Dumb | Self::Short => {
                 assert!(
                     screen.contains(LEAN_READY),
                     "lean editor missing: {screen:?}"
@@ -574,7 +579,9 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
             // Enter completes rather than submits. Paste the complete command
             // so Enter is a submission, just as an operator's full-line paste.
             match surface {
-                Surface::Lean | Surface::Dumb | Surface::Short => pty.type_in("/exit\r"),
+                Surface::Lean | Surface::ExplicitStream | Surface::Dumb | Surface::Short => {
+                    pty.type_in("/exit\r");
+                }
                 #[cfg(feature = "rich-tui")]
                 Surface::RichPerTurn | Surface::Cockpit => {
                     pty.type_in("\x1b[200~/exit\x1b[201~\r");
@@ -704,6 +711,14 @@ async fn operator_exit_after_a_provider_turn_preserves_full_termios() {
     }
 }
 
+/// #3805. A named Stream override used to fall through to Docked on
+/// a full-sized terminal. Force the footer on to check precedence too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn explicit_stream_turn_leaves_a_capable_terminal_unchanged() {
+    run_case(Surface::ExplicitStream, true, true, false).await;
+}
+
 /// #3805. Forcing a footer used to start a cockpit on a terminal without
 /// cursor support or space for the editor. Both still owe a complete turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -727,4 +742,4 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:39 EST | Date: 2026-12-26

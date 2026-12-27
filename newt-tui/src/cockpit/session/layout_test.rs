@@ -265,7 +265,7 @@ fn a_live_layout_can_pin_or_release_the_session_header() {
     for (policy, height) in [("on_reach", 8), ("scroll", 0), ("on_reach", 8)] {
         std::fs::write(
             &file,
-            yaml.replace("pin: on_reach", &format!("pin: {policy}")),
+            yaml.replace("pin: scroll", &format!("pin: {policy}")),
         )
         .unwrap();
         s.reload_layout().unwrap();
@@ -277,13 +277,38 @@ fn a_live_layout_can_pin_or_release_the_session_header() {
     }
 }
 
+/// #3805. Docked has no reserved banner rows to lend a modal, even after
+/// the session grows enough to fit the largest framed layout.
+#[cfg(feature = "live-spill")]
+#[test]
+fn a_docked_window_uses_the_body_without_repinning_the_header() {
+    let mut session = Session::new(false);
+    session.transition(Phase::Ready);
+    session.finished_lines();
+    session.window_opened();
+    session.host(90);
+    for rows in [24, 57, 12, 24] {
+        let footer = session.measure(103, rows, 3);
+        assert_eq!(
+            (footer, session.top_rows(), session.pinned()),
+            (3, 0, false)
+        );
+        assert_eq!(session.lent(rows - footer), rows - footer);
+    }
+    session.host(0);
+    session.window_closed();
+    assert_eq!(session.measure(103, 24, 3), 3);
+    assert!(!session.pinned());
+    assert!(!session.hosting());
+}
+
 /// A hosted window has the last rows of the body. One that does not fit
 /// under the whole header folds it to its status line, still pinned, before
 /// it is itself cut short: on 57 rows with a 3-row footer the body holds 46.
 #[cfg(feature = "live-spill")]
 #[test]
 fn a_hosted_window_takes_the_headers_rows_before_it_is_cut_short() {
-    let mut s = Session::new(false);
+    let mut s = Session::framed(false);
     s.transition(Phase::Ready);
     s.finished_lines();
     for (asked, header, lent) in [(0, 8, 0), (46, 8, 46), (47, 1, 47), (90, 1, 53), (0, 8, 0)] {
@@ -301,7 +326,7 @@ fn a_hosted_window_takes_the_headers_rows_before_it_is_cut_short() {
 #[cfg(feature = "live-spill")]
 #[test]
 fn a_window_sets_the_history_view_aside_and_brings_it_back() {
-    let mut s = Session::new(false);
+    let mut s = Session::framed(false);
     let archive = crate::completed_spill::CompletedSpillArchive::with_limits(64, 32768, 8192);
     let archive = Arc::new(archive);
     let history = archive.enable_history();
@@ -464,8 +489,24 @@ fn every_header_size_shares_its_artwork_identity_and_shortcuts() {
     }
 }
 
-/// #3805. A compact terminal needs the space for the editor and body.
-/// Restore a requested frame after growth without recommitting the turn.
+/// #3805 and #3834. The bundled layout used to pin the header before
+/// the first configuration signal. Large panes must also start Docked.
+#[test]
+fn the_bundled_session_never_enters_framed_without_an_opt_in() {
+    let mut s = Session::new(false);
+    assert!(!s.pinned());
+    s.transition(Phase::Ready);
+    s.finished_lines();
+    for (cols, rows) in [(120, 40), (20, 8), (11, 4), (120, 40)] {
+        s.measure(cols, rows, 3);
+        assert!(!s.pinned());
+        assert_eq!(s.top_rows(), 0);
+        assert_eq!(s.ui.focused(), Some(PROMPT));
+        assert!(s.finished_lines().is_empty());
+    }
+}
+
+/// #3805. Release the frame for a compact terminal and restore it after growth.
 #[test]
 fn resize_releases_and_restores_the_requested_frame() {
     let mut s = Session::new(false);
@@ -486,7 +527,7 @@ fn resize_releases_and_restores_the_requested_frame() {
 #[test]
 fn the_header_tracks_plan_progress_and_compacts_for_inspection() {
     let ledger = Arc::new(newt_core::SessionStepLedger::default());
-    let mut s = Session::new(false);
+    let mut s = Session::framed(false);
     s.signal(Signal::Plan(plan::reader(ledger.clone())));
     s.transition(Phase::Ready);
     ledger.set_plan(&["edit".into(), "verify".into()]);
@@ -531,7 +572,7 @@ fn a_small_plan_uses_the_available_body() {
 #[test]
 fn remapping_the_inspectors_updates_keys_and_their_hints() {
     use crossterm::event::KeyEvent;
-    let mut s = Session::new(false);
+    let mut s = Session::framed(false);
     assert_eq!(s.transcript_hint().as_deref(), Some("F8"));
     s.focus_keys
         .replace(HISTORY, [KeyCode::F(8), KeyCode::F(9)]);
@@ -587,3 +628,5 @@ fn prompt_disclosure_reserves_a_row_inside_the_file_limit() {
     assert_eq!(rows.last().unwrap(), "▸ more...");
     assert!(s.finished_lines().is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:39 EST | Date: 2026-12-26

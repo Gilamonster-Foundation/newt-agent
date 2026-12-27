@@ -1,4 +1,4 @@
-# Framed terminal history
+# Framed terminal history (experimental)
 
 This decision supersedes [the plain scroller decision](plain_scroller_tui.md)
 only for the opt-in Framed viewport in the Rich terminal. It addresses
@@ -13,7 +13,27 @@ primary screen duplicates the table in terminal search. The existing
 bounded history reader can already show the intact table, even while the
 live screen shows a gap.
 
-## Decision
+## Scrollback decision for v0.9.0
+
+Keep Docked as the default on capable interactive terminals. The terminal
+owns committed history, including output from foreground shell commands.
+It provides native search, selection and copying. The Rich presenter keeps
+a bounded window for actions such as opening an older folded prompt. Once
+a row leaves that window, the terminal can still show the text.
+
+Framed remains experimental. Operators can opt in when a fixed header and
+a stable viewport across resizes matter more than searching the live
+transcript in the terminal. Rich can offer that choice because the same
+session already owns the draft, pending decisions and retained rows. This
+exception applies to the Rich terminal alone. Stream, pipes and headless
+clients keep line-oriented output.
+
+With the built-in layout, use `/settings presentation docked` to return
+to native scrollback. Add `--save` to keep the choice. In a custom layout,
+use `pin: scroll` on the banner. For a single plain session, launch with
+`NEWT_TUI_PRESENTATION=stream`.
+
+## Framed viewport
 
 Use the session's existing reader as the live body in Framed mode. The
 presenter owns the header, history window and footer through one terminal
@@ -81,3 +101,5 @@ Framed is experimental and requires an explicit choice. Docked keeps its
 scrolling launch marker and native history. Stream, pipes and headless
 clients retain line-oriented output. A layout change affects presentation
 only. It does not restart the session, switch models or grant authority.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
