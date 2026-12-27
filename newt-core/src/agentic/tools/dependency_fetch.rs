@@ -215,7 +215,7 @@ fn approved_fetch_request(
             "no operator is present to approve operation-scoped dependency-fetch egress".to_owned()
         })?;
         return match gate.ask_dependency_fetch(request.caveats(), &permission) {
-            PermissionDecision::Allow(granted) if request.caveats().leq(&granted) => Ok(request),
+            PermissionDecision::Allow(granted) if newt_policy::CaveatsExt::leq_at(request.caveats(),&granted,crate::session_generation::current()) => Ok(request),
             _ => Err("the operator declined operation-scoped dependency-fetch egress or its authority ceiling forbids it".into()),
         };
     }
@@ -927,3 +927,5 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
         println!("cold offline check failed; denied fetch wrote no archives; approved locked fetch downloaded itoa; offline rebuild passed; session net unchanged");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25

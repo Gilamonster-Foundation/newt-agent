@@ -147,7 +147,7 @@ fn roster_markup(roster: WorkerRoster, unknown: &[String]) -> String {
     let noun = if rows.len() == 1 { "worker" } else { "workers" };
     let mut html = format!(
         r#"<div class="intro"><div><h1>Lookout</h1>
-        <p>{} {noun} · {decisions}</p></div>
+        <p>Conversation roster · {} {noun} · {decisions}</p></div>
         <a href="/workers">Refresh</a></div>"#,
         rows.len()
     );
@@ -158,7 +158,7 @@ fn roster_markup(roster: WorkerRoster, unknown: &[String]) -> String {
         ));
     }
     if rows.is_empty() {
-        html.push_str(r#"<p class="empty">No workers to display. Open a conversation or start a scratch agent in newt-web.</p>"#);
+        html.push_str(r#"<p class="empty">No workers in the conversation roster. Open a conversation or start a scratch agent in newt-web.</p>"#);
     } else {
         html.push_str(r#"<ul class="workers" aria-label="Workers">"#);
         for row in rows {
@@ -344,6 +344,24 @@ mod tests {
         roster_markup(roster, &unknown)
     }
 
+    /// #2611. A pending ACP turn can be the only evidence on the page.
+    /// An empty conversation roster says nothing about those workers.
+    #[test]
+    fn an_empty_conversation_roster_leaves_acp_activity_visible() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.jsonl");
+        let session = newt_core::SessionId::new();
+        newt_core::worker_roster::AcpTurn::CancelRequested
+            .record(&path, session)
+            .unwrap();
+        let mut body = roster_markup(WorkerRoster::default(), &[]);
+        body.push_str(&acp::panel(&path));
+        assert!(body.contains("Cancel requested"));
+        assert!(body.contains(&session.to_string()));
+        assert!(body.contains("Conversation roster · 0 workers"));
+        assert!(!body.contains("No workers to display"));
+    }
+
     fn recent() -> dock::DockedSession {
         dock::DockedSession {
             id: "recent".into(),
@@ -464,4 +482,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:46 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:37 EST | Date: 2026-12-27

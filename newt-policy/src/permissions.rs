@@ -408,6 +408,12 @@ pub const PUBLICATION_CHOICES: [ChoiceSpec; 2] = [
 ];
 
 pub trait PermissionGate {
+    /// Live caller-owned generation for session approvals. Standalone calls
+    /// outside an interactive session use the baseline generation, zero.
+    fn session_clock(&self) -> Option<crate::generation::SessionClock> {
+        None
+    }
+
     /// Consume the cause class of a refusal during the current tool call.
     /// Only static, model-safe labels belong here; operator paths and error
     /// details stay in the permission journal and operator notice.
@@ -1170,3 +1176,5 @@ not json at all
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25

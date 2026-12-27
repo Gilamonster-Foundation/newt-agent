@@ -946,6 +946,8 @@ impl PermissionProtection for newt_core::workspace_protection::WorkspaceProtecti
 /// Session decisions remain separate from the never-widened operating key.
 #[derive(Default)]
 pub(crate) struct PermissionPromptState {
+    /// The whole chat owns one window, independent of the number of turns.
+    pub(crate) generation: newt_policy::generation::SessionGeneration,
     /// Immutable operator resources excluded from all permission expansions.
     pub(crate) protection: Option<std::sync::Arc<dyn PermissionProtection>>,
     #[cfg(test)]
@@ -1271,7 +1273,7 @@ impl PermissionPromptState {
                 Err(error) => return Err(error),
             }
         }
-        Ok(policy)
+        self.bound_session(policy)
     }
 
     fn reject_durable_grant(
@@ -1294,6 +1296,19 @@ impl PermissionPromptState {
             eprintln!("warning: dropped durable grant {target:?} for this session: {reason:?}; inspect ~/.newt/ocap/approve.toml; {}", newt_core::ocap_store::REPAIR_HINT);
         }
         true
+    }
+
+    fn bound_session(&self, policy: newt_core::Caveats) -> anyhow::Result<newt_core::Caveats> {
+        use newt_policy::CaveatsExt as _;
+        let generation = self.generation.current();
+        anyhow::ensure!(
+            policy.permits_generation(generation),
+            "permission belongs to a different session generation"
+        );
+        if self.session_grants.is_empty() {
+            return Ok(policy);
+        }
+        Ok(policy.for_generation(generation))
     }
 
     fn widen_caveats(
@@ -1529,7 +1544,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
             policy = policy.meet(d.caveats());
         }
         self.state.validate_caveats(&policy)?;
-        Ok(policy)
+        self.state.bound_session(policy)
     }
 
     /// Re-mint baseline plus grants from the root; never widen the live key.
@@ -1548,7 +1563,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
             .as_deref()
             .and_then(|p| mint_operating_key(p, &policy).ok())
         {
-            Some(key) => newt_identity::enforced_caveats(&key).unwrap_or(policy),
+            Some(key) => newt_identity::enforced_caveats_at(&key, self.state.generation.current())?,
             None => policy,
         };
         // Key creation can resolve a previously absent name. Check the actual
@@ -2133,6 +2148,10 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
 impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::PermissionGate
     for PromptPermissionGate<'_, F>
 {
+    fn session_clock(&self) -> Option<newt_policy::generation::SessionClock> {
+        Some(self.state.generation.clock())
+    }
+
     fn take_refusal_cause(&mut self) -> Option<&'static str> {
         self.state.refusal_cause.take()
     }
@@ -2640,7 +2659,11 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                     .session_grants
                     .insert((req.kind, req.target.clone()));
             }
-            return Ok(ControlFlow::Continue(minted));
+            let bounded = self
+                .state
+                .bound_session(minted)
+                .map_err(|e| PermissionRefusal::new(first, "authority-mint", format!("{e:#}")))?;
+            return Ok(ControlFlow::Continue(bounded));
         }
         let mut once_grants: Vec<(newt_policy::DenialKind, String)> = Vec::new();
         // dec1-build-grant round 2: a request covered by the Build-grant
@@ -3104,7 +3127,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         if operation_only {
             // Recalled grants cannot add unrelated authority to the prepared
             // operation, and a clamp may not silently remove its needed fence.
-            if !baseline.leq(&allowed) {
+            use newt_policy::CaveatsExt as _;
+            if !baseline.leq_at(&allowed, self.state.generation.current()) {
                 return Err(PermissionRefusal::new(
                     first,
                     "operation-ceiling",
@@ -3217,4 +3241,4 @@ mod b0a;
 #[path = "permissions_tests/b0b.rs"]
 mod b0b;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:08 EST | Date: 2026-12-26

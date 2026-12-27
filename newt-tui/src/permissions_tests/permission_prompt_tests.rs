@@ -2542,11 +2542,12 @@ fn refresh_caveats_includes_new_session_filesystem_grants_without_prompting() {
 
 #[test]
 fn refresh_caveats_preserves_a_narrower_caller_baseline_while_adding_session_grants() {
+    let mut state = PermissionPromptState::default();
     let baseline = Caveats {
         fs_write: Scope::none(),
         net: Scope::only(["allowed.test".into()]),
         max_calls: CountBound::AtMost(2),
-        valid_for_generation: Scope::only([7]),
+        valid_for_generation: Scope::only([state.generation.current()]),
         ..base_caveats("/ws")
     };
     let gate_base = Caveats {
@@ -2557,7 +2558,6 @@ fn refresh_caveats_preserves_a_narrower_caller_baseline_while_adding_session_gra
         ..Caveats::top()
     };
     assert!(baseline.leq(&gate_base));
-    let mut state = PermissionPromptState::default();
     let prompts = Rc::new(Cell::new(0));
     let mut gate = scripted_gate(
         &mut state,
@@ -2760,7 +2760,8 @@ fn refresh_caveats_preserves_denials_and_filters_conflicting_cached_grants() {
         panic!("a denial must not remove independent baseline authority");
     };
     assert_eq!(
-        refreshed, base,
+        refreshed,
+        base.for_generation(gate.state.generation.current()),
         "the broad recalled grant conflicts with a denial"
     );
     assert_eq!(gate.state.decisions.len(), 2, "refresh records no decision");
@@ -3600,8 +3601,17 @@ fn allow_remints_from_the_user_root_and_never_widens_the_baseline() {
     drop(gate);
     assert_eq!(base, base_caveats("/ws"));
     let policy = newt_policy::widen_caveats(&base, &[(DenialKind::Exec, "npm".to_string())]);
-    let key = mint_operating_key(&key_path, &policy).unwrap();
-    assert_eq!(newt_identity::enforced_caveats(&key).unwrap(), minted);
+    let key = mint_operating_key(
+        &key_path,
+        &policy.for_generation(state.generation.current()),
+    )
+    .unwrap();
+    assert_eq!(
+        newt_identity::enforced_caveats_at(&key, state.generation.current()).unwrap(),
+        minted
+    );
+    state.generation.advance();
+    assert!(newt_identity::enforced_caveats_at(&key, state.generation.current()).is_err());
 }
 
 #[test]
@@ -4194,15 +4204,15 @@ async fn native_once_filesystem_pending_grants_survive_until_the_declared_retry(
 
 #[test]
 fn native_once_filesystem_baseline_survives_later_exec_and_net_approvals() {
+    let mut state = PermissionPromptState::default();
     let baseline = Caveats {
         fs_write: Scope::none(),
         exec: Scope::none(),
         net: Scope::none(),
         max_calls: CountBound::AtMost(2),
-        valid_for_generation: Scope::only([7]),
+        valid_for_generation: Scope::only([state.generation.current()]),
         ..base_caveats("/ws")
     };
-    let mut state = PermissionPromptState::default();
     let prompts = Rc::new(Cell::new(0));
     let mut gate = scripted_gate(
         &mut state,
@@ -4794,7 +4804,12 @@ fn confined_build_is_never_a_shell_expansion_and_session_allow_is_call_scoped_to
             newt_policy::PermissionDecision::Allow(caveats) => {
                 assert!(permitted);
                 assert_eq!(
-                    caveats, base,
+                    caveats,
+                    if choice == PromptChoice::AllowSession {
+                        base.for_generation(gate.state.generation.current())
+                    } else {
+                        base.clone()
+                    },
                     "build is call-scoped, never a shell expansion"
                 );
             }
@@ -4878,7 +4893,10 @@ fn managed_build_scratch_reuses_session_approval_without_widening_the_shell() {
         let newt_policy::PermissionDecision::Allow(actual) = decision else {
             panic!("approved Build refused")
         };
-        assert_eq!(actual, build);
+        assert_eq!(
+            actual,
+            build.for_generation(gate.state.generation.current())
+        );
     }
     assert_eq!(
         prompts.get(),
@@ -5099,7 +5117,10 @@ fn cold_cache_fetch_asks_once_per_operation_and_preserves_session() {
         else {
             panic!("fetch declined")
         };
-        assert_eq!(allowed, prepared);
+        assert_eq!(
+            allowed,
+            prepared.for_generation(gate.state.generation.current())
+        );
         assert_eq!(gate.base, base);
     }
     drop(gate);
@@ -5211,6 +5232,107 @@ fn run_command_network_read_is_a_one_operation_approval() {
 #[path = "exec_grant_retry.rs"]
 mod exec_grant_retry;
 
+/// #779. A saved copy of a session grant must stop working on explicit
+/// revocation. A different session must never accept it, even with no gate.
+#[tokio::test]
+async fn session_window_expires_before_a_stale_tool_dispatch() {
+    let workspace = tempfile::TempDir::new().unwrap();
+    let path = workspace.path().join("scope.txt");
+    std::fs::write(&path, "session marker").unwrap();
+    let path = path.to_str().unwrap();
+    let base = base_caveats("/elsewhere");
+    let mut state = PermissionPromptState::default();
+    let grant = {
+        let mut gate = scripted_gate(
+            &mut state,
+            base.clone(),
+            None,
+            None,
+            vec![PromptChoice::AllowSession],
+            Rc::new(Cell::new(0)),
+        );
+        let request = PermissionRequest {
+            tool: "read_file".into(),
+            kind: DenialKind::FsRead,
+            target: path.into(),
+            reason: "read this file".into(),
+            harness_bound: false,
+        };
+        let newt_policy::PermissionDecision::Allow(grant) = gate.ask(&[request]) else {
+            panic!("the operator approved the request")
+        };
+        grant
+    };
+    let read = async |gate: Option<&mut dyn newt_policy::PermissionGate>| {
+        let args = serde_json::json!({"path":"scope.txt"});
+        let workspace = workspace.path().to_string_lossy().into_owned();
+        let grant = grant.clone();
+        {
+            newt_core::agentic::execute_tool(
+                "read_file",
+                &args,
+                &workspace,
+                false,
+                20,
+                &grant,
+                &mut Mcp::empty(),
+                None,
+                None,
+                None,
+                None,
+                gate,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    {
+        let mut gate = scripted_gate(
+            &mut state,
+            base.clone(),
+            None,
+            None,
+            vec![],
+            Rc::new(Cell::new(0)),
+        );
+        assert_eq!(read(Some(&mut gate)).await, "session marker");
+    }
+    let recalled = state.recalled_caveats(&base, None).unwrap();
+    assert_eq!(recalled.valid_for_generation, grant.valid_for_generation);
+    assert_ne!(
+        grant.valid_for_generation,
+        Scope::All,
+        "a session allow needs a time bound"
+    );
+    state.revoke_session_allow(DenialKind::FsRead, path);
+    {
+        let mut gate = scripted_gate(
+            &mut state,
+            base.clone(),
+            None,
+            None,
+            vec![],
+            Rc::new(Cell::new(0)),
+        );
+        let stale = read(Some(&mut gate)).await;
+        assert!(
+            stale.contains("generation") && !stale.contains("session marker"),
+            "{stale}"
+        );
+    }
+    drop(state);
+    let mut next = PermissionPromptState::default();
+    let mut gate = scripted_gate(&mut next, base, None, None, vec![], Rc::new(Cell::new(0)));
+    assert!(read(Some(&mut gate)).await.contains("generation"));
+    assert!(read(None).await.contains("generation"));
+}
+
 /// #291: keep the harness's root list scrollable. The same text from
 /// request_permissions is an unverified field and must stay on one row.
 #[test]
@@ -5255,4 +5377,4 @@ fn model_control_bytes_never_add_prompt_rows_or_terminal_commands() {
     assert!(req.target.contains('\r'));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:14 EST | Date: 2026-12-26

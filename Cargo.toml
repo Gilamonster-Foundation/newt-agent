@@ -387,10 +387,9 @@ markdown-table-formatter = "0.3"
 # onig C dependency, so even when enabled there is no C toolchain requirement. Off
 # in the lean tier; rich-tui enables its syntax + theme assets for file reviews.
 #
-# This is `default-fancy` MINUS `plist-load`: newt only calls
-# `SyntaxSet::load_defaults_newlines()` / `ThemeSet::load_defaults()` (the embedded
-# dumps, via `dump-load`), never `load_from_folder` (`.tmTheme` plist parsing). So
-# dropping `plist-load` removes the `plist` → `quick-xml` subtree entirely — closing
+# Newt reads the embedded syntax and theme dumps, including the YAML grammar.
+# Loading external grammar and theme files would add the YAML and plist parsers.
+# Omitting `plist-load` also removes the `plist` → `quick-xml` subtree, closing
 # RUSTSEC-2026-0194 / RUSTSEC-2026-0195 (no fixed `plist`/`quick-xml` is reachable
 # through syntect yet: latest `plist` 1.9.0 still requires `quick-xml ^0.39.2`).
 syntect = { version = "5", default-features = false, features = [
@@ -398,7 +397,6 @@ syntect = { version = "5", default-features = false, features = [
     "default-syntaxes",
     "default-themes",
     "html",
-    "yaml-load",
     "dump-load",
     "dump-create",
     "regex-fancy",
@@ -496,4 +494,4 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:11 EST | Date: 2026-12-26
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:20 EST | Date: 2026-12-27
