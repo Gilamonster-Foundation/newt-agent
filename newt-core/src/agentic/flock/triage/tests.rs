@@ -1,0 +1,190 @@
+//! Decision hints tested with private, disposable operator stores.
+
+use super::*;
+use crate::agentic::flock::{MemberAuthority, Review};
+use crate::Scope;
+use tempfile::TempDir;
+
+fn fixture() -> (TempDir, Triage) {
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let workspace = root.path().join("project-a");
+    std::fs::create_dir(&workspace).unwrap();
+    let store = Triage::new(&state, &workspace).unwrap();
+    (root, store)
+}
+
+fn member() -> MemberAuthority {
+    let mut caveats = crate::Caveats::top();
+    caveats.fs_write = Scope::none();
+    MemberAuthority {
+        caveats,
+        route: Default::default(),
+        destination: "unique-model-destination".into(),
+        tools: vec!["read_file".into()],
+    }
+}
+
+fn review(member: &MemberAuthority) -> Review<'static> {
+    Review {
+        name: "reader",
+        route: "private-route",
+        access: "private-file-name",
+        brief: "read private-file-name",
+        profile: Profile::capture(member).ok(),
+    }
+}
+
+/// #3746. Only a verified active observation can make a request familiar.
+/// Corrections, retractions and contradictions must be visible on reopen.
+#[test]
+fn herding_feedback_changes_confidence_and_survives_restart() {
+    let (root, store) = fixture();
+    let request = review(&member());
+    let reopen =
+        || Triage::new(&root.path().join("state"), &root.path().join("project-a")).unwrap();
+    let before = store.explain(&request).unwrap();
+    assert!(before.contains("No feedback"));
+    let first = store.remember(&request, true).unwrap();
+    assert!(reopen().explain(&request).unwrap().contains("Familiar"));
+    store.edit(Edit::Retract(&first)).unwrap();
+    assert_eq!(reopen().explain(&request).unwrap(), before);
+    assert!(store.edit(Edit::Correct(&first, true)).is_err());
+    let second = store.remember(&request, false).unwrap();
+    assert!(reopen().explain(&request).unwrap().contains("Denied"));
+    store.edit(Edit::Correct(&second, true)).unwrap();
+    assert!(reopen().explain(&request).unwrap().contains("Familiar"));
+    assert_eq!(store.inspect().unwrap().len(), 1);
+    let contrary = store.remember(&request, false).unwrap();
+    let mixed = reopen().explain(&request).unwrap();
+    assert!(
+        mixed.contains("Mixed") && mixed.contains("1 approved") && mixed.contains("1 denied"),
+        "{mixed}"
+    );
+    store.edit(Edit::Forget(&contrary)).unwrap();
+    assert!(reopen().inspect().unwrap().is_empty());
+    assert_eq!(reopen().explain(&request).unwrap(), before);
+    store.remember(&request, false).unwrap();
+    assert!(reopen().explain(&request).unwrap().contains("Denied"));
+    store.edit(Edit::Reset).unwrap();
+    assert_eq!(reopen().explain(&request).unwrap(), before);
+    assert!(reopen().inspect().unwrap().is_empty());
+    store.remember(&request, true).unwrap();
+    assert!(reopen().explain(&request).unwrap().contains("Familiar"));
+}
+
+/// #3746. Keep the exact work, route, limits and exposed tools separate.
+/// Two identically rendered labels can name different destinations.
+#[test]
+fn herding_feedback_names_changed_access_and_records_no_brief_or_paths() {
+    let (_root, store) = fixture();
+    let request = review(&member());
+    store.remember(&request, true).unwrap();
+    let mut wider = member();
+    wider.caveats.fs_write = Scope::only(["private-file-name".into()]);
+    wider.destination = "changed-destination".into();
+    wider.tools.push("write_file".into());
+    let mut changed = review(&wider);
+    changed.brief = "edit private-file-name";
+    let hint = store.explain(&changed).unwrap();
+    for part in ["write access added", "route", "tools", "brief"] {
+        assert!(hint.contains(part), "{hint}");
+    }
+    assert!(!hint.contains("Familiar"));
+    let mut same = review(&member());
+    same.name = "reviewer";
+    assert!(store.explain(&same).unwrap().contains("No feedback"));
+    let body = std::fs::read_to_string(&store.path).unwrap();
+    for private in [
+        "private-route",
+        "private-file-name",
+        "unique-model-destination",
+        "project-a",
+        "read_file",
+    ] {
+        assert!(!body.contains(private), "{private}");
+    }
+    let seen = store.inspect().unwrap().join(" ");
+    assert!(
+        seen.contains("reader") && seen.contains("approved") && seen.contains("read only"),
+        "{seen}"
+    );
+}
+
+/// #3746. A correction is local to one brief. A stale or ambiguous
+/// selector never applies to some other entry.
+#[test]
+fn herding_feedback_edits_never_grant_or_change_other_briefs() {
+    let (_root, store) = fixture();
+    let request = review(&member());
+    let mut other = review(&member());
+    other.brief = "summarize chapters";
+    let first = store.remember(&request, true).unwrap();
+    store.remember(&other, false).unwrap();
+    assert!(store.edit(Edit::Retract("b")).is_err());
+    assert!(store.edit(Edit::Correct("missing-entry", true)).is_err());
+    store.edit(Edit::Forget(&first)).unwrap();
+    assert_eq!(store.inspect().unwrap().len(), 1);
+    assert!(store.explain(&other).unwrap().contains("Denied"));
+    assert!(!store.explain(&request).unwrap().contains("Familiar"));
+}
+
+/// #3746. A valid history from another workspace cannot supply advice here.
+#[test]
+fn herding_feedback_rejects_a_valid_journal_from_another_workspace() {
+    let (root, store) = fixture();
+    let request = review(&member());
+    let b = root.path().join("project-b");
+    std::fs::create_dir(&b).unwrap();
+    let other = Triage::new(&root.path().join("state"), &b).unwrap();
+    store.remember(&request, true).unwrap();
+    assert!(other.explain(&request).unwrap().contains("No feedback"));
+    for source in [&store.path, &journal::head_path(&store.path)] {
+        std::fs::copy(
+            source,
+            other.path.with_extension(source.extension().unwrap()),
+        )
+        .unwrap();
+    }
+    assert!(other.explain(&request).is_err());
+    assert!(other.remember(&request, false).is_err());
+    assert!(store.explain(&request).unwrap().contains("Familiar"));
+}
+
+/// #3746. Missing or edited records cannot resurrect retracted advice.
+/// Even a silent failure to publish a new head makes history unavailable.
+#[test]
+fn herding_feedback_reads_the_verified_chain_before_advising_or_extending() {
+    let (_root, store) = fixture();
+    let request = review(&member());
+    let first = store.remember(&request, true).unwrap();
+    let prior = std::fs::read_to_string(&store.path).unwrap();
+    store.edit(Edit::Retract(&first)).unwrap();
+    let latest = std::fs::read_to_string(&store.path).unwrap();
+    for broken in [
+        prior,
+        latest.replace("reader", "writer"),
+        format!("{latest}bad line\n"),
+    ] {
+        std::fs::write(&store.path, &broken).unwrap();
+        assert!(store.explain(&request).is_err());
+        assert!(store.remember(&request, false).is_err());
+        assert_eq!(std::fs::read_to_string(&store.path).unwrap(), broken);
+    }
+    std::fs::write(&store.path, latest).unwrap();
+    std::fs::write(journal::head_path(&store.path), "").unwrap();
+    assert!(store.inspect().is_err());
+}
+
+#[test]
+fn herding_feedback_expires_and_does_not_trust_future_records() {
+    let (_root, store) = fixture();
+    let request = review(&member());
+    let now = chrono::Utc::now().timestamp();
+    let _id = store.remember(&request, true).unwrap();
+    assert_eq!(store.active_at(now + 2).unwrap().len(), 1);
+    assert!(store.active_at(now - 10).unwrap().is_empty());
+    assert!(store.active_at(now + LIFETIME + 2).unwrap().is_empty());
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
