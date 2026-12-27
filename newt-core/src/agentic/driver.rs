@@ -430,6 +430,7 @@ struct InFlight {
 #[derive(Clone)]
 struct HeadlessRuntimePosture {
     worktree_session: Arc<crate::worktree_adoption::WorktreeSession>,
+    parent_disclosure: Option<crate::ocap::DisclosureFilter>,
     cognition: Option<crate::role_profile::Cognition>,
     tenacity: crate::tenacity::Tenacity,
     initiative: crate::initiative::Initiative,
@@ -441,6 +442,7 @@ impl HeadlessRuntimePosture {
     fn capture() -> Self {
         Self {
             worktree_session: Arc::default(),
+            parent_disclosure: None,
             cognition: crate::cognition::effective_cognition(),
             tenacity: crate::tenacity::effective_tenacity(),
             initiative: crate::initiative::effective_initiative(),
@@ -484,6 +486,12 @@ impl TurnDriver {
             transcript,
             in_flight: None,
         }
+    }
+
+    /// A delegated turn must retain every parent-side value filter.
+    pub(crate) fn with_parent_disclosure(mut self, filter: crate::ocap::DisclosureFilter) -> Self {
+        self.runtime.parent_disclosure = Some(filter);
+        self
     }
 
     /// Explicit operator action; never exposed as a model tool.
@@ -719,7 +727,10 @@ async fn run_one_turn(
     // Session disclosure filter: register the live provider secret so a tool
     // result or summary that echoes it is value-redacted before it reaches the
     // model (`disclosure-gate-live-path`). Must outlive `ctx`, which borrows it.
-    let session_disclosure = crate::ocap::session_disclosure_filter(config.api_key.as_deref());
+    let session_disclosure = runtime
+        .parent_disclosure
+        .clone()
+        .unwrap_or_else(|| crate::ocap::session_disclosure_filter(config.api_key.as_deref()));
     // Also install it on this turn's thread so the memory / observation /
     // compaction / spill paths (which funnel through `redact_secrets`, not the
     // explicit `disclosure` param) value-filter against the same secret.
@@ -2101,4 +2112,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:36 EST | Date: 2026-12-27
