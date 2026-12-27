@@ -151,6 +151,10 @@ impl Guard<'_, '_> {
     }
 }
 impl PermissionGate for Guard<'_, '_> {
+    fn session_clock(&self) -> Option<newt_policy::generation::SessionClock> {
+        self.inner.as_deref().and_then(|gate| gate.session_clock())
+    }
+
     fn refresh_caveats(&mut self, base: &Caveats) -> PermissionDecision {
         let decision = self.inner.as_deref_mut().map_or_else(
             || PermissionDecision::Allow(base.clone()),
@@ -329,3 +333,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
