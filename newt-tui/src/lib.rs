@@ -19,6 +19,7 @@ mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
 mod help;
+mod herding;
 mod herdr_panes;
 #[cfg(feature = "rich-tui")]
 mod inference_panel;
@@ -5913,30 +5914,33 @@ fn warn_on_missing_bound_skills(
 /// unboxing) and that must never break `cargo build`.
 const GILA_SKILL: &str = include_str!("../assets/bundled-skills/gila-personal-assistant/SKILL.md");
 
-/// Seed [`GILA_SKILL`] into the skill install dir
-/// ([`newt_core::Config::skill_install_dir`]: the first `[skills].search`
-/// entry, else `~/.newt/skills`) if missing, so the seeded skill is on the
-/// search path the persona binding is checked against (#2331). A `None`
-/// install dir (unresolvable `$HOME`) is a silent no-op, matching how
-/// `current_host_boot`-style host lookups degrade elsewhere in this codebase.
+const HERDING_SKILL: &str = include_str!("../assets/bundled-skills/herding/SKILL.md");
+
+/// Seed bundled skills into the configured search directory once.
 fn ensure_default_skills(cfg: &newt_core::Config) -> anyhow::Result<()> {
     match cfg.skill_install_dir() {
-        Some(dir) => seed_gila_skill(&dir),
+        Some(dir) => seed_default_skills(&dir),
         None => Ok(()),
     }
 }
 
-/// Write [`GILA_SKILL`] to `<skills_root>/gila-personal-assistant/SKILL.md`
-/// if missing. Per-file-idempotent like `PersonaStore::ensure_defaults`: a
-/// user who deletes it gets it back next launch; an empty file suppresses it.
-/// Split out from [`ensure_default_skills`] so the write itself is testable
-/// against an explicit temp dir rather than the real `$HOME`.
-fn seed_gila_skill(skills_root: &std::path::Path) -> anyhow::Result<()> {
-    let skill_dir = skills_root.join("gila-personal-assistant");
-    let path = skill_dir.join("SKILL.md");
-    if !path.exists() {
-        std::fs::create_dir_all(&skill_dir)?;
-        std::fs::write(&path, GILA_SKILL)?;
+/// Keep local edits, including an empty file deliberately suppressing a skill.
+fn seed_default_skills(skills_root: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write;
+    for (name, text) in [
+        ("gila-personal-assistant", GILA_SKILL),
+        ("herding", HERDING_SKILL),
+    ] {
+        let skill_dir = skills_root.join(name);
+        let path = skill_dir.join("SKILL.md");
+        if !path.exists() {
+            std::fs::create_dir_all(&skill_dir)?;
+            match std::fs::File::create_new(&path) {
+                Ok(mut file) => file.write_all(text.as_bytes())?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
     Ok(())
 }
@@ -10886,4 +10890,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
