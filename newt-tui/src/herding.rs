@@ -38,7 +38,8 @@ pub(crate) fn usage() -> Vec<String> {
         "/flock triage retract ID · remove one decision".into(),
         "/flock triage correct ID approved|denied · replace a decision".into(),
         "/flock triage forget ID · forget all matches for that exact request".into(),
-        "/flock triage reset · forget all feedback here".into(),
+        "/flock triage reset · archive this journal and clear active feedback".into(),
+        "If the journal reaches 8 MiB, reset it to record new feedback.".into(),
         "Feedback changes advice only. Every new brief needs a decision.".into(),
     ]
 }
@@ -273,4 +274,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:07 EST | Date: 2026-12-27
