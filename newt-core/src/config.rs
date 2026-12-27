@@ -10,8 +10,6 @@
 //! own models, endpoints, rules, and local stdio MCP services without copying
 //! the whole global config. See [`Config::resolve`] and issue #222.
 
-// Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 18:33 EDT | Date: 2026-08-12
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -562,7 +560,7 @@ pub struct TuiConfig {
     pub no_splash: bool,
 
     /// The default Docked presentation scrolls the launch logo with the
-    /// transcript. Set false for a pinned header when there is room.
+    /// transcript. Set false for experimental Framed mode when there is room.
     pub scroll_banner: bool,
 
     /// Maximum header size. Narrow or short panes can temporarily use less.
@@ -3781,8 +3779,6 @@ mod tests;
 #[path = "config_tests/select_backend_tests.rs"]
 mod select_backend_tests;
 
-// Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 21:30 EDT | Date: 2026-08-12
-
 /// Endpoint drop-in dirs a project may ship but newt never merges: each one
 /// names an inference endpoint or a DGX host, which is control plane.
 const PROJECT_ENDPOINT_DROPIN_DIRS: &[&str] = &["backends", "dgx"];
@@ -3951,6 +3947,4 @@ mod retired_soul_tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
-
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26

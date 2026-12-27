@@ -1,0 +1,49 @@
+{
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": { "protocolVersion": 1, "clientCapabilities": {} }
+  },
+  "result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {},
+    "authMethods": []
+  },
+  "open": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/new",
+    "params": { "cwd": "$workspace", "mcpServers": [] }
+  },
+  "prompt": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/prompt",
+    "params": {
+      "sessionId": "$session",
+      "prompt": [{ "type": "text", "text": "Describe the change" }]
+    }
+  },
+  "cancel": {
+    "jsonrpc": "2.0",
+    "method": "session/cancel",
+    "params": { "sessionId": "$session" }
+  },
+  "cancelled": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": { "stopReason": "cancelled" }
+  },
+  "completed": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": { "stopReason": "end_turn" }
+  },
+  "unsupported": [
+    "session/load",
+    "session/fork",
+    "session/request_permission",
+    "session/set_mode"
+  ]
+}

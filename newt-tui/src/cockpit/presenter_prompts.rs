@@ -585,6 +585,16 @@ pub(crate) fn rich_prompts_case() {
     let tty = TestTty::for_session();
     let mut p = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
     p.begin_session(false).unwrap();
+    // The first part exercises the opt-in pinned reader. Later the same
+    // terminal returns to Docked with its draft still in place.
+    p.handle_request(SurfaceRequest::Startup(Signal::Configure {
+        sticky: true,
+        header: Default::default(),
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Never,
+    }))
+    .unwrap();
     let a = Arc::new(CompletedSpillArchive::default());
     p.handle_request(SurfaceRequest::SetSpillArchive(a.clone()))
         .unwrap();
@@ -1111,4 +1121,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:15 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26

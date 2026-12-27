@@ -1,16 +1,7 @@
-//! ACP server — minimal Agent Client Protocol implementation over stdio.
-//!
-//! Speaks newline-delimited JSON-RPC 2.0 so `drake-foreman` can dispatch
-//! coding goals. Each ACP session pairs a workspace path with optional
-//! model override; the `prompt` handler runs inference against the
-//! configured backend and (in later steps) applies any unified diff the
-//! model returns.
-//!
-//! Per workspace memory:
-//! - Worker ONLY edits files. Never `git add`/`git commit`/`git push`.
-//! - Empty `git diff` post-turn surfaces as `empty_diff: true` in the
-//!   reply (the CLI binary translates that into a non-zero exit).
-//! - `TaskReply.model_id` is mandatory.
+//! ACP v1 exchanges text over stdio. The older coding RPCs retain their
+//! own explicit session type, authorization and diff receipts.
+
+mod protocol;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,7 +10,7 @@ use std::sync::Arc;
 use newt_core::SessionId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 /// Per-session state kept by the ACP server.
@@ -38,10 +29,16 @@ pub struct Session {
     pub coder_enabled: bool,
 }
 
+enum ManagedSession {
+    Coding(Session),
+    Text(PathBuf, newt_inference::ChatRequest),
+}
+
 /// JSON-RPC ACP server. Holds the inference backend and an in-memory
 /// session map.
 pub struct AcpServer {
-    sessions: Arc<Mutex<HashMap<SessionId, Session>>>,
+    sessions: Arc<Mutex<HashMap<SessionId, ManagedSession>>>,
+    journal: Option<PathBuf>,
     backend: Arc<dyn newt_inference::InferenceBackend>,
     /// Optional Prometheus metrics registry. When `Some`, every completed
     /// `prompt` turn records timing, token counts, and cost observations.
@@ -193,10 +190,19 @@ impl AcpServer {
     pub fn new(backend: Arc<dyn newt_inference::InferenceBackend>) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            journal: None,
             backend,
             metrics: None,
             identity: crate::WorkerIdentity::AllowNoKey,
         }
+    }
+
+    /// Bind the existing lifecycle journal explicitly. An embedded
+    /// server never picks up the process owner's journal implicitly.
+    #[must_use]
+    pub fn with_event_journal(mut self, journal: Option<PathBuf>) -> Self {
+        self.journal = journal;
+        self
     }
 
     /// Attach a Prometheus metrics registry. Turns become observable.
@@ -219,45 +225,12 @@ impl AcpServer {
     }
 
     /// Run the server over arbitrary async reader/writer.
-    pub async fn run<R, W>(self, reader: R, mut writer: W) -> anyhow::Result<()>
+    pub async fn run<R, W>(self, reader: R, writer: W) -> anyhow::Result<()>
     where
         R: tokio::io::AsyncRead + Unpin,
         W: tokio::io::AsyncWrite + Unpin,
     {
-        let buf = BufReader::new(reader);
-        let mut lines = buf.lines();
-
-        while let Some(line) = lines.next_line().await? {
-            if line.trim().is_empty() {
-                continue;
-            }
-
-            let request: Value = match serde_json::from_str(&line) {
-                Ok(v) => v,
-                Err(e) => {
-                    let resp = error_response(Value::Null, -32700, &format!("Parse error: {e}"));
-                    write_response(&mut writer, &resp).await?;
-                    continue;
-                }
-            };
-
-            let id = request.get("id").cloned().unwrap_or(Value::Null);
-            let method = request.get("method").and_then(|m| m.as_str()).unwrap_or("");
-            let params = request.get("params").cloned().unwrap_or(Value::Null);
-
-            let response = match self.handle(method, params).await {
-                Ok(result) => serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": result,
-                }),
-                Err(e) => error_response(id, -32603, &e.to_string()),
-            };
-
-            write_response(&mut writer, &response).await?;
-        }
-
-        Ok(())
+        self.serve(reader, writer).await
     }
 
     /// Dispatch one parsed request to the matching handler.
@@ -274,15 +247,13 @@ impl AcpServer {
     /// `initialize` — return the protocol version and capabilities.
     async fn handle_initialize(&self, _params: Value) -> anyhow::Result<Value> {
         Ok(serde_json::json!({
-            "protocolVersion": "v0.1",
-            "serverInfo": {
+            "protocolVersion": 1,
+            "agentInfo": {
                 "name": "newt-acp-worker",
                 "version": env!("CARGO_PKG_VERSION"),
             },
-            "capabilities": {
-                "prompting": true,
-                "diff_capture": true,
-            },
+            "agentCapabilities": {},
+            "authMethods": [],
         }))
     }
 
@@ -320,11 +291,11 @@ impl AcpServer {
         let mut sessions = self.sessions.lock().await;
         sessions.insert(
             session_id,
-            Session {
+            ManagedSession::Coding(Session {
                 workspace_path,
                 model_override: None,
                 coder_enabled,
-            },
+            }),
         );
 
         Ok(serde_json::json!({
@@ -348,9 +319,9 @@ impl AcpServer {
             .to_string();
 
         let mut sessions = self.sessions.lock().await;
-        let session = sessions
-            .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+        let Some(ManagedSession::Coding(session)) = sessions.get_mut(&session_id) else {
+            anyhow::bail!("unknown session: {session_id}");
+        };
         session.model_override = Some(model);
 
         Ok(serde_json::json!({ "ok": true }))
@@ -393,10 +364,10 @@ impl AcpServer {
 
         let session = {
             let sessions = self.sessions.lock().await;
-            sessions
-                .get(&session_id)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?
+            let Some(ManagedSession::Coding(session)) = sessions.get(&session_id) else {
+                anyhow::bail!("unknown session: {session_id}");
+            };
+            session.clone()
         };
 
         let task_reply = if session.coder_enabled {
@@ -696,3 +667,5 @@ mod tests {
         assert!(!looks_like_unified_diff("--- only the old header"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26
