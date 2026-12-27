@@ -236,7 +236,10 @@ status_report() { # grid tsv done_marker
 # — SC2016 is the point, not a bug; the named locals are used inside them.
 # shellcheck disable=SC2016,SC2034
 self_test() {
-  local sb; sb="$(mktemp -d)"
+  local sb
+  sb="$(mktemp -d)" || die "could not create a private self-test directory"
+  # Exercise the cleanup rules inside this run, even when callers share a sweep root.
+  local TMP_ROOT="$sb/reap"
   local grid="$sb/sweep.grid" tsv="$sb/sweep.tsv" fails=0
   t() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 
@@ -308,7 +311,7 @@ self_test() {
   ln -s "$sb" "$TMP_ROOT/self-test/link"
   t "reap_dir refuses a symlink"             '! reap_dir "$TMP_ROOT/self-test/link" 2>/dev/null && [ -d "$sb" ]'
 
-  rm -rf "$sb" "$TMP_ROOT/self-test"
+  rm -rf "$sb"
   if [ "$fails" = 0 ]; then echo "self-test: all ok"; else die "self-test: $fails failure(s)"; fi
 }
 
@@ -497,4 +500,4 @@ case "$ACTION" in
   run) run_sweep;;
 esac
 
-# Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:59 EDT | Date: 2026-09-15
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 00:01 EST | Date: 2026-12-27

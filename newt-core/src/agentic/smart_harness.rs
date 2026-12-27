@@ -210,6 +210,10 @@ impl FramePermissionGate<'_> {
 }
 
 impl newt_policy::permissions::PermissionGate for FramePermissionGate<'_> {
+    fn session_clock(&self) -> Option<newt_policy::generation::SessionClock> {
+        self.inner.session_clock()
+    }
+
     fn take_refusal_cause(&mut self) -> Option<&'static str> {
         self.inner.take_refusal_cause()
     }
@@ -2659,3 +2663,5 @@ mod tests {
         assert_eq!(read["complete"], false);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25

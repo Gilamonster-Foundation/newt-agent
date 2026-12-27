@@ -95,7 +95,8 @@ def load_job(run_dir: str) -> dict:
     job: dict = {}
     for name in ("config", "result"):
         try:
-            job[name] = json.load(open(os.path.join(run_dir, f"{name}.json")))
+            with open(os.path.join(run_dir, f"{name}.json")) as job_file:
+                job[name] = json.load(job_file)
         except (OSError, ValueError):
             job[name] = None
     return job
@@ -149,7 +150,9 @@ def trial_record(trial_dir: str) -> dict:
     res: object = {}
     rj = os.path.join(trial_dir, "result.json")
     try:
-        res = json.load(open(rj)) if os.path.exists(rj) else {}
+        if os.path.exists(rj):
+            with open(rj) as result_file:
+                res = json.load(result_file)
         if not isinstance(res, dict):
             raise ValueError("not a JSON object")
     except (OSError, ValueError):
@@ -158,7 +161,8 @@ def trial_record(trial_dir: str) -> dict:
     rec["trial"] = res.get("trial_name") or name
     rt = os.path.join(trial_dir, "verifier", "reward.txt")
     if os.path.exists(rt):
-        rec["raw"] = open(rt).read().strip()
+        with open(rt) as reward_file:
+            rec["raw"] = reward_file.read().strip()
     else:
         found: list[object] = []
 
@@ -260,10 +264,11 @@ def load_manifest(path: str) -> list[dict]:
     if not os.path.exists(path):
         return []
     out = []
-    for line in open(path):
-        line = line.strip()
-        if line:
-            out.append(json.loads(line))
+    with open(path) as manifest:
+        for line in manifest:
+            line = line.strip()
+            if line:
+                out.append(json.loads(line))
     return out
 
 
@@ -284,13 +289,14 @@ def load_trials(path: str) -> dict[str, dict]:
     store: dict[str, dict] = {}
     if not os.path.exists(path):
         return store
-    for n, line in enumerate(open(path), 1):
-        if line.strip():
-            entry = json.loads(line)
-            if trial_cid(entry["record"]) != entry["cid"]:
-                cid = entry["cid"]
-                raise ValueError(f"line {n}: record does not match its cid {cid}")
-            store[entry["cid"]] = entry["record"]
+    with open(path) as trials:
+        for n, line in enumerate(trials, 1):
+            if line.strip():
+                entry = json.loads(line)
+                if trial_cid(entry["record"]) != entry["cid"]:
+                    cid = entry["cid"]
+                    raise ValueError(f"line {n}: record does not match its cid {cid}")
+                store[entry["cid"]] = entry["record"]
     return store
 
 
@@ -397,7 +403,8 @@ def load_roster(path: str) -> list[dict]:
     """The model matrix the scoreboard tracks. Missing/invalid file → empty
     (roster rows are additive; the champions always render)."""
     try:
-        return json.load(open(path)).get("roster", [])
+        with open(path) as roster:
+            return json.load(roster).get("roster", [])
     except (OSError, ValueError):
         return []
 
@@ -642,10 +649,12 @@ def _cmd_parity(a: argparse.Namespace) -> int:
 def _cmd_render(a: argparse.Namespace) -> int:
     records = load_manifest(a.manifest)
     table = render_table(records, load_roster(a.roster), queued=a.queued)
-    text = open(a.readme).read()
+    with open(a.readme) as readme:
+        text = readme.read()
     new = inject(text, table)
     if new != text:
-        open(a.readme, "w").write(new)
+        with open(a.readme, "w") as readme:
+            readme.write(new)
         print(f"updated scoreboard in {a.readme}")
     else:
         print(f"scoreboard already current in {a.readme}")
@@ -723,7 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--manifest", default=MANIFEST_DEFAULT)
     pp.set_defaults(fn=_cmd_parity)
 
-    pr = sub.add_parser("render", help="rewrite the scoreboard table in docs/terminal-bench.md")
+    pr = sub.add_parser(
+        "render", help="rewrite the scoreboard table in docs/terminal-bench.md"
+    )
     pr.add_argument("--readme", default="docs/terminal-bench.md")
     pr.add_argument("--manifest", default=MANIFEST_DEFAULT)
     pr.add_argument("--roster", default=ROSTER_DEFAULT)
@@ -847,9 +858,7 @@ def _self_test() -> int:
     ]
     rt = render_table(recs, roster)
     assert rt.count("`qwen`<br>") == 1, "measured roster model must not duplicate"
-    assert (
-        "`nemotron`<br><sub>nemotron · queued</sub> | _queued_ | _queued_" in rt
-    ), rt
+    assert "`nemotron`<br><sub>nemotron · queued</sub> | _queued_ | _queued_" in rt, rt
     # roster-only (no runs at all) still renders rows, not the empty placeholder.
     only = render_table([], [{"model": "m1", "family": "f"}])
     assert "_queued_" in only and "no runs recorded" not in only
@@ -912,6 +921,8 @@ def _self_test_ingestion() -> None:
     import re
     import subprocess
     import tempfile
+    import warnings
+    from pathlib import Path
 
     def cli(*argv: str) -> tuple[object, str]:
         err = io.StringIO()
@@ -936,22 +947,22 @@ def _self_test_ingestion() -> None:
     def trial(root: str, name: str, reward: str | None = None, **result) -> None:
         os.makedirs(os.path.join(root, name, "verifier"))
         if reward is not None:
-            open(os.path.join(root, name, "verifier", "reward.txt"), "w").write(reward)
+            Path(root, name, "verifier", "reward.txt").write_text(reward)
         if result:
             task = name.split("__")[0]
             res = {"task_name": task, "trial_name": name, "source": "terminal-bench"}
-            open(os.path.join(root, name, "result.json"), "w").write(
+            Path(root, name, "result.json").write_text(
                 json.dumps({**res, "exception_info": None, **result})
             )
 
     def job(root: str, first: str, second: str, roster: bool = True) -> dict:
         if roster:  # 4 tasks x 2 attempts = 8 expected trials
             cfg = {"datasets": [{"task_names": ["taskx", "tasky", "taskz", "taskw"]}]}
-            open(os.path.join(root, "config.json"), "w").write(
+            Path(root, "config.json").write_text(
                 json.dumps({**cfg, "n_attempts": 2, "agents": [{}]})
             )
             # Harbor's own job id, the identity every trial record carries.
-            open(os.path.join(root, "result.json"), "w").write(
+            Path(root, "result.json").write_text(
                 json.dumps({"id": f"job-{first}{second}"})
             )
         trial(root, "taskx__aaa", first, ok=1)
@@ -1007,12 +1018,17 @@ def _self_test_ingestion() -> None:
         assert verdict(1.0, "tb-30") == "unknown"
         for raw in ("inf", "-inf", "abc"):
             trial(a, f"taskv__{raw}", raw, ok=1)
-            t = trial_record(os.path.join(a, f"taskv__{raw}"))
+            # Both inputs must close even when the verifier reward is malformed.
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always", ResourceWarning)
+                t = trial_record(os.path.join(a, f"taskv__{raw}"))
+            leaks = [str(w.message) for w in seen if w.category is ResourceWarning]
+            assert not leaks, leaks
             assert (t["state"], t["reward"], t["raw"]) == ("error", None, raw), t
         # A10: cross-tab shares the verdict and survives a trial with no result.json.
         # newt claims completion on the attempt Harbor graded 0 (bbb, swapped).
         os.makedirs(os.path.join(b, "taskx__bbb", "agent"))
-        open(os.path.join(b, "taskx__bbb", "agent", "newt-events.jsonl"), "w").write(
+        Path(b, "taskx__bbb", "agent", "newt-events.jsonl").write_text(
             '{"outcome": "completed"}\n'
         )
         cross_tab = os.path.join(os.path.dirname(__file__), "harbor", "cross-tab.py")
@@ -1046,10 +1062,12 @@ def _self_test_ingestion() -> None:
         slots = sorted((t["task"], t["attempt"], t["state"]) for t in absent)
         assert slots == [("tasky", 2, "ungraded"), ("taskz", 2, "ungraded")], absent
         assert {t["job"] for t in store.values()} == {"job-10"}, store
+
         # The same missing slot in another run is another fact: distinct CIDs.
         def absent_cids(g: dict) -> set:
             absent = [t for t in g["trials"] if t["exception"] == "no trial dir"]
             return {trial_cid(t) for t in absent}
+
         assert len(absent_cids(agg) | absent_cids(swapped)) == 4
         assert absent_cids(parse_run(b)) == absent_cids(swapped), "not deterministic"
         # --job-id names a run Harbor did not; it never renames one Harbor did.
@@ -1057,7 +1075,8 @@ def _self_test_ingestion() -> None:
         assert (rc, "conflicts with Harbor's job id job-10" in err) == (2, True), err
         # Re-ingesting the same run stores nothing twice.
         assert ingest(b, "--allow-incomplete")[0] == 0
-        assert sum(1 for _ in open(store_path)) == 8
+        with open(store_path) as trial_store:
+            assert sum(1 for _ in trial_store) == 8
 
     with tempfile.TemporaryDirectory() as c:
         # A4: no config.json -> expected coverage is unknown, not `observed`.
@@ -1076,7 +1095,7 @@ def _self_test_ingestion() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         # A11: a complete single-attempt run keeps the historical record values.
-        open(os.path.join(d, "config.json"), "w").write(
+        Path(d, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p", "q"]}], "job_name": "job-d"})
         )
         trial(d, "p__1", "1.0", ok=1)
@@ -1102,10 +1121,10 @@ def _self_test_ingestion() -> None:
         assert (rc, "UNVERIFIED" in err) == (3, True), (rc, err)
         # Tamper twin: edit one stored trial and ingest refuses the store.
         store_path = os.path.join(d, "manifest.trials.jsonl")
-        lines = open(store_path).read().splitlines()
+        lines = Path(store_path).read_text().splitlines()
         entry = json.loads(lines[0])
         entry["record"]["reward"] = 0.75
-        open(store_path, "w").write("\n".join([json.dumps(entry), *lines[1:]]) + "\n")
+        Path(store_path).write_text("\n".join([json.dumps(entry), *lines[1:]]) + "\n")
         rc, err = ingest(d)
         assert (rc, "does not match its cid" in err) == (2, True), (rc, err)
         assert len(load_manifest(man)) == 1, "a refused ingest wrote"
@@ -1113,7 +1132,7 @@ def _self_test_ingestion() -> None:
     with tempfile.TemporaryDirectory() as e:
         # A8: zero graded trials is never a score, override or not — every
         # trial errored (the 30/30 infra-zero run) must not become a champion.
-        open(os.path.join(e, "config.json"), "w").write(
+        Path(e, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p"]}]})
         )
         trial(e, "p__1", "0", exception_info={"exception_type": "ApiRateLimitError"})
@@ -1123,7 +1142,7 @@ def _self_test_ingestion() -> None:
     with tempfile.TemporaryDirectory() as f:
         # A8: more graded than the roster declares (a resume, a roster edit)
         # makes missing negative. That is a roster mismatch, never "complete".
-        open(os.path.join(f, "config.json"), "w").write(
+        Path(f, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p"]}], "job_name": "job-f"})
         )
         trial(f, "p__1", "1", ok=1)
@@ -1139,7 +1158,7 @@ def _self_test_ingestion() -> None:
     with tempfile.TemporaryDirectory() as g:
         # A8: an extra trial dir (observed 2 > expected 1) is a roster mismatch
         # even though graded == expected leaves missing at 0.
-        open(os.path.join(g, "config.json"), "w").write(
+        Path(g, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p"]}], "job_name": "job-g"})
         )
         trial(g, "p__1", "1", ok=1)
@@ -1157,7 +1176,7 @@ def _self_test_ingestion() -> None:
     with tempfile.TemporaryDirectory() as h:
         # The trials' Harbor source picks the verdict contract. A --suite label
         # naming another dataset, an unknown label, or mixed sources is refused.
-        open(os.path.join(h, "config.json"), "w").write(
+        Path(h, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p"]}]})
         )
         trial(h, "p__1", "1", ok=1, source="swe-bench")
@@ -1173,7 +1192,7 @@ def _self_test_ingestion() -> None:
     with tempfile.TemporaryDirectory() as i:
         # Two absent attempts of ONE task are two facts. Without the attempt
         # number they would share a CID and collapse into one stored record.
-        open(os.path.join(i, "config.json"), "w").write(
+        Path(i, "config.json").write_text(
             json.dumps({"datasets": [{"task_names": ["p", "r"]}], "n_attempts": 2})
         )
         trial(i, "p__1", "1", ok=1)
@@ -1187,7 +1206,7 @@ def _self_test_ingestion() -> None:
         man = os.path.join(j1, "shared.jsonl")
         meta = ("--model", "m", "--family", "f", "--version", "0", "--date", "d")
         for run in (j1, j2):
-            open(os.path.join(run, "config.json"), "w").write(
+            Path(run, "config.json").write_text(
                 json.dumps({"datasets": [{"task_names": ["p", "r"]}], "n_attempts": 2})
             )
             trial(run, "p__1", "1", ok=1)
@@ -1207,3 +1226,5 @@ def _self_test_ingestion() -> None:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:27 EST | Date: 2026-12-27

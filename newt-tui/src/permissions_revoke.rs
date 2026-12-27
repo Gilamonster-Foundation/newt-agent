@@ -200,6 +200,7 @@ impl PermissionPromptState {
     fn revoke(&mut self, kinds: &[DenialKind], target: &str) {
         let gone =
             |g: &(DenialKind, String)| kinds.contains(&g.0) && same_target(g.0, &g.1, target);
+        self.generation.advance();
         self.session_grants.retain(|g| !gone(g));
         self.pending_once_grants.retain(|g| !gone(g));
         let still = newt_core::ocap_store::approved_grants(&self.ocap_policy);
@@ -264,3 +265,5 @@ impl PermissionPromptState {
         by
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
