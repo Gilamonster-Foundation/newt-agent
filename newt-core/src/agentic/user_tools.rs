@@ -314,6 +314,9 @@ impl ExposureSettings {
         may_delegate: bool,
     ) -> Self {
         self.user_tools = None;
+        if self.member_grant.is_some() || self.member_writes.is_some() {
+            return self;
+        }
         let reviewed = match std::env::var("NEWT_USER_TOOLS").as_deref() {
             Ok("installed") => false,
             Ok("reviewed") => may_delegate && self.operator_visible(SPAWN),
@@ -336,4 +339,4 @@ impl ExposureSettings {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:36 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
