@@ -216,8 +216,25 @@ async fn a_large_write_can_return_without_an_empty_observation_report() {
 /// last exchange. The write fits if that optional pair goes into the summary.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_exchange_fits_without_the_previous_read() {
+    replay_last_exchange(1_580).await;
+}
+
+/// #1761. On a long workspace path the previous read still crowded out
+/// the original 6,520-byte write via the copy in the system prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_read_pin_yields_to_a_write_that_fits_with_a_reread_hint() {
+    let next = replay_last_exchange(1_630).await;
+    assert!(next.iter().any(|m| m["content"]
+        .as_str()
+        .is_some_and(|s| s.contains("RE-READ") && s.contains("document.html"))));
+    assert!(!next.iter().any(|m| m["content"]
+        .as_str()
+        .is_some_and(|s| s.contains("<h1>Start</h1>"))));
+}
+
+async fn replay_last_exchange(repeats: usize) -> Vec<Value> {
     let peer = MockServer::start().await;
-    let payload = "abc ".repeat(1_580);
+    let payload = "abc ".repeat(repeats);
     let expected = payload.clone();
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = requests.clone();
@@ -259,8 +276,19 @@ async fn the_last_exchange_fits_without_the_previous_read() {
     assert!(next.iter().any(|m| m["role"] == "user"
         && m["content"] == "Convert document.html to Markdown in answer.md."));
     assert!(!next.iter().any(|m| m["tool_call_id"] == "call_1"));
-    assert!(next.iter().any(|m| m["tool_calls"][0]["id"] == "call_2"));
+    let write = next
+        .iter()
+        .find(|m| m["tool_calls"][0]["id"] == "call_2")
+        .expect("the last write call must remain paired with its result");
+    let arguments = write["tool_calls"][0]["function"]["arguments"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(arguments).unwrap()["content"],
+        expected
+    );
     assert!(next.iter().any(|m| m["tool_call_id"] == "call_2"));
+    next.clone()
 }
 
 /// #1761. An oversized non-pageable command output following a completed write
@@ -409,4 +437,4 @@ async fn explicit_full_catalog_preserves_the_preflight_refusal() {
         .any(|request| request.url.path() == "/v1/chat/completions"));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:55 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:20 EST | Date: 2026-12-26
