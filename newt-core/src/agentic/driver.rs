@@ -902,6 +902,7 @@ async fn run_one_turn(
         git_tool: None,
         devops_pane: None,
         herdr_panes: None,
+        herding: None,
         operating_mode_control: None,
         plan_mode_control: None,
         plan_draft_sink: None,
@@ -2101,4 +2102,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:12 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
