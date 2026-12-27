@@ -272,10 +272,6 @@ fn operator_visibility_also_caps_promotion_and_member_inheritance() {
         .is_none());
 }
 
-#[cfg(all(feature = "confine", target_os = "linux"))]
-mod confined;
-mod parameters;
-
 /// #2955. A prepared operator catalog can outlive the original grants.
 /// Re-evaluate the live read and execution ceilings and both call limits
 /// before sending a request. The provider never invokes a tool.
@@ -444,5 +440,9 @@ fn reviewed_search_respects_narrowing_and_explicit_limits() {
         assert!(!job.0.receipt().unwrap().tools.contains_key("user_length"));
     }
 }
+
+#[cfg(all(feature = "confine", target_os = "linux"))]
+mod confined;
+mod parameters;
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:48 EST | Date: 2026-12-27
