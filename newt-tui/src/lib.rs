@@ -950,8 +950,6 @@ pub fn run_pilot(_flight_id: &str) -> anyhow::Result<()> {
 // the spinner render loop) lives in `setup_tui.rs` — the UI of the setup step.
 // (`setup.rs` is the config wizard logic; `wizard.rs` is the silent prober.)
 pub use crate::permissions::ocap_high_danger_predicate;
-#[cfg(unix)]
-use crate::permissions::try_watch_stdin;
 use crate::permissions::{
     permission_prompting_configured, production_danger_table, prompt_permission_choice,
     should_prompt_permissions, PermissionPromptState, PromptChoice, PromptPermissionGate,
@@ -10064,7 +10062,7 @@ fn is_lone_esc(bytes: &[u8]) -> bool {
     bytes == [0x1b]
 }
 
-/// Ctrl-C arrives as `ETX` (`0x03`) once ISIG is off (see `CbreakGuard`). We
+/// Ctrl-C arrives as `ETX` (`0x03`) once ISIG is off (see `RawModeGuard::cbreak`). We
 /// treat an interrupt as `0x03` appearing ANYWHERE in the read buffer, not only
 /// as a lone `[0x03]` (#1303 FIX A): a single 64-byte read can coalesce the
 /// `0x03` with other bytes — e.g. a trailing SGR-mouse event `ESC[<..M` under
