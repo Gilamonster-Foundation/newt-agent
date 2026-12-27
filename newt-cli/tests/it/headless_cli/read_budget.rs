@@ -10,9 +10,13 @@ fn fixture(peer: &MockServer) -> common::Newt {
 }
 
 fn fixture_at(peer: &MockServer, window: &str) -> common::Newt {
+    fixture_in(peer, window, "workspace")
+}
+
+fn fixture_in(peer: &MockServer, window: &str, dir: &str) -> common::Newt {
     let mut cmd = common::newt();
     let cmd_home = cmd.home().to_owned();
-    let workspace = cmd_home.join("workspace");
+    let workspace = cmd_home.join(dir);
     std::fs::create_dir(&workspace).unwrap();
     let html = format!(
         "<h1>Start</h1>\n{}<h2>End</h2>\n",
@@ -213,7 +217,7 @@ async fn a_large_write_can_return_without_an_empty_observation_report() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_exchange_fits_without_the_previous_read() {
     let peer = MockServer::start().await;
-    let payload = "abc ".repeat(1_630);
+    let payload = "abc ".repeat(1_580);
     let expected = payload.clone();
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = requests.clone();
@@ -241,8 +245,12 @@ async fn the_last_exchange_fits_without_the_previous_read() {
         })
         .mount(&peer)
         .await;
-    let mut cmd = fixture(&peer);
-    let answer = cmd.home().join("workspace/answer.md");
+    // The workspace path is charged to the 4K window. Windows temp paths are
+    // longer than Linux ones and pushed this request over, so use a long one
+    // everywhere.
+    let dir = "w".repeat(80);
+    let mut cmd = fixture_in(&peer, "4096", &dir);
+    let answer = cmd.home().join(dir).join("answer.md");
     cmd.assert().success();
     assert_eq!(std::fs::read_to_string(answer).unwrap(), expected);
     let sent = requests.lock().unwrap();
