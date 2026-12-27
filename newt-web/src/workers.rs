@@ -11,6 +11,7 @@ use newt_core::ConversationStore;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod acp;
 mod evidence;
 
 pub(crate) async fn index(State(reg): State<Arc<Registry>>, headers: HeaderMap) -> Response {
@@ -51,7 +52,13 @@ pub(crate) async fn index(State(reg): State<Arc<Registry>>, headers: HeaderMap) 
         add_peer(&mut roster, &mut unknown, &peer, sessions, offers);
     }
     unknown.sort();
-    page(&headers, "Lookout", &roster_markup(roster, &unknown))
+    let mut body = roster_markup(roster, &unknown);
+    if let Some(path) = acp::configured() {
+        if let Ok(panel) = tokio::task::spawn_blocking(move || acp::panel(&path)).await {
+            body.push_str(&panel);
+        }
+    }
+    page(&headers, "Lookout", &body)
 }
 
 // Different peers run concurrently. On one route the attention request
@@ -457,4 +464,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:46 EST | Date: 2026-12-26
