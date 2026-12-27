@@ -14,6 +14,7 @@ pub mod danger;
 // The same gate it had in newt-core: every caller is macOS-only or a unix test.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod fs_aliases;
+pub mod generation;
 pub mod netguard;
 pub mod paths;
 pub mod permission_challenge;
@@ -30,4 +31,4 @@ pub use permissions::{
 };
 pub use preset::{CaveatProfile, NamedPermissionPreset, ScopeKeyword, ScopeSpec};
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

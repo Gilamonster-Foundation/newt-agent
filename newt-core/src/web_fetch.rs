@@ -10,7 +10,7 @@
 //!   private-space ceiling `WebFetchTool::new()` has, `Scope::none()`, and `fetch_inner`
 //!   takes the one `WebFetchTool::with_private_hosts` held.
 //! - What the gate refuses for a grant minted per call is `admit` (the budget, then
-//!   generation 0), and `ToolContext::check_net` is `check_net`, word for word. The three
+//!   the session generation), and `ToolContext::check_net` is `check_net`, word for word. The three
 //!   `ToolError` variants a fetch can return are [`WebFetchError`], with agent-bridle-core
 //!   `error.rs`'s lines for them, so the same `Display`.
 //! - The user agent is `newt-agent/<version>`; bridle sends `agent-bridle-web/<version>`.
@@ -159,18 +159,15 @@ pub(crate) async fn fetch_inner(
 
 /// What the gate refuses before `web_fetch` runs, for a grant minted for this one call (as
 /// `execute_tool` mints it): `Registry::dispatch` charges the grant's budget first, which a
-/// fresh grant fails only at `AtMost(0)`; `Gate::authorize` then requires generation 0, the
-/// one `agent_bridle::registry()` dispatches at. The gate's other step, the meet with
+/// fresh grant fails only at `AtMost(0)`; `Gate::authorize` then checks the caller's
+/// session generation (zero outside an interactive session). The gate's other step, the meet with
 /// `Tool::required()`, changes nothing: `web_fetch` requires `Caveats::top()`.
 fn admit(caveats: &Caveats) -> FetchResult<()> {
     if matches!(caveats.max_calls, CountBound::AtMost(0)) {
         return Err(WebFetchError::Budget);
     }
-    let ok = match &caveats.valid_for_generation {
-        Scope::All => true,
-        Scope::Only(set) => set.contains(&0),
-    };
-    if ok {
+    use newt_policy::CaveatsExt as _;
+    if caveats.permits_generation(crate::session_generation::current()) {
         Ok(())
     } else {
         Err(WebFetchError::Generation)
@@ -727,4 +724,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:14 EST | Date: 2026-12-26
