@@ -54,6 +54,18 @@ impl CountBoundExt for CountBound {
 /// lattice. These don't change the algebra; they're convenience adaptors so
 /// dispatch sites read like prose.
 pub trait CaveatsExt {
+    /// Restrict only the time axis of a grant, retaining every other limit.
+    fn for_generation(&self, generation: u64) -> Caveats;
+    /// A generation never comes from the request or the grant itself.
+    fn permits_generation(&self, generation: u64) -> bool;
+    /// Compare a single operation to a grant at the live generation. Reject
+    /// stale inputs before computing the meet, even if both are stale.
+    fn leq_at(&self, grant: &Caveats, generation: u64) -> bool;
+    fn permits_fs_read_at(&self, path: &str, generation: u64) -> bool;
+    fn permits_fs_write_at(&self, path: &str, generation: u64) -> bool;
+    fn permits_exec_at(&self, command: &str, generation: u64) -> bool;
+    fn permits_net_at(&self, host: &str, generation: u64) -> bool;
+
     /// A filesystem entry admits itself and its descendants by path component,
     /// without glob expansion. A regular file has no descendants. The signed
     /// lattice still uses exact sets: its meet and delegation check fail closed
@@ -71,6 +83,39 @@ pub trait CaveatsExt {
 }
 
 impl CaveatsExt for Caveats {
+    fn for_generation(&self, generation: u64) -> Caveats {
+        self.meet(&Self {
+            valid_for_generation: Scope::only([generation]),
+            ..Self::top()
+        })
+    }
+
+    fn leq_at(&self, grant: &Caveats, generation: u64) -> bool {
+        self.permits_generation(generation)
+            && grant.permits_generation(generation)
+            && self.for_generation(generation).leq(grant)
+    }
+
+    fn permits_generation(&self, generation: u64) -> bool {
+        self.valid_for_generation.permits(&generation)
+    }
+
+    fn permits_fs_read_at(&self, path: &str, generation: u64) -> bool {
+        self.permits_generation(generation) && self.permits_fs_read(path)
+    }
+
+    fn permits_fs_write_at(&self, path: &str, generation: u64) -> bool {
+        self.permits_generation(generation) && self.permits_fs_write(path)
+    }
+
+    fn permits_exec_at(&self, command: &str, generation: u64) -> bool {
+        self.permits_generation(generation) && self.permits_exec(command)
+    }
+
+    fn permits_net_at(&self, host: &str, generation: u64) -> bool {
+        self.permits_generation(generation) && self.permits_net(host)
+    }
+
     fn permits_fs_read(&self, path: &str) -> bool {
         permits_path(&self.fs_read, path)
     }
@@ -888,4 +933,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:14 EST | Date: 2026-12-26
