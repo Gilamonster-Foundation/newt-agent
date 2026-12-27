@@ -893,6 +893,8 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
         "  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)",
         "  /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`",
+        "  /flock review <name>     - reopen a pending brief for a named worker",
+        "  /flock triage [help]     - inspect or correct local worker feedback",
         "  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)",
         "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)",
         "  /auth                     - choose MCP servers to sign in",
@@ -938,4 +940,4 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:43 EST | Date: 2026-12-26
