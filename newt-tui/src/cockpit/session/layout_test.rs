@@ -277,6 +277,78 @@ fn a_live_layout_can_pin_or_release_the_session_header() {
     }
 }
 
+/// A hosted window has the last rows of the body. One that does not fit
+/// under the whole header folds it to its status line, still pinned, before
+/// it is itself cut short: on 57 rows with a 3-row footer the body holds 46.
+#[cfg(feature = "live-spill")]
+#[test]
+fn a_hosted_window_takes_the_headers_rows_before_it_is_cut_short() {
+    let mut s = Session::new(false);
+    s.transition(Phase::Ready);
+    s.finished_lines();
+    for (asked, header, lent) in [(0, 8, 0), (46, 8, 46), (47, 1, 47), (90, 1, 53), (0, 8, 0)] {
+        s.host(asked);
+        let footer = s.measure(103, 57, 3);
+        assert_eq!((footer, s.top_rows(), s.pinned()), (3, header, true));
+        assert_eq!((s.lent(57 - footer), s.hosting()), (lent, asked > 0));
+        let lines = s.banner_lines("local", true);
+        assert!(lines.iter().any(|l| l.to_string().contains("working")));
+    }
+}
+
+/// A window that opens over the history view has the frame around it as at
+/// the prompt. The view comes back row for row when the window closes.
+#[cfg(feature = "live-spill")]
+#[test]
+fn a_window_sets_the_history_view_aside_and_brings_it_back() {
+    let mut s = Session::new(false);
+    let archive = crate::completed_spill::CompletedSpillArchive::with_limits(64, 32768, 8192);
+    let archive = Arc::new(archive);
+    let history = archive.enable_history();
+    s.set_history(history.clone());
+    s.transition(Phase::Ready);
+    let request = newt_core::interaction_form::confirm("request", "", "", "");
+    for _ in 0..40 {
+        history.decision(&request, &newt_policy::HumanQuestionOutcome::Cancelled);
+    }
+    s.finished_lines();
+    s.measure(80, 24, 3);
+    for (key, times) in [(KeyCode::F(6), 1), (KeyCode::Up, 30), (KeyCode::Down, 15)] {
+        for _ in 0..times {
+            assert!(s.intercept(&Event::Key(key.into())));
+            assert_eq!((s.measure(80, 24, 3), s.top_rows()), (24, 0));
+        }
+    }
+    let view = |s: &Session| {
+        let list = s.ui.list(HISTORY).unwrap();
+        (list.top(), format!("{:?}", list.layout()))
+    };
+    let before = view(&s);
+    s.window_opened();
+    // Under the transcript, then inside the frame.
+    for rows in [0, 12] {
+        s.host(rows);
+        assert_eq!((s.measure(80, 24, 3), s.top_rows()), (3, 8));
+        assert_eq!(s.lent(21), rows);
+    }
+    s.host(0);
+    s.window_closed();
+    assert_eq!((s.measure(80, 24, 3), s.top_rows()), (24, 0));
+    assert_eq!(view(&s), before);
+
+    // The terminal may lose or regain the size for a frame meanwhile.
+    for [open, close] in [[24, 7], [7, 24]] {
+        s.measure(80, open, 3);
+        s.window_opened();
+        s.measure(80, close, 3);
+        s.window_closed();
+        for rows in [7, 24] {
+            s.measure(80, rows, 3);
+            assert_eq!(s.pinned(), rows == 24, "{open} then {close} rows");
+        }
+    }
+}
+
 /// A manual maximum may step down under pressure, then recover.
 #[test]
 fn framed_header_size_limits_and_restores_the_live_view() {

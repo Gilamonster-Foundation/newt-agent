@@ -421,7 +421,7 @@ struct ModalReservation {
 struct ModalRows {
     /// The height asked for; `u16::MAX` for a caller's own alternate screen, which takes it all.
     requested: u16,
-    /// Rows reserved under the transcript; `None` on the alternate screen.
+    /// Rows reserved under the transcript; `None` in the frame and on the alternate screen.
     reservation: Option<ModalReservation>,
     /// The alternate screen entered for the window. Dropping it leaves, on every exit path.
     alternate: Option<crate::transcript_pager::AltScreenGuard>,
@@ -1470,7 +1470,7 @@ pub(crate) struct Presenter {
     /// operator's (#3056); see [`Self::take_modal_rows`].
     serving_command: bool,
     /// True only while a blocking window owns the keyboard. The editor draft
-    /// stays mounted in memory and is hidden until the window closes.
+    /// stays mounted in memory and takes no keys until the window closes.
     chat_inactive: bool,
     /// #3334: a sub-agent whose log the operator asked to see. Opened by
     /// `poll_keys` once it has released stdin, never from inside the key
@@ -1848,7 +1848,7 @@ impl Presenter {
                 }
                 let requested_rows =
                     crate::clarification_modal::requested_rows(&batch, &options, self.screen.cols);
-                let rows = self.take_modal_rows(requested_rows)?;
+                let mut rows = self.take_modal_rows(requested_rows, true)?;
                 let area = self.lent_area(&rows);
                 self.chat_inactive = true;
                 if rows.reservation.as_ref().is_some_and(|r| r.chat_visible) {
@@ -1868,12 +1868,17 @@ impl Presenter {
                     .tty
                     .try_clone()
                     .and_then(|out| crate::inline_viewport::cockpit_panel_terminal(out, area))
-                    .and_then(|mut terminal| {
+                    .and_then(|terminal| {
                         let _mouse = crate::mouse::MouseCaptureGuard::enable_drag(
                             crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
                             self.dialog_mouse(),
                         );
-                        crate::clarification_modal::present_in(&mut terminal, &batch, &options)
+                        crate::clarification_modal::present_in(
+                            terminal,
+                            &batch,
+                            &options,
+                            |height| self.resized_window(&mut rows, height),
+                        )
                     });
                 drop(window);
                 #[cfg(feature = "live-spill")]
@@ -2008,9 +2013,9 @@ impl Presenter {
                     &interaction,
                     (self.screen.cols, self.screen.rows),
                 );
-                let mut rows = self.take_modal_rows(requested_rows)?;
+                let mut rows = self.take_modal_rows(requested_rows, true)?;
                 let area = self.lent_area(&rows);
-                // The modal is the only visible input surface until it exits.
+                // The modal is the only surface that takes input until it exits.
                 self.chat_inactive = true;
                 if rows.reservation.as_ref().is_some_and(|r| r.chat_visible) {
                     if let Err(error) = self.draw() {
@@ -2036,11 +2041,7 @@ impl Presenter {
                         self.dialog_mouse(),
                     );
                     crate::interaction_view::present_in(terminal, &interaction, |height| {
-                        let area = self.resize_review(&mut rows, height)?;
-                        crate::inline_viewport::cockpit_panel_terminal(
-                            self.screen.tty.try_clone()?,
-                            area,
-                        )
+                        self.resized_window(&mut rows, height)
                     })
                 });
                 // A question the dialog showed leaves with it, so it is
@@ -2111,21 +2112,19 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
-                self.screen.primary()?;
                 let mut rows = match mode {
-                    PanelMode::Inline(requested) => self.take_modal_rows(requested)?,
-                    PanelMode::Transcript(requested) => ModalRows {
-                        requested,
-                        reservation: Some(self.screen.reserve_modal_rows(requested)?),
-                        alternate: None,
-                    },
+                    PanelMode::Inline(requested) => self.take_modal_rows(requested, true)?,
+                    PanelMode::Transcript(requested) => self.take_modal_rows(requested, false)?,
                     // The caller's alternate buffer occludes the composer and
                     // saves the primary screen. Do not erase or scroll it first.
-                    PanelMode::AlternateScreen => ModalRows {
-                        requested: u16::MAX,
-                        reservation: None,
-                        alternate: None,
-                    },
+                    PanelMode::AlternateScreen => {
+                        self.screen.primary()?;
+                        ModalRows {
+                            requested: u16::MAX,
+                            reservation: None,
+                            alternate: None,
+                        }
+                    }
                 };
                 self.chat_inactive = true;
                 if rows
@@ -2148,7 +2147,11 @@ impl Presenter {
                     self.lent_area(&rows),
                     Some(release),
                 )
-                .with_presentation(rows.alternate.is_some(), self.dialog_mouse());
+                .with_presentation(
+                    rows.alternate.is_some(),
+                    rows.reservation.is_none(),
+                    self.dialog_mouse(),
+                );
                 if reply.send(Some(window)).is_err() {
                     // The session vanished between asking and receiving. Undo
                     // the reservation rather than parking forever.
@@ -2166,15 +2169,14 @@ impl Presenter {
                 while let Ok(crate::session_worker::PanelSignal::Remeasure { rows: asked, reply }) =
                     released.recv()
                 {
-                    // The operator sized the panel (Shift-↑/↓, zoom): one on
-                    // the alternate screen takes the new request, which
-                    // `lent_area` clamps.
-                    if let (Some(asked), Some(_)) = (asked, &rows.alternate) {
-                        rows.requested = asked;
+                    // The operator sized the panel (Shift-↑/↓, zoom), or the
+                    // terminal resized. A caller's own screen is all its own.
+                    if mode != PanelMode::AlternateScreen {
+                        rows.requested = asked.unwrap_or(rows.requested);
                     }
                     // A failed re-measure keeps the old region rather than
                     // stranding the panel: the reply still goes out.
-                    let _ = self.remeasure_panel(&rows);
+                    let _ = self.resize_review(&mut rows);
                     let _ = reply.send(self.lent_area(&rows));
                 }
                 let modal_cleanup = self.finish_modal(Some(rows));
@@ -2537,15 +2539,46 @@ impl Presenter {
         Ok(true)
     }
 
-    /// Rows for a blocking window `requested` high (#3056). One the operator opened with a
-    /// command, outside any turn or operation it runs, draws at the bottom of the alternate
-    /// screen, and leaving it gives the primary screen back exactly: nothing is scrolled,
-    /// reclaimed or repainted. Anything else (a permission prompt during a turn or an
-    /// operation, a clarification, a prompt at startup) reserves rows under the transcript,
-    /// which stays in view (`plain_scroller_tui.md`).
-    fn take_modal_rows(&mut self, requested: u16) -> io::Result<ModalRows> {
-        self.screen.primary()?;
-        let (reservation, alternate) = if self.serving_command && self.turn.is_none() {
+    /// Is a blocking window inside the pinned frame ([`Self::host_modal`])?
+    fn hosting(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::hosting)
+    }
+
+    /// The rows it has there, at the foot of the transcript window.
+    fn hosted_rows(&self) -> u16 {
+        self.session.as_ref().map_or(0, |s| s.lent(self.screen.top))
+    }
+
+    /// Only the history reader paints a frame that can host a window.
+    #[cfg(not(feature = "live-spill"))]
+    fn host_modal(&mut self, _requested: u16) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    #[cfg(not(feature = "live-spill"))]
+    fn unhost_modal(&mut self) {}
+
+    /// Does the window being opened come from the operator's own command, outside any turn
+    /// or operation it runs?
+    fn operator_window(&self) -> bool {
+        self.serving_command && self.turn.is_none()
+    }
+
+    /// Rows for a blocking window `requested` high (#3056). A session with a pinned header
+    /// hosts it in its frame ([`Self::host_modal`]). Where it cannot, a window the operator
+    /// opened with a command, outside any turn or operation it runs, draws at the bottom of
+    /// the alternate screen, and leaving it gives the primary screen back exactly: nothing is
+    /// scrolled, reclaimed or repainted. Anything else (a permission prompt during a turn or
+    /// an operation, a clarification, a prompt at startup) reserves rows under the
+    /// transcript, which stays in view (`plain_scroller_tui.md`).
+    fn take_modal_rows(&mut self, requested: u16, alternate: bool) -> io::Result<ModalRows> {
+        if let Some(session) = &mut self.session {
+            session.window_opened();
+        }
+        let (reservation, alternate) = if self.host_modal(requested)? {
+            (None, None)
+        } else if alternate && self.operator_window() {
+            self.screen.primary()?;
             let out = crate::inline_viewport::PanelOut::Tty(self.screen.tty.try_clone()?);
             let screen = crate::transcript_pager::AltScreenGuard::enter_on(out, None)?;
             (None, Some(screen))
@@ -2559,12 +2592,17 @@ impl Presenter {
         })
     }
 
-    /// Where a blocking window draws: its inline reservation, else the bottom rows it asked
-    /// for on the alternate screen, measured afresh. Afresh, because the presenter's geometry
-    /// describes the primary screen and waits for it ([`Self::finish_modal_rows`]).
+    /// Where a blocking window draws: its inline reservation, the rows its frame hosts it
+    /// in, else the bottom rows it asked for on the alternate screen, measured afresh.
+    /// Afresh, because the presenter's geometry describes the primary screen and waits for
+    /// it ([`Self::finish_modal_rows`]).
     fn lent_area(&self, rows: &ModalRows) -> Rect {
         if let Some(r) = &rows.reservation {
             return Rect::new(0, r.start, self.screen.cols, r.rows);
+        }
+        let hosted = self.hosted_rows();
+        if hosted > 0 {
+            return Rect::new(0, self.screen.top - hosted, self.screen.cols, hosted);
         }
         let (cols, height) = self
             .screen
@@ -2574,16 +2612,54 @@ impl Presenter {
         Rect::new(0, height - lent, cols, lent)
     }
 
-    fn resize_review(&mut self, rows: &mut ModalRows, requested: u16) -> io::Result<Rect> {
+    /// A terminal over the rows an open dialog has once it asks for `requested`.
+    fn resized_window(
+        &mut self,
+        rows: &mut ModalRows,
+        requested: u16,
+    ) -> io::Result<crate::inline_viewport::InlineTerm> {
+        rows.requested = requested;
+        let area = self.resize_review(rows)?;
+        crate::inline_viewport::cockpit_panel_terminal(self.screen.tty.try_clone()?, area)
+    }
+
+    /// Measure an open window's rows again (#2571): the terminal resized under it, or the
+    /// operator sized or folded it. A window that loses its place in the frame takes the
+    /// bottom rows, and goes back when the terminal has room again.
+    fn resize_review(&mut self, rows: &mut ModalRows) -> io::Result<Rect> {
+        let requested = rows.requested;
+        if self.hosting() {
+            if !self.host_modal(requested)? {
+                rows.reservation = Some(self.screen.reserve_modal_rows(requested)?);
+            }
+            return Ok(self.lent_area(rows));
+        }
         let Some(r) = &mut rows.reservation else {
-            rows.requested = requested;
+            // The window has a whole alternate screen, its own or its caller's, and is
+            // painted there from a blank buffer: leave none of its old rows behind.
+            let (cols, height) = self.screen.terminal_size()?;
+            self.capture.resize(cols, height);
+            self.screen
+                .tty
+                .write_all(&modal_cleanup_bytes(0, height)?)?;
+            self.screen.tty.flush()?;
             return Ok(self.lent_area(rows));
         };
         if self.screen.terminal_size()? != (self.screen.cols, self.screen.rows) {
             // The tty may have rewrapped the entire dialog. Re-anchor the
             // original reservation before painting history at the new width.
             self.finish_modal_rows(Some(r))?;
-            *r = plan_modal_reservation(self.screen.top, self.screen.rows, rows.requested);
+            // A terminal that grew may have room for the frame again. The
+            // rows the dialog held on this screen are history's first.
+            if self.session.as_ref().is_some_and(Session::pinned) {
+                self.screen.paint_review_history(0, self.screen.top)?;
+                if self.host_modal(requested)? {
+                    rows.reservation = None;
+                    return Ok(self.lent_area(rows));
+                }
+            }
+            *r = plan_modal_reservation(self.screen.top, self.screen.rows, requested);
+            r.transcript_end = self.screen.top;
             r.redraw_from = Some(0);
         }
         let from = r.redraw_from.unwrap_or_else(|| {
@@ -2605,21 +2681,6 @@ impl Presenter {
         Ok(self.lent_area(rows))
     }
 
-    /// #2571: the terminal resized under a live panel, or the operator sized it (Shift-↑/↓,
-    /// zoom). The capture learns the new size and what the panel repaints is cleared: the
-    /// alternate screen from its top, or an inline window's own rows, never the transcript
-    /// above them. The presenter's own resize waits until the window closes
-    /// ([`Self::finish_modal_rows`]).
-    fn remeasure_panel(&mut self, rows: &ModalRows) -> io::Result<()> {
-        let (cols, height) = self.screen.terminal_size()?;
-        self.capture.resize(cols, height);
-        let from = rows.reservation.as_ref().map_or(0, |r| r.start);
-        self.screen
-            .tty
-            .write_all(&modal_cleanup_bytes(from, height)?)?;
-        self.screen.tty.flush()
-    }
-
     fn dialog_mouse(&self) -> bool {
         #[cfg(feature = "live-spill")]
         {
@@ -2637,6 +2698,7 @@ impl Presenter {
     /// real tty is read before the draft is restored.
     fn finish_modal(&mut self, rows: Option<ModalRows>) -> io::Result<()> {
         self.chat_inactive = false;
+        self.unhost_modal();
         // Taking the reservation drops the rest, the alternate-screen guard included.
         let reservation = rows.and_then(|rows| rows.reservation);
         let cleanup = self.finish_modal_rows(reservation.as_ref());
@@ -2647,6 +2709,10 @@ impl Presenter {
         #[cfg(feature = "live-spill")]
         if let Some(mouse) = &self.mouse {
             mouse.reassert();
+        }
+        // Last, so the primary screen was measured as at the prompt.
+        if let Some(session) = &mut self.session {
+            session.window_closed();
         }
         cleanup.and(released)
     }
@@ -3027,9 +3093,16 @@ impl Presenter {
         }
     }
 
+    /// Since when the turn has worked. With a window hosted in the frame it waits for the
+    /// operator instead, and this thread, which is in the window, moves no clock: the footer
+    /// under it is a picture taken when the window was last measured.
+    fn working(&self) -> Option<Instant> {
+        self.working_since.filter(|_| !self.hosting())
+    }
+
     fn status_rows(&self) -> u16 {
         u16::from(
-            self.working_since.is_some()
+            self.working().is_some()
                 || self.closing.is_some()
                 || activity::has_output(self.stream.partial())
                 || !self.queued.is_empty(),
@@ -3098,7 +3171,7 @@ impl Presenter {
         // Whatever the session is still printing on its own line comes first.
         if !activity::has_output(self.stream.partial()) {
             self.screen.status = activity::row(
-                self.working_since,
+                self.working(),
                 self.closing,
                 Instant::now(),
                 newt_core::tty::interrupt_presses(),
@@ -3108,7 +3181,7 @@ impl Presenter {
         let reading = self.session.as_ref().is_some_and(Session::reading_history);
         #[cfg(feature = "live-spill")]
         let reading = self.use_reader(editor_rows, status_rows)? || reading;
-        if !self.chat_inactive && self.closing.is_none() && reading {
+        if (!self.chat_inactive || self.hosting()) && self.closing.is_none() && reading {
             self.screen.inspect_on(editor_rows, status_rows)?;
         } else {
             self.screen.primary()?;
@@ -4890,7 +4963,7 @@ mod tests {
 #[path = "presenter_prompts.rs"]
 mod prompt_acceptance;
 #[cfg(all(test, feature = "live-spill"))]
-pub(crate) use prompt_acceptance::rich_prompts_case;
+pub(crate) use prompt_acceptance::{rich_dialog_case, rich_prompts_case};
 #[cfg(all(test, feature = "live-spill"))]
 pub(crate) use reader::tests::rich_scrollback_case;
 

@@ -41,6 +41,9 @@ pub(super) struct Scrollback {
     expanded_from_live: bool,
     pub(super) targets: Vec<(u16, u64)>,
     pub(super) page: Vec<(u16, Row, Join, u64)>,
+    /// Rows at the foot of the window lent to a blocking dialog, as of this
+    /// paint ([`Session::lent`]). The page ends above them.
+    pub(super) lent: u16,
 }
 
 impl Scrollback {
@@ -242,7 +245,8 @@ impl<W: Write> Screen<W> {
     /// Only controls emitted by the session can open a prompt. Preserve
     /// occurrence and wrapped row together while output arrives or reflows.
     fn read_page(&mut self, start: u16, width: usize) {
-        let height = usize::from(self.top - start);
+        let foot = self.top - self.scrollback.lent;
+        let height = usize::from(foot - start);
         let base = self.tail_base - self.scrollback.older.len() as u64;
         let anchor = self.scrollback.anchor;
         let mut requested = anchor.map(|_| 0).or(self.scrollback.offset);
@@ -329,7 +333,14 @@ impl<W: Write> Screen<W> {
         }
         r.targets.clear();
         r.page.clear();
-        for (y, ((at, _), row, continues, target)) in (start..self.top).zip(lines) {
+        // A short transcript sits beside the footer on the primary screen.
+        // Keep it beside a lent dialog too, instead of under the header.
+        let first = if r.lent > 0 {
+            foot - lines.len() as u16
+        } else {
+            start
+        };
+        for (y, ((at, _), row, continues, target)) in (first..foot).zip(lines) {
             if target {
                 r.targets.push((y, at));
             }
@@ -359,6 +370,7 @@ impl<W: Write> Screen<W> {
             return Ok(());
         }
         let start = session.top_rows().min(self.top);
+        self.scrollback.lent = session.lent(self.top);
         let x = self.cols - 1;
         let refresh =
             self.scrollback.stale || self.scrollback.page.first().is_some_and(|p| p.0 != start);
@@ -377,7 +389,7 @@ impl<W: Write> Screen<W> {
             // those highlights alone while the page has not moved.
             if refresh {
                 queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
-                if let Some((_, text, _, _)) = self.scrollback.page.get(usize::from(y - start)) {
+                if let Some((_, text, _, _)) = self.scrollback.page.iter().find(|p| p.0 == y) {
                     buf.extend(text);
                     buf.extend_from_slice(b"\x1b[0m");
                 }
@@ -418,13 +430,80 @@ impl<W: Write> Screen<W> {
 }
 
 impl Presenter {
+    /// Give a blocking window rows INSIDE the pinned frame: the foot of the transcript
+    /// window, between the header and the footer, which both stay painted. The frame moves
+    /// to the screen its history reader paints, so no transcript row is scrolled away to
+    /// make room. Called again for a window already hosted, it follows the terminal's size
+    /// and the height now asked for.
+    ///
+    /// `false` leaves the caller its own rows: no pinned header, startup, or a body too short
+    /// for a decision. So does a session that does not hold the mouse, unless the operator's
+    /// own command opened the window: a terminal sends this screen an unreported wheel as
+    /// arrow keys, and they would move the selection of a permission request. On the primary
+    /// screen that wheel scrolls terminal history.
+    pub(super) fn host_modal(&mut self, requested: u16) -> io::Result<bool> {
+        if self.hosting() {
+            let (cols, rows) = self.screen.terminal_size()?;
+            if (cols, rows) != (self.screen.cols, self.screen.rows) {
+                self.resize_to(cols, rows, None)?;
+            }
+        }
+        self.unhost_modal();
+        if self.closing.is_some() || (self.mouse.is_none() && !self.operator_window()) {
+            return Ok(false);
+        }
+        let Some(session) = &mut self.session else {
+            return Ok(false);
+        };
+        if !session.pinned() || session.starting() {
+            return Ok(false);
+        }
+        // Measured as it will be drawn: without the working row, which hosting removes.
+        let requested = requested.max(1);
+        session.host(requested);
+        let enough = requested.min(crate::interaction_view::MIN_DECISION_ROWS);
+        let (editor, status) = self.block_heights(self.screen.cols, self.screen.rows);
+        let end = self.screen.rows.saturating_sub(editor + status);
+        let mut hosted = self.session.as_ref().is_some_and(|s| s.lent(end) >= enough);
+        let was_inactive = self.chat_inactive;
+        let mut drawn = Ok(());
+        if hosted {
+            self.chat_inactive = true;
+            // The reader shows no unfolded frame, and none may sit under a dialog.
+            drawn = self.screen.fold_all().and_then(|()| self.draw());
+            // The reader has its own reasons to stay on the primary screen, and a
+            // sub-agent that starts in between makes the footer taller.
+            hosted = drawn.is_ok() && self.screen.scrollback.active && self.hosted_rows() >= enough;
+        }
+        if !hosted {
+            self.chat_inactive = was_inactive;
+            self.unhost_modal();
+            return drawn.map(|()| false);
+        }
+        // No hold: a window above the footer cannot scroll the screen with a stray wrap, and
+        // a terminal that narrows with autowrap off crops the transcript (`WrapFence`).
+        self.screen.tty.release()?;
+        Ok(true)
+    }
+
+    /// Return a hosted window's rows to the transcript and the header to its size.
+    pub(super) fn unhost_modal(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.host(0);
+        }
+        // The window may have taken the release of a scrollbar drag, too.
+        self.screen.scrollback.resize();
+        self.screen.scrollback.lent = 0;
+    }
+
     /// Never draw the bar over terminal output. Even a blank last column
     /// can enter scrollback before the presenter hears about a resize.
     pub(super) fn use_reader(&mut self, editor: u16, status: u16) -> io::Result<bool> {
         let screen = &mut self.screen;
         let initial = screen.tail_base == 0 && screen.tail.is_empty() && screen.covered.is_empty();
-        let active = !self.mouse_handed_back
-            && !self.chat_inactive
+        // A dialog hosted in the frame keeps the frame on this screen.
+        let hosting = self.session.as_ref().is_some_and(Session::hosting);
+        let active = (hosting || (!self.mouse_handed_back && !self.chat_inactive))
             && self.closing.is_none()
             && screen.cols >= 4
             && screen.open.is_empty()
@@ -437,7 +516,8 @@ impl Presenter {
                     && !s.inspecting()
                     && height > 0
                     && (self.mouse.is_some() || s.pinned())
-                    && (screen.scrollback.reading()
+                    && (hosting
+                        || screen.scrollback.reading()
                         || (s.top_rows() != 0
                             && ((initial && self.mouse.is_some())
                                 || (s.pinned() && screen.overflows(height)))))

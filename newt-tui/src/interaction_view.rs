@@ -19,7 +19,11 @@
 // deps of this crate, so without this gate a lean binary would carry a widget
 // surface it must never draw (`plain_scroller_tui.md`).
 //
-// INLINE, NEVER THE ALTERNATE SCREEN. `plain_scroller_tui.md` permits an
+// INLINE DURING A TURN, NEVER AN ALTERNATE SCREEN OF ITS OWN. A Framed session
+// lends rows of the screen its history is on (`framed_terminal.md`), and its
+// frame stays in view around them. A form the operator's own command opens at
+// the idle prompt may get an alternate screen (#3056). For any other request
+// this is why it does not. `plain_scroller_tui.md` permits an
 // alt-screen modal on RichTUI, but the carve-out is CONDITIONAL: "Operator-
 // invoked and modal. It opens on an explicit command (`/transcript`), not
 // ambiently, and never during a turn." An interaction prompt is model-
@@ -29,6 +33,8 @@
 // ---------------------------------------------------------------------------
 #[cfg(unix)]
 pub(crate) use terminal::present_in;
+#[cfg(all(unix, feature = "live-spill"))]
+pub(crate) use terminal::MIN_DECISION_ROWS;
 pub(crate) use terminal::{present, reader_for_shared_decision, requested_rows, Layouts};
 
 #[cfg(all(test, unix))]
@@ -194,6 +200,9 @@ mod terminal {
         newt_core::tty::wrap_line(&text, usize::from(width.max(1))).len()
     }
 
+    /// The fewest rows a decision asks for on a terminal that has them.
+    pub(crate) const MIN_DECISION_ROWS: u16 = 12;
+
     pub(crate) fn requested_rows(
         interaction: &SurfaceInteraction,
         (cols, rows): (u16, u16),
@@ -222,7 +231,7 @@ mod terminal {
             return u16::try_from(loan)
                 .unwrap_or(u16::MAX)
                 .saturating_add(1)
-                .max(rows.div_ceil(3).clamp(12, 24))
+                .max(rows.div_ceil(3).clamp(MIN_DECISION_ROWS, 24))
                 .min(rows);
         }
         let body: usize = input
@@ -567,7 +576,7 @@ mod terminal {
     /// (`inline_viewport::lease_below_transcript`). Called again on a resize.
     fn open_frame(
         interaction: &SurfaceInteraction,
-    ) -> io::Result<(crate::inline_viewport::InlineTerm, Cleanup)> {
+    ) -> io::Result<(crate::inline_viewport::InlineTerm, Cleanup<'static>)> {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         let height = requested_rows(interaction, (cols, rows)).max(1);
         // #1950: through the ONE inline constructor. A permission frame that
@@ -592,21 +601,14 @@ mod terminal {
     pub(crate) fn present_in(
         terminal: crate::inline_viewport::InlineTerm,
         interaction: &SurfaceInteraction,
-        mut resize: impl FnMut(u16) -> io::Result<crate::inline_viewport::InlineTerm>,
+        refit: impl FnMut(u16) -> io::Result<crate::inline_viewport::InlineTerm>,
     ) -> io::Result<(HumanQuestionOutcome, String)> {
-        let mut terminal = terminal;
-        let height = terminal.get_frame().area().height;
         let mut layouts = Layouts::new(interaction);
         let windows = layouts.open();
-        let mut reader = ModalReader::new(terminal, interaction, Cleanup::Presenter, &windows)?;
-        if interaction.command_review.is_some() || reader.input.timeline() {
-            reader.size = Some(crate::modal_size::ModalSize::new(height));
-            reader.input.resizable = true;
-        }
-        run_with(reader, |reader, height| {
-            reader.terminal = Some(resize(height)?);
-            Ok(())
-        })
+        let cleanup = Cleanup::Presenter(Box::new(refit));
+        let mut reader = ModalReader::new(terminal, interaction, cleanup, &windows)?;
+        reader.input.resizable = interaction.command_review.is_some() || reader.input.timeline();
+        run(reader)
     }
 
     struct ModalInput {
@@ -1057,13 +1059,16 @@ mod terminal {
         }
     }
 
+    /// Asks the cockpit presenter for this many rows again, and opens a
+    /// terminal over the ones it lends.
+    type Refit<'a> = Box<dyn FnMut(u16) -> io::Result<crate::inline_viewport::InlineTerm> + 'a>;
+
     /// Who erases the frame's rows when the reader closes, and what a resize
     /// does to it.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Cleanup {
-        /// The cockpit presenter reserved the rows and cleans them up; a
-        /// resize re-seats the frame on the bottom rows it lends.
-        Presenter,
+    enum Cleanup<'a> {
+        /// The cockpit presenter lent the rows and cleans them up. On a
+        /// resize or a fold it measures them again, wherever they are.
+        Presenter(Refit<'a>),
         /// The arbiter placed the rows and erases them when the lease drops,
         /// returning the cursor to the transcript
         /// (`Terminal::lease_below_cursor`). A resize closes and re-opens the
@@ -1084,11 +1089,12 @@ mod terminal {
         /// `None` only after a resize closed the frame and re-opening failed.
         terminal: Option<crate::inline_viewport::InlineTerm>,
         input: ModalInput,
+        /// The rows the operator chose. Until then the request is measured,
+        /// again whenever the terminal resizes.
         size: Option<crate::modal_size::ModalSize>,
-        resize_request: Option<u16>,
         controls: crate::panel_controls::Controls,
         interaction: SurfaceInteraction,
-        cleanup: Cleanup,
+        cleanup: Cleanup<'a>,
         _raw: RawModeGuard,
         // The inline guard took raw mode first, so it must restore it LAST.
         _inline: Option<InlineGuard>,
@@ -1098,7 +1104,7 @@ mod terminal {
         fn new(
             terminal: crate::inline_viewport::InlineTerm,
             interaction: &SurfaceInteraction,
-            cleanup: Cleanup,
+            cleanup: Cleanup<'a>,
             windows: &'a Windows<'r>,
         ) -> io::Result<Self> {
             Ok(Self {
@@ -1106,7 +1112,6 @@ mod terminal {
                 terminal: Some(terminal),
                 input: ModalInput::new(interaction),
                 size: None,
-                resize_request: None,
                 controls: crate::panel_controls::Controls::new(crate::prefix::current()),
                 interaction: interaction.clone(),
                 cleanup,
@@ -1114,15 +1119,39 @@ mod terminal {
                 _inline: None,
             })
         }
+
+        /// Have the presenter measure the rows the request needs now. A
+        /// folded one keeps its header row, and the transcript has the others.
+        fn refit(&mut self) -> io::Result<()> {
+            let Cleanup::Presenter(refit) = &mut self.cleanup else {
+                return Ok(());
+            };
+            let rows = if self.windows.main.borrow().folded() {
+                1
+            } else if let Some(size) = self.size {
+                size.requested()
+            } else {
+                requested_rows(&self.interaction, crossterm::terminal::size()?)
+            };
+            self.terminal = Some(refit(rows)?);
+            Ok(())
+        }
     }
 
+    /// `panel` has the rows, when a cockpit lent them.
     pub(crate) fn reader_for_shared_decision<'a, 'r>(
-        terminal: Option<crate::inline_viewport::InlineTerm>,
+        panel: Option<&'a crate::session_worker::PanelWindow>,
         interaction: &SurfaceInteraction,
         windows: &'a Windows<'r>,
     ) -> io::Result<ModalReader<'a, 'r>> {
-        let mut reader = match terminal {
-            Some(t) => ModalReader::new(t, interaction, Cleanup::Presenter, windows)?,
+        let mut reader = match panel {
+            Some(panel) => {
+                let cleanup = Cleanup::Presenter(Box::new(|rows| {
+                    panel.remeasure(Some(rows));
+                    panel.terminal()
+                }));
+                ModalReader::new(panel.terminal()?, interaction, cleanup, windows)?
+            }
             None => inline_reader(interaction, windows)?,
         };
         reader.input = ModalInput::new_shared(interaction);
@@ -1131,7 +1160,7 @@ mod terminal {
 
     impl Drop for ModalReader<'_, '_> {
         fn drop(&mut self) {
-            if self.cleanup == Cleanup::Viewport {
+            if let Cleanup::Viewport = self.cleanup {
                 // A web verdict or unwind must erase the entire viewport
                 // before its inline guard gives raw mode back. (A leased frame
                 // is erased by its lease, when the terminal field drops.)
@@ -1150,19 +1179,23 @@ mod terminal {
                 .ok_or_else(|| io::Error::other("the interaction frame has no viewport"))?;
             let input = &mut self.input;
             let waiting = newt_core::tty::Terminal::operator_wait_line();
-            let mut window = self.windows.active(input);
+            let windows = self.windows;
+            let mut window = windows.active(input);
             terminal.draw(|f| draw_in(f, input, waiting.as_deref(), &mut window))?;
             let area = terminal.get_frame().area();
             if !event::poll(timeout)? {
                 return Ok(None);
             }
             let event = event::read()?;
+            let folded = window.folded();
             if matches!(event, Event::Resize(..)) {
                 window.cancel_press();
             }
-            if let Some(size) = &mut self.size {
+            if input.resizable {
                 use crate::modal_size::SizeKey;
                 let sizing = match event {
+                    // The one row left is not a size to grow or shrink from.
+                    _ if folded => None,
                     Event::Mouse(mouse) if window.area().height == area.height => {
                         match self.controls.mouse(mouse, area) {
                             crate::panel_controls::Effect::Size(key) if mouse.row != area.y => {
@@ -1179,24 +1212,25 @@ mod terminal {
                             _ => None,
                         }
                     }
-                    Event::Resize(..) => {
-                        self.resize_request = Some(size.requested());
-                        return Ok(None);
-                    }
                     _ => None,
                 };
                 if let Some(intent) = sizing {
-                    self.resize_request = window.size_request(size, intent, area.height);
+                    let mut size = self
+                        .size
+                        .unwrap_or(crate::modal_size::ModalSize::new(area.height));
+                    let changed = window.size_request(&mut size, intent, area.height);
+                    drop(window);
+                    if changed.is_some() {
+                        self.size = Some(size);
+                        self.refit()?;
+                    }
                     return Ok(None);
                 }
             }
-            if let Event::Resize(cols, rows) = event {
+            if let Event::Resize(..) = event {
+                drop(window);
                 match self.cleanup {
-                    Cleanup::Presenter => {
-                        let height = requested_rows(&self.interaction, (cols, rows));
-                        terminal.clear()?;
-                        terminal.resize(Rect::new(0, rows.saturating_sub(height), cols, height))?;
-                    }
+                    Cleanup::Presenter(_) => self.refit()?,
                     Cleanup::Lease => {
                         // Close, so the lease returns the cursor to the
                         // transcript; then re-open from there, on the
@@ -1208,27 +1242,31 @@ mod terminal {
                     }
                     Cleanup::Viewport => {}
                 }
-                self.input.scroll = 0;
+                if !self.input.resizable {
+                    self.input.scroll = 0;
+                }
                 return Ok(None);
             }
-            Ok(input.window_event(event, &mut window))
+            let line = input.window_event(event, &mut window);
+            let refolded = window.folded() != folded;
+            drop(window);
+            // More rows would only be empty ones around a window the operator
+            // sized. The inspector's corner says nothing about the request.
+            if !folded && self.windows.main.borrow().hand_sized() {
+                self.size
+                    .get_or_insert(crate::modal_size::ModalSize::new(area.height));
+            }
+            if refolded {
+                self.refit()?;
+            }
+            Ok(line)
         }
     }
 
-    fn run(reader: ModalReader<'_, '_>) -> io::Result<(HumanQuestionOutcome, String)> {
-        run_with(reader, |_, _| Ok(()))
-    }
-
-    fn run_with(
-        mut reader: ModalReader<'_, '_>,
-        mut resize: impl FnMut(&mut ModalReader<'_, '_>, u16) -> io::Result<()>,
-    ) -> io::Result<(HumanQuestionOutcome, String)> {
+    fn run(mut reader: ModalReader<'_, '_>) -> io::Result<(HumanQuestionOutcome, String)> {
         let canonical = reader.input.view.fallback().to_string();
         loop {
             let Some(line) = reader.poll(Duration::from_millis(250))? else {
-                if let Some(height) = reader.resize_request.take() {
-                    resize(&mut reader, height)?;
-                }
                 continue;
             };
             let outcome = match line {

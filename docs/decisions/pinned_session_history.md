@@ -22,7 +22,8 @@ can then discard blank layout rows without archiving startup art.
 When the transcript overflows below a pinned header, the
 Rich presenter borrows the same temporary screen it uses for inspection.
 It draws the header, recent transcript, scrollbar and existing editor
-there. Output, blocking questions and exit restore the primary screen.
+there. Output and exit restore the primary screen. So does a blocking
+question that cannot open [inside the frame](framed_terminal.md#blocking-windows).
 No scrollbar glyph is written to the log.
 
 In Docked mode the live prompt stays on the primary screen. A wheel-up

@@ -381,6 +381,8 @@ and never opens during a turn, it is compile-gated to `rich-tui`, and an RAII
 guard leaves the alternate screen on every exit path. Anything else (a
 permission prompt during a turn or an operation, a clarification, a prompt at
 startup) stays an inline modal, so the transcript it asks about stays in view.
+A Framed session opens either kind
+[inside its frame](framed_terminal.md#blocking-windows) where it can.
 
 ## Amendment: a spill excerpt still on the screen unfolds in place
 

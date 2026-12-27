@@ -66,11 +66,11 @@ use crate::chat::{BackgroundJob, ReadOutcome};
 #[cfg(feature = "rich-tui")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelMode {
-    /// This many rows at the bottom of the screen, placed by the presenter: on the
-    /// alternate screen for a panel the operator opened, inline under the transcript
-    /// otherwise (#3056).
+    /// This many rows, placed by the presenter: inside the frame of a session with a
+    /// pinned header, else at the bottom of the screen. There a panel the operator opened
+    /// has the alternate screen, any other is inline under the transcript (#3056).
     Inline(u16),
-    /// Reserve rows beneath the conversation, including for an operator command.
+    /// The same, but never the alternate screen: the conversation stays in view.
     Transcript(u16),
     /// The caller's alternate-screen guard preserves the primary screen.
     AlternateScreen,
@@ -218,6 +218,9 @@ pub(crate) struct PanelWindow {
     /// Only an operator panel on a saved alternate buffer can move above
     /// its initial rows. An inline lease never owns the transcript.
     alternate: bool,
+    /// The panel fills its rows, and follows them until the operator sizes
+    /// it. Inline, it keeps a margin.
+    fills: bool,
     #[cfg(unix)]
     mouse: bool,
     /// The parked presenter's channel. Dropping it is the release; a
@@ -269,6 +272,7 @@ impl PanelWindow {
             out,
             area: std::cell::Cell::new(area),
             alternate: false,
+            fills: false,
             mouse: true,
             signals,
         }
@@ -306,8 +310,9 @@ impl PanelWindow {
     }
 
     #[cfg(unix)]
-    pub(crate) fn with_presentation(mut self, alternate: bool, mouse: bool) -> Self {
+    pub(crate) fn with_presentation(mut self, alternate: bool, fills: bool, mouse: bool) -> Self {
         self.alternate = alternate;
+        self.fills = fills;
         self.mouse = mouse;
         self
     }
@@ -317,8 +322,8 @@ impl PanelWindow {
         self.mouse
     }
 
-    pub(crate) fn alternate(&self) -> bool {
-        self.alternate
+    pub(crate) fn fills(&self) -> bool {
+        self.fills
     }
 
     /// The window starts at the granted size. On an alternate screen the

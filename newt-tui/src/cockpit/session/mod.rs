@@ -128,6 +128,11 @@ impl Preamble {
 pub(super) struct Session {
     brand: banner::Brand,
     header: newt_core::config::HeaderSize,
+    /// Rows a window hosted in the body asks for; 0 without one.
+    hosted: u16,
+    /// What the operator was reading when a blocking window opened, and the
+    /// frame a small terminal had suspended then.
+    before_window: Option<(Runtime, Option<newtui::interface::Bound>)>,
     ui: Runtime,
     focus_keys: Keymap<KeyCode, &'static str>,
     layout_path: Option<std::path::PathBuf>,
@@ -156,6 +161,8 @@ impl Session {
         Self {
             brand: banner::Brand::load(),
             header: Default::default(),
+            hosted: 0,
+            before_window: None,
             ui: Runtime::new(layout::BUILTIN.clone(), PROMPT),
             focus_keys,
             layout_path: None,
@@ -202,6 +209,37 @@ impl Session {
 
     pub(super) fn starting(&self) -> bool {
         self.phase == Phase::Starting
+    }
+
+    /// A blocking window has the keys. Until it closes the frame is laid out
+    /// as at the prompt, so the newest output is in view.
+    pub(super) fn window_opened(&mut self) {
+        if self.inspecting() {
+            self.before_window = Some((self.ui.clone(), self.suspended_frame.clone()));
+            self.ui.enter(PROMPT);
+        }
+    }
+
+    /// The operator is back in the history or the plan, as they left it.
+    pub(super) fn window_closed(&mut self) {
+        if let Some(view) = self.before_window.take() {
+            (self.ui, self.suspended_frame) = view;
+        }
+    }
+
+    /// Host a window that asks for `rows` of the body; 0 gives them back.
+    #[cfg(feature = "live-spill")]
+    pub(super) fn host(&mut self, rows: u16) {
+        self.hosted = rows;
+    }
+
+    pub(super) fn hosting(&self) -> bool {
+        self.hosted > 0
+    }
+
+    /// The hosted window's rows: the last ones of the body that ends at `end`.
+    pub(super) fn lent(&self, end: u16) -> u16 {
+        self.hosted.min(end.saturating_sub(self.top_rows()))
     }
 
     pub(super) fn transcript_hint(&self) -> Option<String> {
@@ -358,7 +396,17 @@ impl Session {
         self.phase != Phase::Ready && event.code != KeyCode::Esc
     }
 
+    /// The footer's height. A hosted window that does not fit under the whole
+    /// header takes all but one of its rows, before it is itself cut short.
     pub(super) fn measure(&mut self, cols: u16, rows: u16, editor: u16) -> u16 {
+        let footer = self.lay_out(cols, rows, editor, false);
+        if rows.saturating_sub(footer + self.top_rows()) >= self.hosted {
+            return footer;
+        }
+        self.lay_out(cols, rows, editor, true)
+    }
+
+    fn lay_out(&mut self, cols: u16, rows: u16, editor: u16, folded: bool) -> u16 {
         self.fit_header(cols, rows);
         let editor = editor.min((rows / 2).max(3)).min(rows);
         self.preamble.wrap(cols);
@@ -387,7 +435,7 @@ impl Session {
             && self.ui.list(HISTORY).is_some_and(|l| {
                 l.selected_id() == Some(START) && l.reading(START).is_some_and(|r| r.expanded)
             });
-        let banner = if self.reading_history() && !initialization {
+        let banner = if folded || (self.reading_history() && !initialization) {
             1
         } else {
             self.brand.height(cols, rows, self.header)

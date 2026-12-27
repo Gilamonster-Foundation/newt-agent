@@ -232,8 +232,9 @@ impl<W: Write> Screen<W> {
         Ok(())
     }
 
-    /// Resume the primary screen before any transcript write, blocking
-    /// question or teardown. Adapt to its new size just once on return.
+    /// Resume the primary screen before any transcript write, teardown or
+    /// blocking question outside the frame. Adapt to its new size just once
+    /// on return.
     pub(super) fn primary(&mut self) -> io::Result<()> {
         let Some(saved) = self.inspection.take() else {
             return Ok(());

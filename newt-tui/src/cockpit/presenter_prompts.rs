@@ -16,7 +16,7 @@ fn rich_prompts_plan_and_draft_keep_separate_focus() {
     crate::interaction_view_pty_test::drive_cockpit_case("rich_prompts");
 }
 
-fn resize(p: &mut Presenter, cols: u16, rows: u16) {
+fn set_size(cols: u16, rows: u16) {
     let size = libc::winsize {
         ws_row: rows,
         ws_col: cols,
@@ -25,6 +25,10 @@ fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     };
     // SAFETY: this child's test slave owns fd 0 until TestTty is dropped.
     assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
+}
+
+fn resize(p: &mut Presenter, cols: u16, rows: u16) {
+    set_size(cols, rows);
     tests_pty::signal_winch(std::process::id());
     let end = Instant::now() + Duration::from_secs(2);
     while (p.screen.cols, p.screen.rows) != (cols, rows) && Instant::now() < end {
@@ -33,6 +37,548 @@ fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     p.draw().unwrap();
     assert_eq!((p.screen.cols, p.screen.rows), (cols, rows));
     assert_eq!(p.screen.viewport_rect().bottom(), rows);
+}
+
+/// A decision took the bottom rows of the screen: the plan and the prompt
+/// went under it, and a long request covered the header too. Grounds the
+/// mocked window test (`a_hosted_dialog_borrows_the_foot_of_the_transcript_window`):
+/// on a real terminal the header and the draft stay painted while the
+/// window is open, folded and resized, and nothing of it is left behind.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn a_decision_opens_inside_the_frame_and_the_prompt_stays_on_screen() {
+    crate::interaction_view_pty_test::drive_cockpit_case("rich_dialog");
+}
+
+pub(crate) fn rich_dialog_case() {
+    use newt_core::interaction_surface::SurfaceInteraction;
+    let tty = TestTty::for_session();
+    // The kernel signals a new size to the terminal's foreground group,
+    // which is this process: once. A signal sent by hand as well could be a
+    // second repaint, and a screen read in the middle of it.
+    // SAFETY: fd 0 is this child's own test slave.
+    assert_eq!(unsafe { libc::tcgetpgrp(0) }, unsafe { libc::getpgrp() });
+    let mut p = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
+    p.begin_session(false).unwrap();
+    let configure = |p: &mut Presenter, sticky| {
+        p.session.as_mut().unwrap().signal(Signal::Configure {
+            sticky,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Mono,
+        });
+    };
+    let turn = |p: &mut Presenter| {
+        p.handle_request(SurfaceRequest::TurnStarted {
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+    };
+    configure(&mut p, true);
+    p.handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+        .unwrap();
+    p.capture_mouse(true).unwrap();
+    // Type at the prompt until it shows: a poll can come before the keys do.
+    let until = |p: &mut Presenter, keys: &[u8], reached: &dyn Fn(&Presenter) -> bool| {
+        tty.type_bytes(keys);
+        let end = Instant::now() + Duration::from_secs(2);
+        while !reached(p) && Instant::now() < end {
+            p.poll_keys().unwrap();
+        }
+        assert!(reached(p), "{:?}", String::from_utf8_lossy(keys));
+    };
+    until(&mut p, b"kept draft", &|p| p.editor.draft() == "kept draft");
+    turn(&mut p);
+    // The screen `rows` high, from what was painted after byte `from`.
+    let grid = |from: usize, rows: u16| {
+        let all = tty.painted();
+        let from = (from..=all.len())
+            .find(|at| all.is_char_boundary(*at))
+            .unwrap();
+        crate::interaction_view_pty_test::erasing_grid(&all[from..], rows.into())
+    };
+    let seen = |from, text: &str| tty.wait_for_painted_after(from, text, Duration::from_secs(3));
+    let paint = |p: &mut Presenter| {
+        p.screen.term.clear().unwrap();
+        p.draw().unwrap();
+        crate::interaction_view_pty_test::erasing_grid(&tty.settled(), 24).join("\n")
+    };
+    let row = |grid: &[String], text: &str| {
+        let found = grid.iter().position(|line| line.contains(text));
+        found.unwrap_or_else(|| panic!("no {text:?} in {grid:#?}"))
+    };
+    // What the session has written, on screen or scrolled out of it.
+    let transcript = |p: &Presenter| -> Vec<Vec<u8>> {
+        let older = p.screen.scrollback.older.iter();
+        older.chain(&p.screen.tail).cloned().collect()
+    };
+    paint(&mut p);
+    p.show(b"earlier reply\r\n").unwrap();
+    let before = paint(&mut p);
+    assert!(p.session.as_ref().unwrap().pinned());
+    for text in ["earlier reply", "kept draft", "working…"] {
+        assert!(before.contains(text), "no {text:?} in {before}");
+    }
+    let written = transcript(&p);
+
+    // The dialog owns this thread while it is open, so another one drives
+    // it: type the keys or give the terminal a new height, wait for the
+    // text, keep the screen. Each text is painted after the frame around
+    // it, so the screen is whole by then. Esc then cancels the request.
+    type Step<'a> = (&'a [u8], u16, &'a [&'a str]);
+    let ask = |p: &mut Presenter, request, steps: &[Step]| {
+        let mut height = p.screen.rows;
+        let mut at = tty.settled().len();
+        let (reached, shots) = std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut reached = true;
+                let mut shots = Vec::new();
+                for &(keys, rows, texts) in steps {
+                    tty.type_bytes(keys);
+                    if rows != height {
+                        set_size(80, rows);
+                    }
+                    reached &= texts.iter().all(|text| seen(at, text));
+                    // A resize repaints every row. Keep what was there when
+                    // the terminal grew: the window must not leave any of it.
+                    shots.push(grid(if rows < height { at } else { 0 }, rows));
+                    (at, height) = (tty.painted().len(), rows);
+                }
+                tty.type_bytes(b"\x1b");
+                (reached, shots)
+            });
+            p.handle_request(request).unwrap();
+            watcher.join().unwrap()
+        });
+        assert!(reached, "{shots:#?}");
+        assert_eq!((p.hosted_rows(), p.chat_inactive), (0, false));
+        assert_eq!(p.editor.draft(), "kept draft");
+        assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
+        shots
+    };
+    // Header, dialog and draft in that order, all on screen, and no working
+    // row: the turn waits on the operator.
+    let framed = |grid: &[String], title| {
+        let places = ["Newt", title, "╯", "kept draft"].map(|text| row(grid, text));
+        assert!(places.is_sorted(), "{places:?} in {grid:#?}");
+        assert!(!grid.join("\n").contains("working…"), "{grid:#?}");
+    };
+    // A decision or a question, and where its answer arrives.
+    let interact = |form| {
+        let (reply, answer) = sync_channel(1);
+        let interaction = Box::new(form);
+        (SurfaceRequest::Interact { interaction, reply }, answer)
+    };
+    // Folded, a request keeps one row and the transcript has the others.
+    let folded = |grid: &[String], title, last| {
+        let places = ["Newt", last, "F6 expand", "kept draft"].map(|text| row(grid, text));
+        assert!(places.is_sorted(), "{places:?} in {grid:#?}");
+        assert_eq!(places[1] + 1, places[2], "{grid:#?}");
+        assert!(!grid.join("\n").contains(title), "{grid:#?}");
+    };
+    let cancelled = newt_policy::HumanQuestionOutcome::Cancelled;
+    let (open, f6): (&[&str], &[u8]) = (&["request?", "╯"], b"\x1b[17~");
+
+    let choice = || {
+        interact(crate::permissions::choice_form(
+            "Hosted request?",
+            &newt_policy::permissions::PUBLICATION_CHOICES,
+        ))
+    };
+
+    // A short transcript: the frame moves to the reader's screen and back.
+    // Ctrl-Z gives the request the whole body under a one-row header. The
+    // row a fold leaves is no size to zoom from. A terminal too short for
+    // the frame gives the request its bottom rows, as before, and the frame
+    // hosts it again once there is room.
+    let steps: &[Step] = &[
+        (b"", 24, open),
+        (f6, 24, &["F6 expand"]),
+        (b"\x1a\x1b[17~", 24, open),
+        (b"\x1a", 24, open),
+        (b"\x1a", 24, open),
+        (b"", 10, open),
+        (b"", 24, open),
+    ];
+    let (request, answer) = choice();
+    let shots = ask(&mut p, request, steps);
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    let span = |shot: usize| ["Pending request", "╯"].map(|text| row(&shots[shot], text));
+    for shot in [0, 2, 4, 6] {
+        framed(&shots[shot], "Pending request");
+        assert_eq!(span(shot), span(0), "shot {shot}: {shots:#?}");
+    }
+    let (whole, usual) = (span(3), span(0));
+    assert!(whole[0] == 1 && whole[1] >= usual[1], "{:#?}", shots[3]);
+    folded(&shots[1], "request?", "earlier reply");
+    let reply = [0, 1, 2, 6].map(|shot| row(&shots[shot], "earlier reply"));
+    assert!(reply[0] < reply[1], "{reply:?} in {shots:#?}");
+    assert_eq!([reply[2], reply[3]], [reply[0]; 2], "{shots:#?}");
+    assert!(p.screen.inspection.is_none());
+    // While the terminal was short the request sat on the primary screen.
+    // History is painted there again before the frame leaves it for the
+    // reader's. Read the stream: this grid does not follow the line shifts
+    // that park the primary screen.
+    let all = tty.settled();
+    let hosted = &all[..all.rfind("\x1b[?1049h").unwrap()];
+    let last = |text| hosted.rfind(text).expect(text);
+    assert!(last("earlier reply") > last("request?"));
+    let after = paint(&mut p);
+    for text in ["Newt", "kept draft", "working…"] {
+        assert!(after.contains(text), "no {text:?} in {after}");
+    }
+    assert!(!after.contains('╯'), "{after}");
+    assert_eq!(transcript(&p), written, "the dialog is not transcript");
+
+    // A request shared with a browser is read by the session's own thread.
+    // It folds and follows the terminal like any other.
+    let form = crate::permissions::choice_form(
+        "Shared request?",
+        &newt_policy::permissions::PUBLICATION_CHOICES,
+    );
+    let mode = PanelMode::Transcript(crate::interaction_view::requested_rows(&form, (80, 24)));
+    let (reply, lent) = sync_channel::<Option<crate::session_worker::PanelWindow>>(1);
+    let steps: &[Step] = &[
+        (b"", 24, open),
+        (f6, 24, &["F6 expand"]),
+        (f6, 24, open),
+        (b"", 22, open),
+    ];
+    let shots = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            use newt_core::tty::ControlReader as _;
+            let window = lent.recv().unwrap().unwrap();
+            let mut layouts = crate::interaction_view::Layouts::new(&form);
+            let windows = layouts.open();
+            let reader = crate::interaction_view::reader_for_shared_decision;
+            let mut reader = reader(Some(&window), &form, &windows).unwrap();
+            while reader.poll(Duration::from_millis(250)).unwrap().is_none() {}
+        });
+        ask(&mut p, SurfaceRequest::Panel { mode, reply }, steps)
+    });
+    for shot in [0, 2, 3] {
+        framed(&shots[shot], "Pending request");
+    }
+    folded(&shots[1], "request?", "earlier reply");
+    resize(&mut p, 80, 24);
+
+    // The operator reads the plan or the history when a request arrives.
+    // The frame hosts it all the same, beside the newest output, also after
+    // a spell on a terminal too short for that. What they were reading has
+    // the keys again when it closes.
+    let ledger = Arc::new(newt_core::SessionStepLedger::default());
+    p.handle_request(SurfaceRequest::Startup(Signal::Plan(
+        crate::cockpit::session::plan::reader(ledger.clone()),
+    )))
+    .unwrap();
+    ledger.set_plan(&["read".into(), "write".into()]);
+    p.draw().unwrap();
+    let inspecting = |p: &Presenter| p.session.as_ref().unwrap().inspecting();
+    for key in [b"\x1b[18~", b"\x1b[17~"] {
+        until(&mut p, key, &inspecting);
+        p.draw().unwrap();
+        let (request, answer) = choice();
+        let shots = ask(
+            &mut p,
+            request,
+            &[(b"", 24, open), (b"", 10, open), (b"", 24, open)],
+        );
+        assert_eq!(answer.recv().unwrap(), cancelled);
+        for shot in [&shots[0], &shots[2]] {
+            framed(shot, "Pending request");
+            assert!(row(shot, "earlier reply") < row(shot, "Pending request"));
+            assert!(row(shot, "Plan 0/2") > row(shot, "╯"));
+        }
+        assert!(inspecting(&p));
+        until(&mut p, b"\x1b", &|p| !inspecting(p));
+        p.draw().unwrap();
+    }
+    ledger.clear();
+    p.draw().unwrap();
+
+    // A request taller than the terminal is cut short there. It is measured
+    // again when the terminal grows, unless its corner was dragged: that is a
+    // choice of size, and the rows around the window stay as they are. The
+    // corner of its inspector is not.
+    let reasons = (1..=22)
+        .map(|n| format!("\nreason {n}"))
+        .collect::<String>();
+    let long = |p: &mut Presenter, steps: &[Step]| {
+        let (request, answer) = interact(crate::permissions::choice_form(
+            &format!("Long request?{reasons}"),
+            &newt_policy::permissions::PUBLICATION_CHOICES,
+        ));
+        let shots = ask(p, request, steps);
+        assert_eq!(answer.recv().unwrap(), cancelled);
+        framed(shots.last().unwrap(), "Pending request");
+        resize(p, 80, 24);
+        shots
+    };
+    let whole = |grid: &[String]| grid.join("\n").contains("reason 22");
+    let lent = |grid: &[String]| row(grid, "kept draft") - row(grid, "Pending request");
+    let drag = |grid: &[String]| {
+        let y = row(grid, "◢╯");
+        let x = grid[y].chars().position(|c| c == '◢').unwrap();
+        let (from, to) = (format!("{};{}", x + 1, y + 1), format!("{x};{y}"));
+        format!("\x1b[<0;{from}M\x1b[<32;{to}M\x1b[<0;{to}m")
+    };
+    // Only changed cells are painted, so the text to wait for must replace
+    // another in full. The inspector's is on its last row: its title has
+    // the word that `back` waits for.
+    let inspect: Step = (b"\x1bOS", 24, &["Esc back"]);
+    let (back, grow): (Step, Step) = ((b"\x1b", 24, &["decision"]), (b"", 40, open));
+    let shots = long(&mut p, &[(b"", 24, open), inspect, back, grow]);
+    assert!(!whole(&shots[0]) && whole(&shots[3]), "{shots:#?}");
+    let (corner, inspectors) = (drag(&shots[0]), drag(&shots[1]));
+    let rows = lent(&shots[0]);
+    let dragged = (corner.as_bytes(), 24, &["╯"][..]);
+    let shots = long(&mut p, &[(b"", 24, open), dragged, grow]);
+    assert!(!whole(&shots[2]) && lent(&shots[2]) == rows, "{shots:#?}");
+    let dragged = (inspectors.as_bytes(), 24, &["╯"][..]);
+    let shots = long(&mut p, &[(b"", 24, open), inspect, dragged, back, grow]);
+    assert!(whole(&shots[4]), "{shots:#?}");
+
+    // The reader shows no unfolded excerpt, so one is folded for a window.
+    let archive = Arc::new(CompletedSpillArchive::default());
+    let body = (1..=100).map(|n| format!("{n}\n")).collect::<String>();
+    let kept = archive.retain(&body).unwrap();
+    p.handle_request(SurfaceRequest::SetSpillArchive(archive))
+        .unwrap();
+    let marker = format!("▲ 98 lines hidden  [/spill open [{}]]", kept.tail());
+    p.show(format!("▒ 1\r\n{marker}\r\n▓ 100\r\n").as_bytes())
+        .unwrap();
+    p.draw().unwrap();
+    until(&mut p, b"\x1bOS", &|p| !p.screen.open.is_empty());
+    let rows = p.take_modal_rows(12, true).unwrap();
+    assert!(p.hosting() && p.screen.open.is_empty());
+    p.finish_modal(Some(rows)).unwrap();
+
+    // The working row goes while a window is hosted. The row it leaves is
+    // enough for a taller header at 21 rows, and for the whole sub-agent list
+    // at 16: a window measured before that covered part of the frame.
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    p.handle_request(SurfaceRequest::SetAgents(roster.clone()))
+        .unwrap();
+    let mut agents = Vec::new();
+    for (height, asked, team) in [(21, 12, 0), (16, 6, 4)] {
+        agents.extend((0..team).map(|n| roster.start(&format!("agent{n}"), None, "reads")));
+        resize(&mut p, 80, height);
+        let from = tty.settled().len();
+        let rows = p.take_modal_rows(asked, true).unwrap();
+        let area = p.lent_area(&rows);
+        let header = p.session.as_ref().unwrap().top_rows();
+        assert!(p.hosting(), "{height} rows");
+        assert!(
+            header <= area.y && area.bottom() <= p.screen.top,
+            "{height} rows: {area:?} under {header} and above {}",
+            p.screen.top
+        );
+        // A terminal that reads the mode as it narrows (`WrapFence`) crops
+        // what it cannot wrap.
+        let all = tty.settled();
+        assert!(all.rfind("\x1b[?7h") > all.rfind("\x1b[?7l"));
+        let shown = grid(from, height);
+        let lent = &shown[usize::from(area.y)..usize::from(area.bottom())];
+        assert!(lent.iter().all(|line| line.trim().is_empty()), "{shown:#?}");
+        assert!(row(&shown, "Newt") < area.y.into(), "{shown:#?}");
+        assert!(
+            row(&shown, "kept draft") >= area.bottom().into(),
+            "{shown:#?}"
+        );
+        p.finish_modal(Some(rows)).unwrap();
+    }
+    drop(agents);
+    resize(&mut p, 80, 24);
+
+    // A terminal sends the alternate screen a wheel nobody asked it to
+    // report as arrow keys, and those move a permission selection. Without
+    // the mouse a request keeps to the primary screen.
+    p.hand_back_mouse().unwrap();
+    let rows = p.take_modal_rows(12, true).unwrap();
+    assert!(rows.reservation.is_some() && !p.hosting());
+    p.finish_modal(Some(rows)).unwrap();
+
+    // A panel the operator opened at the idle prompt had the alternate
+    // screen to itself, blank above its rows. It is hosted, with or without
+    // the mouse, and fills the rows it has there, on a wider terminal too.
+    // It follows the terminal out of the frame and back at the height it
+    // last asked for.
+    p.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    p.serving_command = true;
+    p.draw().unwrap();
+    let (reply, lent) = sync_channel::<Option<crate::session_worker::PanelWindow>>(1);
+    let (areas, shown) = std::thread::scope(|scope| {
+        let (grid, seen, tty) = (&grid, &seen, &tty);
+        let panel = scope.spawn(move || {
+            let window = lent.recv().unwrap().unwrap();
+            let mut areas = vec![window.area()];
+            let mut at = tty.painted().len();
+            // It clears its rows when it closes: look before that.
+            let operator = scope.spawn(move || {
+                let shown = [80, 100].map(|cols| {
+                    set_size(cols, 24);
+                    let drawn = seen(at, "╯");
+                    at = tty.painted().len();
+                    (cols, drawn, grid(0, 24))
+                });
+                tty.type_bytes(b"\x1b");
+                shown
+            });
+            let mut lines = crate::lines_panel::LinesPanel::new("panel", vec!["a row".into()]);
+            crate::panel::drive(&mut lines, 10, Some(&window)).unwrap();
+            let shown = operator.join().unwrap();
+            areas.push(window.area());
+            for (height, asked) in [(10, None), (10, Some(5)), (24, None)] {
+                set_size(80, height);
+                window.remeasure(asked);
+                areas.push(window.area());
+            }
+            (areas, shown)
+        });
+        let mode = PanelMode::Inline(10);
+        p.handle_request(SurfaceRequest::Panel { mode, reply })
+            .unwrap();
+        panel.join().unwrap()
+    });
+    let foot = p.screen.top;
+    let places = [
+        (80, foot - 10, 10),
+        (100, foot - 10, 10),
+        (80, 0, 10),
+        (80, 5, 5),
+        (80, foot - 5, 5),
+    ];
+    let places = places.map(|(cols, y, height)| Rect::new(0, y, cols, height));
+    assert_eq!(areas, places);
+    let edges = [foot - 10, foot - 1].map(usize::from);
+    for (cols, drawn, shown) in shown {
+        assert!(drawn, "{shown:#?}");
+        assert_eq!(["╭", "╯"].map(|text| row(&shown, text)), edges);
+        // Its right edge, which is three columns short of the terminal's.
+        let edge = shown[edges[0]].trim_end().chars().count();
+        assert_eq!(edge + 3, usize::from(cols), "{shown:#?}");
+        assert!(row(&shown, "Newt") < edges[0], "{shown:#?}");
+        assert!(row(&shown, "kept draft") > edges[1], "{shown:#?}");
+    }
+    assert!(!p.hosting());
+
+    // Without a pinned header there is no frame to host in: the panel
+    // keeps its screen, and a request in a turn the rows under the transcript.
+    configure(&mut p, false);
+    paint(&mut p);
+    let rows = p.take_modal_rows(10, true).unwrap();
+    assert!(rows.alternate.is_some());
+    p.finish_modal(Some(rows)).unwrap();
+    // On that screen a dialog painted over what a fold or a resize had
+    // left of it.
+    let steps: &[Step] = &[
+        (b"", 24, open),
+        (f6, 24, &["F6 expand"]),
+        (f6, 24, open),
+        (b"", 20, open),
+        (b"", 24, open),
+    ];
+    let (request, answer) = choice();
+    let shots = ask(&mut p, request, steps);
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    for (shot, titles, borders) in [(1, 0, 0), (2, 1, 1), (3, 1, 1), (4, 1, 1)] {
+        let count = |text: &str| shots[shot].iter().filter(|l| l.contains(text)).count();
+        let found = (count("Hosted request?"), count("╯"));
+        assert_eq!(found, (titles, borders), "{:#?}", shots[shot]);
+    }
+    p.serving_command = false;
+    let rows = p.take_modal_rows(10, true).unwrap();
+    assert!(rows.reservation.is_some() && !p.hosting());
+    p.finish_modal(Some(rows)).unwrap();
+    configure(&mut p, true);
+    p.capture_mouse(true).unwrap();
+
+    // A transcript longer than the window is already in the reader. A
+    // question has no size of its own to ask for: on a shorter terminal it
+    // re-seated itself on the bottom rows, over the prompt. The frame
+    // measures it again, as it does a decision.
+    let history = (1..=40)
+        .map(|n| format!("history {n:02}\r\n"))
+        .collect::<String>();
+    p.show(history.as_bytes()).unwrap();
+    paint(&mut p);
+    assert!(p.screen.inspection.is_some());
+    // The scrollbar's thumb, above its lower arrow, held while a window
+    // opens: the window takes the release, so a later move is no drag. The
+    // wheel after it moves up from the live end, not from where it led.
+    let mouse = |button: u8, row: u16| format!("\x1b[<{button};80;{row}M");
+    let reading = |p: &Presenter| p.screen.scrollback.reading();
+    let (thumb, header) = (p.screen.top - 1, p.session.as_ref().unwrap().top_rows());
+    let drag = mouse(32, header + 2);
+    until(&mut p, (mouse(0, thumb) + &drag).as_bytes(), &reading);
+    until(&mut p, mouse(32, thumb).as_bytes(), &|p| !reading(p));
+    let rows = p.take_modal_rows(12, true).unwrap();
+    p.finish_modal(Some(rows)).unwrap();
+    p.draw().unwrap();
+    until(&mut p, (drag + &mouse(64, header + 2)).as_bytes(), &reading);
+    p.draw().unwrap();
+    let (_, foot, ..) = p.screen.scrollback.page.last().unwrap();
+    assert_eq!(String::from_utf8_lossy(foot), "history 37");
+    until(&mut p, b"\x1b", &|p| !reading(p));
+    turn(&mut p);
+    paint(&mut p);
+    let question: &[&str] = &["Typed request?", "╯"];
+    let form = SurfaceInteraction::blocking(crate::permissions::free_text_form("Typed request?"));
+    let (request, answer) = interact(form);
+    let shots = ask(&mut p, request, &[(b"", 24, question), (b"", 20, question)]);
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    framed(&shots[0], " question ");
+    framed(&shots[1], " question ");
+    assert_eq!((p.screen.cols, p.screen.rows), (80, 20));
+    assert!(p.screen.inspection.is_some());
+
+    // So did a clarification, which reads its own keys: the same rows, the
+    // same fold, and the same measure when the terminal grows back.
+    let (reply, answer) = sync_channel(1);
+    let request = SurfaceRequest::PresentClarification {
+        batch: "Clarified request?".into(),
+        options: vec!["keep it".into(), "rebuild it".into()],
+        prompt: String::new(),
+        color: false,
+        verbose: false,
+        reply,
+    };
+    let steps: &[Step] = &[
+        (b"", 20, open),
+        (b"", 24, open),
+        (f6, 24, &["F6 expand"]),
+        (f6, 24, open),
+    ];
+    let shots = ask(&mut p, request, steps);
+    assert!(matches!(answer.recv().unwrap(), Ok(ReadOutcome::Line(line)) if line.is_empty()));
+    for shot in [0, 1, 3] {
+        framed(&shots[shot], "Pending request");
+    }
+    folded(&shots[2], "Clarified request?", "Typed request?");
+    assert_eq!((p.screen.cols, p.screen.rows), (80, 24));
+    let after = paint(&mut p);
+    for text in ["Newt", "history 40", "kept draft", "working…"] {
+        assert!(after.contains(text), "no {text:?} in {after}");
+    }
+    assert!(!after.contains('╯'), "{after}");
+
+    // On the primary screen the terminal shrinks under a request. Closing
+    // it used to leave a hole of its height in the transcript, on top of
+    // the blank rows a shrinking header leaves by itself.
+    p.hand_back_mouse().unwrap();
+    resize(&mut p, 80, 20);
+    let shrink_alone = p.screen.padding;
+    resize(&mut p, 80, 24);
+    p.show(history.as_bytes()).unwrap();
+    p.draw().unwrap();
+    assert_eq!(p.screen.padding, 0);
+    let (request, answer) = choice();
+    ask(&mut p, request, &[(b"", 24, open), (b"", 20, open)]);
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    p.draw().unwrap();
+    assert!(p.screen.padding <= shrink_alone, "{}", p.screen.padding);
+    p.finish().unwrap();
 }
 
 pub(crate) fn rich_prompts_case() {

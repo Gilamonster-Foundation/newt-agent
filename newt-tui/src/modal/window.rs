@@ -197,6 +197,7 @@ impl Layout {
             nested: self.nested,
             choice_style,
             folded: false,
+            sized_for: Area::default(),
             hand_sized: false,
             before_zoom: None,
             press: None,
@@ -223,6 +224,8 @@ pub(crate) struct Window<'a> {
     nested: bool,
     choice_style: DialogStyle,
     folded: bool,
+    /// The viewport the dialog's size was last chosen for.
+    sized_for: Area,
     hand_sized: bool,
     before_zoom: Option<Rect>,
     press: Option<Hit>,
@@ -405,12 +408,17 @@ impl Window<'_> {
         measure: impl Fn(u16) -> (usize, usize),
     ) -> &Projection {
         let viewport = to_area(area);
-        if self.dialog.runtime().viewport() != viewport {
+        // The one row a folded request keeps is not a size for its dialog,
+        // which opens again as the operator left it.
+        if viewport != self.sized_for && !(self.folded && viewport.height == 1) {
             if compact(viewport) {
                 self.dialog.resize_to(viewport.width, viewport.height);
-            } else if compact(self.dialog.runtime().viewport()) {
+            } else if compact(self.sized_for) {
                 self.dialog.reset_size();
             }
+            self.sized_for = viewport;
+        }
+        if self.dialog.runtime().viewport() != viewport {
             self.refresh(viewport);
         }
         if let (Some(next), Some(now)) = (selected, self.dialog.selected()) {
@@ -463,6 +471,11 @@ impl Window<'_> {
 
     pub(crate) fn resizing(&self) -> bool {
         self.press == Some(Hit::Resize)
+    }
+
+    /// Did the operator drag a corner, and has no key reset the size since?
+    pub(crate) fn hand_sized(&self) -> bool {
+        self.hand_sized
     }
 
     /// Only a matching press and release commits a choice. Drags never
