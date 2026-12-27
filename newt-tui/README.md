@@ -93,7 +93,8 @@ Below 20 columns or 8 available rows the pinned header steps aside.
 Growing the pane restores your choice and keeps your draft. To let the
 header scroll again, run `/settings presentation docked`.
 
-Use `--plain` or `NEWT_FOOTER=off` for **Stream**. Newt also uses Stream
+Use `--plain`, `NEWT_FOOTER=off` or `NEWT_TUI_PRESENTATION=stream` for
+**Stream**. A Stream launch ignores Rich layouts. Newt also uses Stream
 for redirected input or output, `TERM=dumb`, unknown terminal size, or
 when starting with fewer than 12 columns or 5 rows. If you start in
 Stream, enlarge the pane and start another session to use the Rich UI.
@@ -104,15 +105,16 @@ You can also press **F6**, **Home**, then **Right**. **Esc** returns to the draf
 | Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
 | --- | --- | --- |
 | Docked (default) | `scroll_banner = true` | `pin: scroll` |
-| Framed | `scroll_banner = false` | `pin: on_reach` |
+| Framed (experimental) | `scroll_banner = false` | `pin: on_reach` |
 
 In a scrolling session, the logo and version mark the start of the run in
 terminal history. The startup messages fold into **▶ Initialization** just
 below the logo. Scroll back to find the start even after Newt exits.
 
 The `[tui]` key `header_size` accepts `"full"` (default), `"compact"` and
-`"one-line"`. Set `NEWT_TUI_PRESENTATION` or `NEWT_HEADER_SIZE` to override
-the saved choices at launch. An explicit `NEWT_TUI_LAYOUT` file owns
+`"one-line"`. Set `NEWT_TUI_PRESENTATION` to `stream`, `docked` or
+`framed` (experimental) to override a saved choice at launch. Set
+`NEWT_HEADER_SIZE` to override the saved header size. An explicit `NEWT_TUI_LAYOUT` file owns
 the banner's presence and pinning. Change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the
 header back. Remove the `banner` node to start without a header.
@@ -129,7 +131,7 @@ The scrollbar appears while you read. With a pinned header it also appears
 as soon as the transcript overflows. Click either arrow or the track, or
 drag the thumb. The plan, draft and footer stay in place.
 
-In Framed mode, **Page Up** also works without a mouse once the transcript
+In experimental Framed mode, **Page Up** also works without a mouse once the transcript
 overflows. Use **Page Up**, **Page Down** or **Home** to read the most recent
 512 transcript rows. New output follows the live end until you scroll up.
 While you read, Newt keeps your place as output arrives or the pane resizes.
@@ -736,4 +738,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
