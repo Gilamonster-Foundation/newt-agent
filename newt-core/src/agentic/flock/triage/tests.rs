@@ -35,6 +35,36 @@ fn review(member: &MemberAuthority) -> Review<'static> {
     }
 }
 
+/// #3746. Windows reports a missing child below a file as NotFound.
+/// Only a fresh store can give the operator an empty feedback list.
+#[test]
+fn herding_feedback_distinguishes_absence_from_a_blocked_directory() {
+    let (root, store) = fixture();
+    let state = root.path().join("state");
+    assert!(store.inspect().unwrap().is_empty());
+    assert!(!state.exists());
+    std::fs::write(&state, "keep").unwrap();
+    assert!(store.inspect().is_err());
+    assert_eq!(std::fs::read(&state).unwrap(), b"keep");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("herding"), "keep").unwrap();
+    assert!(store.inspect().is_err());
+}
+
+/// #3746. A directory that cannot record advice must not present an
+/// empty history to the operator. Keep the writer's directory rule.
+#[cfg(unix)]
+#[test]
+fn herding_feedback_requires_the_same_directory_for_reading_and_recording() {
+    let (root, store) = fixture();
+    let state = root.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::os::unix::fs::symlink(root.path(), state.join("herding")).unwrap();
+    assert!(store.inspect().is_err());
+    assert!(store.remember(&review(&member()), true).is_err());
+}
+
 /// #3746. Only a verified active observation can make a request familiar.
 /// Corrections, retractions and contradictions must be visible on reopen.
 #[test]
@@ -187,4 +217,4 @@ fn herding_feedback_expires_and_does_not_trust_future_records() {
     assert!(store.active_at(now + LIFETIME + 2).unwrap().is_empty());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:23 EST | Date: 2026-12-27

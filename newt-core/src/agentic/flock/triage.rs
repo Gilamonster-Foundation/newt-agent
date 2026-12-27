@@ -215,7 +215,32 @@ impl Triage {
         })
     }
 
+    // Windows can report NotFound below a regular file. Check the
+    // nearest existing parent before treating a missing journal as new.
+    // Accept a redirected configuration root, but like append, require
+    // the feedback directory itself to be a real directory.
+    fn check_directory(&self) -> Result<()> {
+        let dir = self.path.parent().context("missing feedback directory")?;
+        for parent in dir.ancestors() {
+            let metadata = if parent == dir {
+                parent.symlink_metadata()
+            } else {
+                parent.metadata()
+            };
+            match metadata {
+                Ok(meta) => {
+                    ensure!(meta.is_dir(), "invalid feedback directory");
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
     fn verified(&self) -> Result<Vec<journal::JournalLine<Feedback>>> {
+        self.check_directory()?;
         let head = journal::head_path(&self.path);
         for path in [&self.path, &head] {
             match path.symlink_metadata() {
@@ -381,4 +406,4 @@ impl Triage {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:30 EST | Date: 2026-12-27
