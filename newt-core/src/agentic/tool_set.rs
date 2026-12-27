@@ -49,7 +49,7 @@ pub struct ToolSetInputs<'a> {
 /// The exposed catalog plus the schemas held back for promotion.
 pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
     let a = &i.advertise;
-    let tools = merged_tool_definitions(
+    let mut tools = merged_tool_definitions(
         i.mcp,
         a.save_note,
         a.recall,
@@ -69,6 +69,7 @@ pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
         i.command_budget,
         i.shell_dialect,
     );
+    i.exposure.add_user_tools(&mut tools);
     // Persona preferences rank tools; dispatch still authorizes separately.
     let tools = filter_advertised_tools(tools, i.persona_tools);
     // The dispatcher judges calls under the same disposition (#3384).
@@ -275,3 +276,5 @@ mod tests {
         assert!(names(&plan).len() < names(&default).len());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
