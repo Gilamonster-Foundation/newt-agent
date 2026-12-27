@@ -94,14 +94,15 @@ exclude = [
 
 [patch.crates-io]
 # Pinned crossterm 0.28.1 fork: cursor-query error/deadline fix (#2644),
-# explicit query writer (#3014), and retained mio readiness events (#3128).
+# explicit query writer (#3014), retained mio readiness events (#3128)
+# and nonblocking keyboard negotiation for Unix Rich editors (#1416).
 # In this workspace the fork owns these dependency regressions, and
 # terminal_exit_pty tests the consumer. One patched copy serves both direct
 # callers and ratatui. crates.io installs ignore this override and build stock
 # crossterm without these fixes, as publish-unpatched below records. The fork
 # declares itself through `links`, and newt-tui calls `position_to` only when it
 # builds the fork (newt-tui/build.rs).
-crossterm = { git = "https://github.com/hartsock/crossterm", rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4" }
+crossterm = { git = "https://github.com/hartsock/crossterm", rev = "e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5" }
 
 # Patched packages whose published crates may build the crates.io release
 # instead (#3163). Each names the rev of its [patch] that it was decided for,
@@ -110,7 +111,7 @@ crossterm = { git = "https://github.com/hartsock/crossterm", rev = "129014d64a44
 # unless the published crates that build one compile without its patch. A
 # patched package missing here, or patched at another rev, always holds them.
 [workspace.metadata.newt.publish-unpatched.crossterm]
-rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4"
+rev = "e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5"
 reason = """
 crates.io builds use stock crossterm 0.28.1. Its cursor query can retry
 forever while the terminal's input keeps failing, and newt-core's arbiter
@@ -118,7 +119,9 @@ and newt-tui's inline surfaces call it synchronously, so newt can hang at
 start-up or when a panel opens. It can strand one of two events that
 arrive together: a keystroke until more input arrives, or a resize until
 the next resize (#3128). It has no cursor::position_to, so newt-tui keeps
-its arithmetic block-top guess (#3014)."""
+its arithmetic block-top guess (#3014). Without KeyboardQuery, Rich uses
+legacy keys and cannot decode xterm modifyOtherKeys (#1416). Emacs and Nano
+retain Ctrl+O for a newline. Vi retains Esc then o."""
 
 [workspace.package]
 # Semver — 0.7.1 (see the version block above); 0.6.8 was: the honest, measurable, family-aware harness — verify oracle
@@ -492,3 +495,5 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:11 EST | Date: 2026-12-26
