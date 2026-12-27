@@ -121,7 +121,6 @@ mod live_spill;
 #[cfg(all(test, unix, feature = "rich-tui"))]
 mod panel_raw_mode_pty_test;
 mod permissions;
-#[cfg(feature = "rich-tui")]
 mod presentation;
 mod prompt;
 /// §6.5 — the PTY regression proof that a permission prompt stays VISIBLE when

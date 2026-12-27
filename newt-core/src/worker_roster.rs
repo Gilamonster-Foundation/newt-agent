@@ -1,7 +1,9 @@
 //! Read-only projection of existing worker observations (#2611).
 //! No store, network access, action handles or new worker identifiers.
 
+mod acp;
 mod provenance;
+pub use acp::AcpTurn;
 pub use agent_harness::EventOrigin;
 pub use provenance::Provenance;
 
@@ -202,4 +204,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:50 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26

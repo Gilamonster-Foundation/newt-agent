@@ -28,6 +28,13 @@ operator dials).
 
 ---
 
+## Current scope in v0.9.0
+
+[The scrollback decision](framed_terminal.md#scrollback-decision-for-v090)
+keeps native history in Docked, the default interactive presentation. It
+limits the alternate-screen exception to an explicit choice of experimental
+Framed mode. The original decision below still governs plain output.
+
 ## TL;DR
 
 newt is deliberately a **simple line-scrolling terminal application** — like
@@ -494,7 +501,7 @@ the presenter keeps the keyboard and the live session. It restores the
 primary screen for committed output, questions and exit.
 
 The [Framed terminal decision](framed_terminal.md) supersedes the history
-ownership rules here for the opt-in Framed viewport.
+ownership rules here for the experimental, opt-in Framed viewport.
 
 The default Docked session lets the logo scroll. Opting into Framed mode
 keeps the header at the top when space permits. It shows the logo and build
@@ -515,7 +522,7 @@ let it scroll away. When using the built-in layout, configure it here.
 
 ```toml
 [tui]
-scroll_banner = true       # default Docked mode, false requests Framed
+scroll_banner = true       # default Docked mode, false requests experimental Framed mode
 header_size = "full"       # full, compact or one-line
 spill_window_percent = 40  # includes the handle, clamped to 1 through 100
 ```
@@ -608,3 +615,5 @@ clarification option until you start typing. A paste into a single-line
 answer cannot press Enter. Secrets, approval decisions and command
 reviews keep their existing input handlers. The plain and piped readers
 are unchanged.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26

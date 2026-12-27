@@ -3063,10 +3063,16 @@ pub(crate) fn run_chat(
 
         // Propagate a session panic rather than swallowing it into a silent
         // clean exit — the operator must not be told "goodbye" by a crash.
-        match session.join() {
-            Ok(result) => result,
+        let resume_id = match session.join() {
+            Ok(result) => result?,
             Err(panic) => std::panic::resume_unwind(panic),
+        };
+        // The cockpit has restored the terminal. Leave the command in shell
+        // scrollback, outside the transcript and the alternate screen.
+        if let Some(id) = resume_id {
+            println!("To resume from the workspace directory, run\n  newt --resume {id} code .");
         }
+        Ok(())
     })
 }
 
@@ -3093,7 +3099,7 @@ fn session_body(
     // renderers (live/completed spill) — see each site.
     terminal_owns_turn: bool,
     to_ui: std::sync::mpsc::SyncSender<crate::session_worker::SurfaceRequest>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let command_budget = newt_core::RunCommandBudget::from_env();
     let shell_dialect = newt_core::agentic::run_command_dialect_sentence();
     // ENTER the runtime on this thread before anything else runs.
@@ -3586,6 +3592,11 @@ fn session_body(
     // opts back out; `--prompt-for-permissions` / config still turns it on (now
     // redundant with the default for interactive, but honored).
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    // A fresh tab has an ID before its first saved prompt. Only offer an
+    // exact ID that can be looked up in this workspace, even after /resume.
+    let resume_on_exit = |store: Option<&newt_core::ConversationStore>, id: String| {
+        (interactive && store.is_some_and(|s| s.exists(&id).unwrap_or(false))).then_some(id)
+    };
     let prompt_permissions_enabled = should_prompt_permissions(
         permission_prompting_configured(
             std::env::var("NEWT_PROMPT_FOR_PERMISSIONS").is_ok(),
@@ -3882,7 +3893,7 @@ fn session_body(
         startup(crate::cockpit::session::Signal::Finish(
             crate::cockpit::session::Phase::Cancelled,
         ));
-        return Ok(());
+        return Ok(None);
     }
     // Startup grants stay on the terminal: a new conversation has no persisted
     // row to receive web offers yet. A4/W6 applies to subsequent turn decisions
@@ -5009,7 +5020,10 @@ fn session_body(
                 print_newt(&format!("MCP panel unavailable: {error}"), color, verbose);
             }
             if exit.load(std::sync::atomic::Ordering::Relaxed) {
-                return Ok(());
+                return Ok(resume_on_exit(
+                    conversation_store.as_ref(),
+                    active_conversation_id,
+                ));
             }
         }};
     }
@@ -12996,7 +13010,11 @@ fn session_body(
     }
 
     surface.save_history();
-    Ok(())
+    Ok(if clean_exit {
+        resume_on_exit(conversation_store.as_ref(), active_conversation_id)
+    } else {
+        None
+    })
 }
 
 #[cfg(test)]

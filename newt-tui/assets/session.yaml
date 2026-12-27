@@ -8,8 +8,8 @@ root:
       slot: header
       kind: status
       source: status
-      # Use scroll to let the header move into terminal history.
-      pin: on_reach
+      # In a custom layout, on_reach opts into experimental Framed mode.
+      pin: scroll
       role: status
       label: Newt
     - id: history
@@ -32,3 +32,5 @@ root:
       role: input
       # Let the host cap the editor at half the available terminal.
       max_rows: 65535
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26

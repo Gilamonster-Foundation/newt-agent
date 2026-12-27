@@ -19,6 +19,10 @@ behaviors the constitution admits.
              production code
 ```
 
+- [`acp-v1.json`](acp-v1.json) gives a text client example requests and
+  expected prompt results. The [worker tests](../newt-acp-worker/tests/acp_v1.rs)
+  drive the stdio interface and check cancellation against real worker
+  shutdown with a simulated inference call.
 - **`behavior-map.toml`** — the `BHV-*` contract registry. Every load-bearing
   rule has a durable id and a **per-layer** status (`lean` / `rust` / `tla` /
   `trace` + an overall `conformance`), so "modeled" is never conflated with
@@ -99,3 +103,5 @@ consumes a deliberate `BehaviorEvent` alphabet rather than inventing its own:
 
 The TLC tooling bootstrap (this PR) is landed now; the models above are gated on
 steps 1–2. See #1529 for the full plan.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26

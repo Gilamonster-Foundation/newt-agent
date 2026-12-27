@@ -6,15 +6,9 @@
 
 //! Newt-Agent ACP worker.
 //!
-//! Speaks the Agent Client Protocol (agentclientprotocol.com) over stdio so
-//! `drake-foreman` can dispatch coding goals to Newt instances.
-//!
-//! Contract (per memory `feedback_drake_patch_not_prose` and
-//! `feedback_empty_diff_is_a_crash`):
-//! - Worker ONLY edits files; never `git add` / `git commit` / `git push`.
-//! - Empty `git diff` post-turn is a deterministic crash — foreman counts it
-//!   against the model's scorecard.
-//! - `TaskReply.model_id` is mandatory.
+//! ACP v1 text sessions run over stdio and support cancellation.
+//! The separate coding RPCs retain their operator identity and return
+//! [`TaskReply`] with the model id, diff and empty-diff flag.
 
 mod diff;
 mod identity;
@@ -107,6 +101,7 @@ where
     let backend = resolve_backend().await?;
     let server = AcpServer::new(backend)
         .with_metrics(metrics)
+        .with_event_journal(newt_core::event_journal::journal_path())
         .with_identity(identity);
     server.run(reader, writer).await
 }
@@ -621,3 +616,5 @@ mod backend_selection_tests {
         assert!(err.to_string().contains("ghost"), "got: {err}");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26
