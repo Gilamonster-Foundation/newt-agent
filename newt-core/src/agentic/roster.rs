@@ -392,6 +392,16 @@ impl Roster {
         (entry.log.iter().skip(skip).cloned().collect(), entry.logged)
     }
 
+    /// A worker is unavailable the moment a stop is requested, including
+    /// while its host still holds the row during shutdown.
+    pub(super) fn available_state(&self, id: u64) -> Option<MemberState> {
+        self.lock()
+            .members
+            .iter()
+            .find(|e| e.row.id == id && e.row.state.is_live() && !*e.stop.borrow())
+            .map(|e| e.row.state)
+    }
+
     /// Ask member `id` to stop. `true` when a live member received the request.
     pub fn stop(&self, id: u64) -> bool {
         let state = self.lock();
