@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::test_tty::TestTty;
 use crate::completed_spill::CompletedSpillArchive;
-use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, LiveOutputStream};
 use newt_core::StepLedger;
 use std::sync::mpsc::sync_channel;
 
@@ -736,7 +736,7 @@ pub(crate) fn rich_prompts_case() {
     let older = a.begin_action(None, "run_command", "retry").unwrap();
     let newer = a.begin_action(None, "read_file", "build.yml").unwrap();
     older.start(2);
-    older.write(2, ToolOutputStream::Stdout, b"retry running\n");
+    older.write(2, LiveOutputStream::Stdout, b"retry running\n");
     ledger.set_plan(&(1..=17).map(|i| format!("task {i}")).collect::<Vec<_>>());
     p.draw().unwrap();
     keys(&mut p, b"next draft\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
@@ -1111,4 +1111,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:15 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
