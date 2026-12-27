@@ -469,6 +469,23 @@ mod spill_input {
                 println!("watcher ready");
             }
             match case.as_str() {
+                // #1415. The type-ahead case only reads EOF after the producer
+                // has stopped. Read a single Ctrl+D here while the live frame
+                // lends stdin to a canonical permission question.
+                "ctrl_d_at_prompt" => {
+                    receive(&control, b'?');
+                    let window = newt_core::tty::Terminal::suspend_for_prompt(
+                        newt_core::tty::TerminalTaker::PermissionAuthorization,
+                    );
+                    window.ask("live permission> ").unwrap();
+                    let mut line = String::new();
+                    assert_eq!(window.read_line_into(&mut line).unwrap(), 0);
+                    assert!(line.is_empty());
+                    assert!(!cancel.load(Ordering::Relaxed));
+                    drop(window);
+                    emit(UPDATE);
+                    receive(&control, b'f');
+                }
                 "prompt" => {
                     receive(&control, b'?');
                     std::thread::scope(|scope| {
@@ -567,6 +584,25 @@ mod spill_input {
                     wait("empty prompt> ");
                     pty.type_in("\x04");
                 }
+                "ctrl_d_at_prompt" => {
+                    control.write_all(b"?").unwrap();
+                    wait("live permission> ");
+                    transcript.push_str(&pty.screen());
+                    let waiting = erasing_screen(&transcript, 24).0.join("\n");
+                    assert!(
+                        waiting.contains("live permission>") && !waiting.contains(FRAME),
+                        "{waiting}"
+                    );
+                    pty.type_in("\x04");
+                    wait(UPDATE);
+                    transcript.push_str(&pty.screen());
+                    let restored = erasing_screen(&transcript, 24).0.join("\n");
+                    assert!(
+                        restored.contains(FRAME) && restored.contains(UPDATE),
+                        "{restored}"
+                    );
+                    control.write_all(b"f").unwrap();
+                }
                 "prompt" => {
                     control.write_all(b"?").unwrap();
                     wait(MODAL_INPUT_GLYPH);
@@ -637,8 +673,8 @@ mod spill_input {
     }
 
     cases!(none, ctrl_d);
-    cases!(tool, ctrl_c, ctrl_d, esc, prompt);
-    cases!(component, ctrl_c, ctrl_d, esc, prompt);
+    cases!(tool, ctrl_c, ctrl_d, ctrl_d_at_prompt, esc, prompt);
+    cases!(component, ctrl_c, ctrl_d, ctrl_d_at_prompt, esc, prompt);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27
