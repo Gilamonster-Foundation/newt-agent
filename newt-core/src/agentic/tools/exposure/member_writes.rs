@@ -101,6 +101,7 @@ impl ExposureSettings {
         if let Some(previous) = self.member_writes.take() {
             writes.0.retain(|path| previous.0.contains(path));
         }
+        self.user_tools = None;
         self.read_only |= writes.0.is_empty();
         self.restrict_to(
             &[
@@ -118,6 +119,11 @@ impl ExposureSettings {
     }
 
     pub(super) fn scope_catalog(&self, defs: &mut Value) {
+        if let (Some(policy), Some(arr)) = (&self.member_grant, defs.as_array_mut()) {
+            for def in arr {
+                policy.shape(def);
+            }
+        }
         if let (Some(files), Some(arr)) = (&self.member_writes, defs.as_array_mut()) {
             for def in arr {
                 files.apply(def);
@@ -144,4 +150,4 @@ impl HiddenTools {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
