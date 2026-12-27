@@ -1183,10 +1183,9 @@ mod terminal {
             let mut window = windows.active(input);
             terminal.draw(|f| draw_in(f, input, waiting.as_deref(), &mut window))?;
             let area = terminal.get_frame().area();
-            if !event::poll(timeout)? {
+            let Some(event) = newt_core::tty::input::next(timeout)? else {
                 return Ok(None);
-            }
-            let event = event::read()?;
+            };
             let folded = window.folded();
             if matches!(event, Event::Resize(..)) {
                 window.cancel_press();
