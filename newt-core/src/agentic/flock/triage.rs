@@ -5,7 +5,9 @@
 use super::{MemberAuthority, Review};
 use crate::{atomic_fs, event_journal as journal};
 use anyhow::{ensure, Context as _, Result};
-use content_addressable::{canonical, ContentAddressable, ContentError, ContentId, MerkleNode};
+use content_addressable::{
+    canonical, ContentAddressable, ContentError, ContentId, MerkleNode, RawContentId,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -111,6 +113,9 @@ enum Change {
     Retract(ContentId),
     Forget(ContentId),
     Reset,
+    /// First event after the operator resets a nonempty journal.
+    /// The prior bytes stay available for audit, never for advice.
+    Archived(RawContentId),
 }
 
 /// Operator-only changes to feedback. No variant dispatches a brief.
@@ -177,7 +182,7 @@ fn replay(lines: &[journal::JournalLine<Feedback>], now: i64) -> Result<Vec<Obse
                 ensure!(super::valid(&subject.worker), "invalid worker name");
                 observations.push(observed(subject.as_ref().clone(), *approved)?);
             }
-            Change::Reset => observations.clear(),
+            Change::Reset | Change::Archived(_) => observations.clear(),
             Change::Correct { target, .. } | Change::Retract(target) | Change::Forget(target) => {
                 let index = observations
                     .iter()
@@ -239,7 +244,7 @@ impl Triage {
         Ok(())
     }
 
-    fn verified(&self) -> Result<Vec<journal::JournalLine<Feedback>>> {
+    fn verified(&self) -> Result<(String, Vec<journal::JournalLine<Feedback>>)> {
         self.check_directory()?;
         let head = journal::head_path(&self.path);
         for path in [&self.path, &head] {
@@ -260,7 +265,7 @@ impl Triage {
             }
         }
         if !self.path.try_exists()? && !head.try_exists()? {
-            return Ok(Vec::new());
+            return Ok((String::new(), Vec::new()));
         }
         let expected = journal::read_head(&self.path).context("no feedback head")?;
         let body = std::fs::read_to_string(&self.path)?;
@@ -278,11 +283,40 @@ impl Triage {
                 .all(|line| line.node.payload().workspace == self.workspace),
             "foreign feedback"
         );
-        Ok(lines)
+        Ok((body, lines))
     }
 
     fn active_at(&self, now: i64) -> Result<Vec<Observation>> {
-        replay(&self.verified()?, now)
+        let (_, lines) = self.verified()?;
+        replay(&lines, now)
+    }
+
+    /// Only an explicit operator reset starts a fresh segment. Keep the
+    /// verified bytes under their own content ID and check that copy before
+    /// replacing the active journal. As in append_to, publish the head last.
+    fn archive_and_reset(&self, bytes: &[u8], at: i64) -> Result<String> {
+        let archive = RawContentId::from_content(bytes);
+        let path = self.path.with_extension(format!("{archive}.archive"));
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file() && meta.len() == bytes.len() as u64,
+                "invalid feedback archive"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                atomic_fs::atomic_write_private(&path, bytes)?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        ensure!(std::fs::read(&path)? == bytes, "feedback archive mismatch");
+        let marker = journal::Journal::new().append(Feedback {
+            workspace: self.workspace,
+            at,
+            change: Change::Archived(archive),
+        })?;
+        let body = format!("{}\n", marker.render_line()?);
+        atomic_fs::atomic_write_private(&self.path, body.as_bytes())?;
+        atomic_fs::atomic_write_private(&journal::head_path(&self.path), marker.id.as_bytes())?;
+        Ok(suffix(marker.id.parse()?))
     }
 
     fn append(&self, change: impl FnOnce(&[Observation]) -> Result<Change>) -> Result<String> {
@@ -293,17 +327,27 @@ impl Triage {
             "invalid feedback directory"
         );
         let _held = atomic_fs::acquire_lock(&atomic_fs::stable_lock_path_for(&self.path)?)?;
-        let lines = self.verified()?;
+        let (body, lines) = self.verified()?;
         let at = chrono::Utc::now().timestamp();
         let event = Feedback {
             workspace: self.workspace,
             at,
             change: change(&replay(&lines, at)?)?,
         };
+        if matches!(event.change, Change::Reset) && !lines.is_empty() {
+            return self.archive_and_reset(body.as_bytes(), at);
+        }
         let mut chain = match lines.last() {
             Some(last) => journal::Journal::resuming_from(last.id.parse()?),
             None => journal::Journal::new(),
         };
+        // Use the journal's wire representation, including its newline.
+        // A successful save must stay readable after the next restart.
+        let next = chain.clone().append(&event)?.render_line()?;
+        ensure!(
+            (body.len() + next.len() + 1) as u64 <= MAX_BYTES,
+            "feedback journal full. Use /flock triage reset to archive it"
+        );
         let line = journal::append_to(&mut chain, &self.path, event)?;
         Ok(suffix(line.id.parse()?))
     }
@@ -378,15 +422,20 @@ impl Triage {
         let changes = subject.changed_from(&last.subject);
         if !changes.is_empty() {
             parts.push(format!(
-                "Review carefully. Since the last {} brief ({}), {}.",
+                "Review carefully. Since the last {} brief, {}.",
                 last.decision(),
-                suffix(last.id),
                 changes.join(", ")
             ));
         }
-        let exact = active.iter().filter(|o| o.subject == subject);
-        let mut yes = 0;
-        let mut no = 0;
+        let mut exact = active
+            .iter()
+            .rev()
+            .filter(|o| o.subject == subject)
+            .peekable();
+        let Some(latest) = exact.peek().copied() else {
+            return Ok(parts.join(" "));
+        };
+        let (mut yes, mut no) = (0, 0);
         for observation in exact {
             if observation.approved {
                 yes += 1;
@@ -395,15 +444,19 @@ impl Triage {
             }
         }
         let assessment = match (yes, no) {
-            (0, 0) => return Ok(parts.join(" ")),
             (0, _) => "Denied before",
             (_, 0) if parts.is_empty() => "Familiar request",
             (_, 0) => "Previously approved",
             _ => "Mixed feedback",
         };
-        parts.push(format!("{assessment} for this exact brief and access ({yes} approved, {no} denied in 30 days)."));
+        parts.push(format!(
+            "{assessment} for this exact brief and access ({yes} approved, {no} denied in 30 days). \
+             Latest match {} ({}). See /flock triage help.",
+            suffix(latest.id),
+            latest.decision()
+        ));
         Ok(parts.join(" "))
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:30 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:05 EST | Date: 2026-12-27

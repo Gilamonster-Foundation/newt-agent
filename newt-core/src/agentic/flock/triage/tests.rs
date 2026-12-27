@@ -141,6 +141,33 @@ fn herding_feedback_names_changed_access_and_records_no_brief_or_paths() {
     );
 }
 
+/// #3746. A comparison with the most recent brief used to show
+/// that brief's editable ID beside the assessment of a different one.
+/// Only the matching decision should be offered for correction.
+#[test]
+fn herding_feedback_identifies_the_latest_exact_decision() {
+    let (root, store) = fixture();
+    let request = review(&member());
+    let mut other = review(&member());
+    other.brief = "summarize chapters";
+    let older = store.remember(&request, true).unwrap();
+    let matching = store.remember(&request, false).unwrap();
+    let different = store.remember(&other, false).unwrap();
+    let advice = store.explain(&request).unwrap();
+    assert!(advice.contains("brief changed") && advice.contains("Mixed feedback"));
+    assert!(advice.contains(&matching), "{advice}");
+    assert!(!advice.contains(&different) && !advice.contains(&older));
+    assert!(advice.contains("/flock triage help"));
+    store.edit(Edit::Retract(&matching)).unwrap();
+    let reopened = Triage::new(&root.path().join("state"), &root.path().join("project-a")).unwrap();
+    let after = reopened.explain(&request).unwrap();
+    assert!(after.contains(&older) && !after.contains(&matching));
+    assert!(reopened.explain(&other).unwrap().contains(&different));
+    reopened.edit(Edit::Forget(&older)).unwrap();
+    let gone = reopened.explain(&request).unwrap();
+    assert!(gone.contains("brief changed") && !gone.contains(&different));
+}
+
 /// #3746. A correction is local to one brief. A stale or ambiguous
 /// selector never applies to some other entry.
 #[test]
@@ -206,6 +233,50 @@ fn herding_feedback_reads_the_verified_chain_before_advising_or_extending() {
     assert!(store.inspect().is_err());
 }
 
+/// #3746. An append must not cause the next read to reject a previously
+/// readable workspace. Use JSON spacing to reach the boundary with one
+/// genuine decision, without replaying thousands of unrelated decisions.
+#[test]
+fn herding_feedback_keeps_prior_decisions_readable_at_capacity() {
+    let (root, store) = fixture();
+    let request = review(&member());
+    store.remember(&request, true).unwrap();
+    let mut body = std::fs::read_to_string(&store.path).unwrap();
+    assert_eq!(body.pop(), Some('\n'));
+    let room = usize::try_from(MAX_BYTES).unwrap() - 1 - body.len();
+    body.extend(std::iter::repeat_n(' ', room));
+    body.push('\n');
+    std::fs::write(&store.path, &body).unwrap();
+    let prior = store.inspect().unwrap();
+    assert_eq!(prior.len(), 1);
+
+    let saved = store.remember(&request, false);
+    let reopened = Triage::new(&root.path().join("state"), &root.path().join("project-a")).unwrap();
+    let active = reopened.inspect().expect("a save left history unreadable");
+    assert!(saved.is_err());
+    assert_eq!(active, prior);
+    assert_eq!(std::fs::read_to_string(&store.path).unwrap(), body);
+    let id = RawContentId::from_content(body.as_bytes());
+    let archive = store.path.with_extension(format!("{id}.archive"));
+    // A failed archive must leave the live decisions and head alone.
+    std::fs::write(&archive, "unrelated data").unwrap();
+    assert!(reopened.edit(Edit::Reset).is_err());
+    assert_eq!(reopened.inspect().unwrap(), prior);
+    assert_eq!(std::fs::read_to_string(&archive).unwrap(), "unrelated data");
+    std::fs::remove_file(&archive).unwrap();
+    reopened.edit(Edit::Reset).unwrap();
+    assert_eq!(std::fs::read_to_string(&archive).unwrap(), body);
+    let (_, fresh) = reopened.verified().unwrap();
+    assert_eq!(fresh.len(), 1);
+    assert!(matches!(fresh[0].node.payload().change, Change::Archived(key) if key == id));
+    assert!(store.inspect().unwrap().is_empty());
+    store.remember(&request, false).unwrap();
+    assert!(reopened
+        .explain(&request)
+        .unwrap()
+        .contains("Denied before"));
+}
+
 #[test]
 fn herding_feedback_expires_and_does_not_trust_future_records() {
     let (_root, store) = fixture();
@@ -217,4 +288,4 @@ fn herding_feedback_expires_and_does_not_trust_future_records() {
     assert!(store.active_at(now + LIFETIME + 2).unwrap().is_empty());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:23 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:05 EST | Date: 2026-12-27
