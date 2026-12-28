@@ -65,6 +65,16 @@ pub(crate) fn highlight(lang: &str, body: &str) -> SyntaxLines {
 mod tests {
     use super::*;
 
+    /// The embedded dump includes YAML syntax even without the external grammar loader.
+    #[test]
+    fn embedded_yaml_syntax_still_highlights_source() {
+        let lines = highlight("yaml", "enabled: true # active");
+        let runs = lines[0].as_ref().expect("YAML source");
+        assert!(runs
+            .iter()
+            .any(|run| run.style.foreground != runs[0].style.foreground));
+    }
+
     #[test]
     fn complete_source_preserves_multiline_syntax_state() {
         let lines = highlight("rs", "/* opening\nlet value = 42;\n*/\nlet value = 42;");
@@ -106,3 +116,5 @@ mod tests {
         assert_eq!(codepoints, with_newline.chars().count());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:40 EST | Date: 2026-12-27

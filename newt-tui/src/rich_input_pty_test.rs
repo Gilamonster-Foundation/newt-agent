@@ -35,6 +35,9 @@
 //! ORDER pinned by `the_guard_releases_paste_before_raw_mode`. Neither test is
 //! sufficient alone.
 
+#[cfg(crossterm_keyboard_query)]
+mod keyboard;
+
 use std::time::{Duration, Instant};
 
 use tests_pty::Pty;
@@ -104,6 +107,8 @@ fn rich_input_child() {
             let mut surface = crate::rich_input::RichSurface::new(None).expect("surface");
             let _ = crate::chat::InputSurface::read_line(&mut surface, "");
         }
+        #[cfg(crossterm_keyboard_query)]
+        other if other.starts_with("keyboard:") => keyboard::run(&other["keyboard:".len()..]),
         other => panic!("unknown child mode {other:?}"),
     }
 }
@@ -118,6 +123,22 @@ struct Outcome {
     /// `?2004l`" would pass against a build that never enabled it.
     paste_during: bool,
     screen: String,
+}
+
+/// Reuse the current test executable for prompt growth and keyboard tests.
+/// The selector stays in this module and never comes from an operator.
+fn spawn_prompt_child(pty: &Pty, mode: &str, stderr: std::process::Stdio) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().expect("the test binary re-invokes itself"))
+        .args(["--exact", CHILD_TEST, "--ignored", "--nocapture"])
+        .env("NEWT_RICH_INPUT_PTY_CHILD", mode)
+        .env_remove("NEWT_TUI_LAYOUT")
+        .env("NEWT_EDIT_MODE", "emacs")
+        .env("TERM", "xterm-256color")
+        .stdin(pty.slave_stdio())
+        .stdout(pty.slave_stdio())
+        .stderr(stderr)
+        .spawn()
+        .expect("spawn the pty child")
 }
 
 fn drive(mode: &str) -> Outcome {
@@ -245,20 +266,7 @@ fn an_error_return_still_hands_both_back() {
 fn a_growing_prompt_scrolls_the_transcript_up_instead_of_erasing_it() {
     let pty = Pty::open();
     pty.resize(24, 80);
-    let mut command = std::process::Command::new(
-        std::env::current_exe().expect("the test binary re-invokes itself"),
-    );
-    command
-        .args(["--exact", CHILD_TEST, "--ignored", "--nocapture"])
-        .env("NEWT_RICH_INPUT_PTY_CHILD", "prompt_growth")
-        .env("NEWT_EDIT_MODE", "emacs")
-        .env("TERM", "xterm-256color")
-        .stdin(pty.slave_stdio())
-        .stdout(pty.slave_stdio())
-        .stderr(std::process::Stdio::null());
-    let mut child = command.spawn().expect("spawn the pty child");
-    // The command still owns dups of the slave: drop them, or EOF never comes.
-    drop(command);
+    let mut child = spawn_prompt_child(&pty, "prompt_growth", std::process::Stdio::null());
     let mut pump = crate::panel_raw_mode_pty_test::Pump::new(&pty, true, 24);
     let painted = pump.until("emacs — Enter sends").is_some();
     // Let the growth and any repaint settle: the query is answered as it comes.
@@ -285,3 +293,5 @@ fn a_growing_prompt_scrolls_the_transcript_up_instead_of_erasing_it() {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:11 EST | Date: 2026-12-26

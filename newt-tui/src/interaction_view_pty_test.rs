@@ -41,7 +41,7 @@ use crate::prompt_visibility_test::wait_for_child;
 const CHILD_TEST: &str = "interaction_view_pty_test::interaction_view_child";
 
 /// Generous: this tier runs under parallel load on shared runners.
-const REACH_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const REACH_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The child half: takes the real terminal over exactly as an inline
@@ -1836,11 +1836,16 @@ fn drive_present_mode(
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    // Let the first frame land. `collect` owns its own reply counter, and
-    // `first` keeps accumulating, so hand it the running one for this segment.
-    for _ in 0..30 {
+    // #1416. Taking raw mode precedes the cursor query and first draw.
+    // A slow child can still be waiting for its query response after an
+    // arbitrary delay. Hold input until the dialog body actually lands.
+    let deadline = Instant::now() + REACH_TIMEOUT;
+    while Instant::now() < deadline {
         first.push_str(&pty.screen());
         answer_cursor_report(&pty, &first, &mut answered);
+        if first.contains("run_command") || first.contains("bash") {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -2035,9 +2040,28 @@ fn review_git_loop_drag_and_zoom_keep_the_pending_decision_and_draft() {
             panel_height(rows).is_some() && rows.iter().any(|line| line.contains("F4 review loop"))
         })?;
         let initial = panel_height(&opening).unwrap();
-        // Select Deny and drag the top edge (one-based coordinates). Growing,
-        // shrinking and zooming must keep history flush against that edge.
-        let grow = format!("d\x1b[<0;20;{}M\x1b[<32;20;19M\x1b[<0;20;19m", 60 - initial);
+        // #3810. A separate top-row handler used to resize the review
+        // when a drag started in the blank margin beside the title.
+        let top = 60 - initial;
+        let edge = &opening[top - 1];
+        if !edge.starts_with(' ') || !edge.contains('╭') {
+            return Err(format!("the fixture needs a left margin: {edge:?}"));
+        }
+        pty.type_in(&format!("\x1b[<0;1;{top}M\x1b[<32;1;19M\x1b[<0;1;19md"));
+        let (bytes, _) = wait_for_panel_repaint(&pty, 59, |rows| {
+            rows.iter().any(|line| line.contains("> Deny"))
+        })?;
+        stream.push_str(&bytes);
+        // An unchanged loan only repaints the selection row.
+        let selected = erasing_grid(&stream, 59);
+        if panel_height(&selected) != Some(initial) {
+            return Err(format!(
+                "drag outside the review changed its height: {selected:?}"
+            ));
+        }
+        // The same drag on the title grows the loan. Shrinking and
+        // zooming still keep history flush against the top edge.
+        let grow = format!("\x1b[<0;20;{top}M\x1b[<32;20;19M\x1b[<0;20;19m");
         for (keys, height) in [
             (grow.as_str(), 41),
             ("\x1b[1;2B", 40),
@@ -2444,7 +2468,7 @@ fn drive_active_turn(key: &str) -> (String, usize, String, bool, bool) {
             raw_during = true;
         }
         // The frame is up once it has queried the cursor AND drawn.
-        if raw_during && all.contains("\u{1b}[6n") {
+        if raw_during && all.contains("\u{1b}[6n") && all.contains("run_command") {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -2536,3 +2560,5 @@ fn a_frame_opened_mid_turn_is_not_painted_over_by_the_spinner() {
          asked; intruders={intruders:?}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:02 EST | Date: 2026-12-27

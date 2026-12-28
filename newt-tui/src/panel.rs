@@ -41,9 +41,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use newt_core::tty::raw_mode::RawModeGuard;
 
 use crate::inline_viewport::InlineTerm;
-use crate::modal_size::{ModalSize, SizeKey, MIN_ROWS};
 use crate::panel_controls::{Controls, Effect};
 use crate::session_worker::PanelWindow;
+use newtui::layout::{ModalSize, SizeKey, MIN_ROWS};
 
 /// The component vocabulary is shared directly with NewtUI. Newt retains
 /// event decoding and the terminal driver, and each panel interprets its own
@@ -244,7 +244,7 @@ enum Input {
     Remeasure,
     /// The operator sized the modal: Shift-↑/↓, or Ctrl-Z to zoom.
     Size(SizeKey),
-    /// A mouse event, for a drag of the panel's top border.
+    /// A mouse event for the projected dialog or its body.
     Mouse(crossterm::event::MouseEvent),
     Ignore,
 }
@@ -362,13 +362,13 @@ pub(crate) fn drive(
                 // A poll rather than a blocking read: the panel repaints on a
                 // cadence so a status line or a spinner can change without a
                 // keypress, and a timed-out poll is not an event.
-                if !event::poll(Duration::from_millis(250))? {
+                let Some(event) = newt_core::tty::input::next(Duration::from_millis(250))? else {
                     continue;
-                }
+                };
                 // `Some(rows)`: lay out again at a new requested height;
                 // `Some(None)`: again at the same request (a terminal resize).
                 let area = dialog.area();
-                let input = classify(event::read()?);
+                let input = classify(event);
                 if !matches!(input, Input::Mouse(_)) {
                     dialog.cancel_press();
                     mouse = pointer::Mouse::default();
@@ -530,7 +530,7 @@ mod tests {
         let (_kept, rows) = relet(6, screen, lease).expect("falls back, stays open");
         assert_eq!(rows, 6);
         // #2574: a zoom asks for all of it; the holder still wins.
-        let (_kept, rows) = relet(6, crate::modal_size::FILL, lease).expect("zoom falls back");
+        let (_kept, rows) = relet(6, newtui::layout::FILL, lease).expect("zoom falls back");
         assert_eq!(rows, 6);
         drop(holder);
     }
@@ -793,3 +793,5 @@ mod tests {
         assert_eq!(screen.seen, vec![Key::Ctrl('s'), Key::Char('s')]);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

@@ -80,6 +80,7 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) step_ledger: Option<&'a dyn agentic::scheduled::StepLedger>,
     pub(crate) devops_pane: Option<&'a agentic::DevOpsPane<'a>>,
     pub(crate) herdr_panes: Option<&'a agentic::DevOpsPane<'a>>,
+    pub(crate) herding: Option<&'a agentic::flock::HerdTool<'a>>,
     pub(crate) operating_mode_control: Option<&'a dyn agentic::OperatingModeControl>,
     pub(crate) plan_mode_control: Option<&'a dyn agentic::PlanModeControl>,
     /// #2424: where `render_report` stores its draft instead of printing it
@@ -93,7 +94,7 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     /// `None` when nothing was hidden to track (the `full` profile, or a bare
     /// dispatch).
     pub(crate) hidden_tools: Option<&'a super::HiddenTools>,
-    pub(crate) live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    pub(crate) live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     /// Optional completed spill renderer for Rich TUI interactive viewport (#1640).
     pub(crate) completed_spill_renderer:
         Option<std::sync::Arc<dyn crate::agentic::CompletedSpillRenderer>>,
@@ -423,7 +424,7 @@ async fn wait_for_tool_cancellation(cancel: Option<&std::sync::atomic::AtomicBoo
     }
 }
 
-type LiveSink = std::sync::Arc<dyn agentic::LiveToolOutput>;
+type LiveSink = std::sync::Arc<dyn agentic::LiveOutput>;
 
 /// Choose who owns the in-flight row before starting a spinner. The guard
 /// must live until just before the final display, even for a silent tool.
@@ -532,12 +533,12 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
         // #1727: when the host does not own this action, the first live
         // chunk takes over the spinner's row. Drop the guard on every path
         // before `display.result` below.
-        let (_spinner, live_tool_output) =
-            tool_feedback(display.activity_stream(), collab.live_tool_output, || {
+        let (_spinner, live_output) =
+            tool_feedback(display.activity_stream(), collab.live_output, || {
                 ToolSpinner::start(&presentation_name, color)
             });
         let collab = ToolCollaborators {
-            live_tool_output,
+            live_output,
             permission_gate: permission_gate
                 .as_mut()
                 .map(|gate| &mut **gate as &mut dyn PermissionGate),
@@ -640,9 +641,9 @@ mod stack_tests {
     #[test]
     fn owned_action_never_starts_an_inline_spinner() {
         struct Sink;
-        impl agentic::LiveToolOutput for Sink {
+        impl agentic::LiveOutput for Sink {
             fn start(&self, _: u64) {}
-            fn write(&self, _: u64, _: agentic::ToolOutputStream, _: &[u8]) {}
+            fn write(&self, _: u64, _: agentic::LiveOutputStream, _: &[u8]) {}
             fn finish(&self, _: u64) {}
             fn abandon(&self, _: u64) {}
         }
@@ -686,4 +687,4 @@ mod stack_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

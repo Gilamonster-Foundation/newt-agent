@@ -98,7 +98,7 @@ pub struct LiveHooks {
     /// Each request to the model, and each piece of its reply.
     pub progress: Arc<dyn super::live_progress::LiveProgress>,
     /// A running command's output, as it is written.
-    pub tool_output: Arc<dyn super::LiveToolOutput>,
+    pub output: Arc<dyn super::LiveOutput>,
 }
 
 impl std::fmt::Debug for LiveHooks {
@@ -874,13 +874,11 @@ async fn run_one_turn(
         // The headless driver has no interactive keyboard to interrupt from;
         // a consumer that wants cancellation drives its own ChatCtx.
         cancel: None,
-        live_tool_output: config
-            .live
-            .as_ref()
-            .map(|live| Arc::clone(&live.tool_output)),
+        live_output: config.live.as_ref().map(|live| Arc::clone(&live.output)),
         git_tool: None,
         devops_pane: None,
         herdr_panes: None,
+        herding: None,
         operating_mode_control: None,
         plan_mode_control: None,
         plan_draft_sink: None,
@@ -1309,9 +1307,9 @@ mod tests {
     #[tokio::test]
     async fn a_turn_tells_its_watcher_of_its_request_and_its_reply() {
         struct NoOutput;
-        impl crate::agentic::LiveToolOutput for NoOutput {
+        impl crate::agentic::LiveOutput for NoOutput {
             fn start(&self, _: u64) {}
-            fn write(&self, _: u64, _: crate::agentic::ToolOutputStream, _: &[u8]) {}
+            fn write(&self, _: u64, _: crate::agentic::LiveOutputStream, _: &[u8]) {}
             fn finish(&self, _: u64) {}
             fn abandon(&self, _: u64) {}
         }
@@ -1344,7 +1342,7 @@ mod tests {
         let heard = Arc::new(crate::agentic::live_progress::Heard::default());
         config.live = Some(LiveHooks {
             progress: Arc::clone(&heard) as _,
-            tool_output: Arc::new(NoOutput),
+            output: Arc::new(NoOutput),
         });
         let mut driver = TurnDriver::new(config);
         driver.submit("what is two plus two").expect("submit");

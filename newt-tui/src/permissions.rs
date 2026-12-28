@@ -83,8 +83,6 @@ pub(crate) fn should_prompt_permissions(
     }
     configured_on || INTERACTIVE_PROMPT_DEFAULT
 }
-#[cfg(unix)]
-pub(crate) use newt_core::tty::try_watch_stdin;
 
 pub(crate) fn reason_is_model_authored(req: &newt_policy::PermissionRequest) -> bool {
     // #2636 finding 4: use the typed harness_bound field, not the string prefix
