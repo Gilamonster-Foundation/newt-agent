@@ -24,10 +24,10 @@ fn composition_off_by_default_and_not_advertised() {
     assert!(!AdjudicationSettings::default().composition_enabled);
     let h = harness(false);
     assert!(h.propose_context(&json!({})).is_err());
-    assert!(!advertise(json!([]), Some(&h))
+    assert!(!advertise(json!([]), Some(h.settings()))
         .to_string()
         .contains("propose_context"));
-    assert!(advertise(json!([]), Some(&harness(true)))
+    assert!(advertise(json!([]), Some(harness(true).settings()))
         .to_string()
         .contains("propose_context"));
 }
@@ -142,3 +142,5 @@ async fn composition_auxiliary_cancellation_is_recorded_and_bounded() {
         .is_none());
     assert!(h.state().unwrap().auxiliary_elapsed >= Duration::from_millis(10));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27

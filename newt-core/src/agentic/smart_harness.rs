@@ -1282,10 +1282,10 @@ pub(super) fn cancelled(
     Ok(String::new())
 }
 
-pub(crate) fn advertise(mut tools: Value, harness: Option<&SmartHarness>) -> Value {
-    if let Some(harness) = harness {
+pub(crate) fn advertise(mut tools: Value, settings: Option<&AdjudicationSettings>) -> Value {
+    if let Some(settings) = settings {
         if let Some(tools) = tools.as_array_mut() {
-            if harness.settings.composition_enabled {
+            if settings.composition_enabled {
                 tools.push(
                     serde_json::from_str(include_str!("propose_context.json"))
                         .expect("bundled composition tool"),
@@ -1822,7 +1822,7 @@ mod tests {
             crate::agentic::shell_dialect_sentence(false, false),
         );
         let legacy = tools.clone();
-        let smart = advertise(tools, Some(&h));
+        let smart = advertise(tools, Some(h.settings()));
         let definition = |catalog: &Value, name: &str| {
             catalog
                 .as_array()
@@ -1839,6 +1839,74 @@ mod tests {
             definition(&legacy, "run_command")
         );
         assert_eq!(advertise(legacy.clone(), None), legacy);
+    }
+
+    /// #2960: the operator preview listed find and grep even though SmartHarness
+    /// removes them before shaping the request for the selected project preset.
+    #[test]
+    fn project_preset_preview_matches_the_smart_catalog_without_opening_a_session() {
+        use crate::agentic::{
+            tool_set::{exposed_tool_set, preview_tool_set, ToolSetInputs},
+            ExposureSettings, NoMcp, PromptDisposition,
+        };
+        use crate::project_caveats::Selection;
+
+        let root = tempfile::tempdir().unwrap();
+        let cfg: crate::Config = toml::from_str("[lifecycle]\ncheck='cargo check'\n").unwrap();
+        for composition_enabled in [false, true] {
+            let settings = AdjudicationSettings {
+                composition_enabled,
+                ..Default::default()
+            };
+            let live = harness(&[], settings.clone());
+            for choice in [Some(Selection::REVIEW), Some(Selection::DEVELOPER), None] {
+                let project = choice.map(|s| Arc::new(s.bind(root.path(), &cfg)));
+                let exposure = ExposureSettings::default().with_project(project);
+                let mut inputs = ToolSetInputs {
+                    mcp: &NoMcp,
+                    advertise: Default::default(),
+                    command_budget: Default::default(),
+                    shell_dialect: "",
+                    persona_tools: None,
+                    smart_harness: None,
+                    disposition: PromptDisposition::Act,
+                    exposure: &exposure,
+                    exposure_budget_tokens: None,
+                    estimation: Default::default(),
+                    openai_compatible: true,
+                };
+                let ordinary = exposed_tool_set(&inputs);
+                assert_eq!(preview_tool_set(&inputs, None), ordinary);
+                let preview = preview_tool_set(&inputs, Some(&settings));
+                let contains = |tools: &Value, name: &str| {
+                    tools
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == name)
+                };
+                assert!(contains(&ordinary, "find"));
+                assert!(!contains(&preview, "find") && !contains(&preview, "grep"));
+                assert_eq!(contains(&preview, "re_read"), choice.is_none());
+                assert_eq!(
+                    contains(&preview, "propose_context"),
+                    choice.is_none() && composition_enabled
+                );
+                assert_eq!(
+                    contains(&preview, "lifecycle"),
+                    choice != Some(Selection::REVIEW)
+                );
+                inputs.smart_harness = Some(&live);
+                let sent = exposed_tool_set(&inputs);
+                assert_eq!(preview, sent);
+                // A live member's own settings take precedence over the preview fallback.
+                let other = AdjudicationSettings {
+                    composition_enabled: !composition_enabled,
+                    ..Default::default()
+                };
+                assert_eq!(preview_tool_set(&inputs, Some(&other)), sent);
+            }
+        }
     }
 
     #[test]
@@ -2664,4 +2732,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
