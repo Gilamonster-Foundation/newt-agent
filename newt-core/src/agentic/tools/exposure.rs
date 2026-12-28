@@ -84,6 +84,7 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     // Offered only inside Herdr under shepherding, and the operator's grants
     // are its whole point; a budget clip must not hide it.
     ("herdr_panes", ExposureClass::Kernel),
+    ("herding", ExposureClass::Kernel),
     ("devops_read_pane", ExposureClass::Kernel),
     ("runbook", ExposureClass::Kernel),
     // Any tool result can spill, before intent or recent use can promote its
@@ -1722,4 +1723,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27

@@ -1,17 +1,17 @@
-//! Output budget, live/completed tool output, and completed-spill rendering.
+//! Output budget, tool activity and completed-spill rendering.
 //!
 //! Types and helpers for tracking per-round token observation, delivering
-//! incremental tool output to a renderer-neutral sink, and rendering a
+//! tool activity to a renderer-neutral sink, and rendering a
 //! scrollable completed-spill viewport in the Rich TUI.
 //!
 //! The types here are deliberately renderer-neutral: the loop holds only
-//! `&dyn` sinks (`LiveToolOutput`, `CompletedSpillRenderer`) and the Rich TUI
+//! `&dyn` sinks (`LiveOutput`, `CompletedSpillRenderer`) and the Rich TUI
 //! supplies the implementations. Headless and Lean TUI callers pass `None`
 //! and retain completion-only output exactly, except a shepherd member, which
-//! supplies a `LiveToolOutput` that reports a command's output to its host
+//! supplies a `LiveOutput` that reports a command's output to its host
 //! (#3370).
 
-use crate::agentic::FileChangePresentation;
+use crate::agentic::{FileChangePresentation, LiveOutput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundObservation {
@@ -37,53 +37,6 @@ pub enum RoundObservation {
     ThinkingOnly,
 }
 
-/// Source stream for one incremental shell-output chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolOutputStream {
-    /// Bytes captured from the tool's standard output stream.
-    Stdout,
-    /// Bytes captured from the tool's standard error stream.
-    Stderr,
-}
-
-/// Renderer-neutral, turn-scoped consumer for live tool output.
-///
-/// The interactive TUI supplies this only when both stdio handles are TTYs.
-/// Headless callers pass `None` and retain completion-only output exactly,
-/// except a shepherd member, which reports the output to its host (#3370).
-/// Newt delivers accepted chunks serially on a bounded presentation worker;
-/// slow rendering cannot backpressure a child process or its timeout. Live-only
-/// chunks may be dropped when that queue is full. The independently captured
-/// result envelope remains authoritative and complete.
-pub trait LiveToolOutput: Send + Sync {
-    /// Begin a new active-tool frame. No terminal output is required until the
-    /// first chunk arrives. This runs on the bounded presentation worker, not
-    /// on the tool-execution task. An implementation must ignore a generation
-    /// that [`LiveToolOutput::abandon`] has already invalidated.
-    fn start(&self, generation: u64);
-
-    /// Consume one raw byte chunk. Display sanitization belongs to the sink;
-    /// the authoritative result envelope is captured independently. A
-    /// generation can be abandoned after a bounded completion wait, so a
-    /// post-finish, abandoned, or stale-generation write must be a no-op.
-    fn write(&self, generation: u64, stream: ToolOutputStream, chunk: &[u8]);
-
-    /// Erase/close the active frame before the canonical result is printed.
-    /// This is ordered after every accepted write on normal completion. Panics
-    /// are contained by the dispatcher; implementations should still leave the
-    /// terminal in a canonical state whenever possible.
-    fn finish(&self, generation: u64);
-
-    /// Invalidate a generation without producing terminal output.
-    ///
-    /// Cancellation and bounded teardown call this synchronously before the
-    /// canonical result may be rendered. It must be fast, idempotent, and must
-    /// make queued callbacks for `generation` no-ops. A later [`Self::start`]
-    /// must discard abandoned frame bookkeeping without trying to erase it
-    /// from the terminal's then-current cursor position.
-    fn abandon(&self, generation: u64);
-}
-
 /// One display-only result, classified by the dispatcher's existing rules.
 /// A cancelled call never started. An interrupted one may have had effects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,7 +58,7 @@ pub enum ActionOutcome {
 
 /// An individual, transient display occurrence. Each start receives its
 /// own consumer, even when two calls share the same content handle.
-pub trait ToolActivity: LiveToolOutput {
+pub trait ToolActivity: LiveOutput {
     /// Offer the annotated source as a single display unit. A consumer
     /// returning true owns publication with this occurrence's summary.
     fn report(&self, _markdown: &str, _color: bool) -> bool {
@@ -134,7 +87,7 @@ pub trait ToolActivity: LiveToolOutput {
 /// canonical output (scroll during the next thinking round, or at the prompt)
 /// is the #1303 step 6 retain-overlay, not this trait.
 ///
-/// Key differences from `LiveToolOutput`:
+/// Key differences from `LiveOutput`:
 /// - Not incremental — renders a complete, finished tool result
 /// - Interactive — supports scrolling, expanding/collapsing, editor-mode nav
 /// - Bounded — max 50% of screen height so a single spill can't flood a tmux
@@ -228,3 +181,5 @@ impl Drop for CompletedSpillDismissGuard<'_> {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

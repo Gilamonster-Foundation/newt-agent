@@ -4,7 +4,7 @@ use super::{LiveSpillRenderer, Placer};
 use super::paint_generation;
 use crate::spill_view::display_width;
 use newt_core::tty::{OnCollision, Placement};
-use newt_core::{LiveToolOutput, ToolOutputStream};
+use newt_core::{LiveOutput, LiveOutputStream};
 use std::io::Write;
 #[cfg(unix)]
 use std::sync::Condvar;
@@ -469,7 +469,7 @@ fn blocked_terminal_write_does_not_block_interrupt_or_watcher_shutdown() {
     let render_thread = {
         let renderer = renderer.clone();
         std::thread::spawn(move || {
-            renderer.write(1, ToolOutputStream::Stdout, b"blocked\n");
+            renderer.write(1, LiveOutputStream::Stdout, b"blocked\n");
         })
     };
     writer.wait_until_blocked();
@@ -591,7 +591,7 @@ fn a_registered_viewport_paints_nothing_while_a_prompt_is_up() {
     renderer.register_for_test();
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"a\nb\nc\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"a\nb\nc\n");
     let before = writer.0.lock().unwrap().len();
     assert!(before > 0, "the frame painted before the prompt");
 
@@ -607,7 +607,7 @@ fn a_registered_viewport_paints_nothing_while_a_prompt_is_up() {
 
     // Now the two real painters try again, exactly as they would in
     // production: a further tool chunk, and a geometry-driven repaint.
-    renderer.write(1, ToolOutputStream::Stdout, b"d\ne\nf\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"d\ne\nf\n");
     paint_generation(
         &renderer.state,
         &renderer.output,
@@ -642,13 +642,13 @@ fn an_unregistered_viewport_is_what_the_bug_looked_like() {
     // deliberately NOT registered
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"a\nb\nc\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"a\nb\nc\n");
 
     let window = newt_core::tty::Terminal::suspend_for_prompt(
         newt_core::tty::TerminalTaker::RichSurfaceModal,
     );
     let after_prompt = writer.0.lock().unwrap().len();
-    renderer.write(1, ToolOutputStream::Stdout, b"d\ne\nf\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"d\ne\nf\n");
 
     assert!(
         writer.0.lock().unwrap().len() > after_prompt,
@@ -686,7 +686,7 @@ fn erase_is_idempotent_and_writes_nothing_when_nothing_is_painted() {
     );
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"a\nb\nc\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"a\nb\nc\n");
     renderer.erase();
     let after_first = writer.0.lock().unwrap().len();
     renderer.erase();
@@ -713,7 +713,7 @@ fn dropping_the_renderer_deregisters_it() {
         ));
         renderer.register_for_test();
         renderer.start(1);
-        renderer.write(1, ToolOutputStream::Stdout, b"a\n");
+        renderer.write(1, LiveOutputStream::Stdout, b"a\n");
     }
     // The renderer is gone. A prompt must not touch it — if the weak
     // registration were a strong one, or the handle leaked, this would
@@ -736,7 +736,7 @@ fn renderer_paints_fixed_rows_and_erases_before_completion() {
     let renderer = LiveSpillRenderer::with_writer(term.clone(), term.placer(), 80, 3, false);
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"a\nb\nc\nd\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"a\nb\nc\nd\n");
     assert_eq!(
         renderer.snapshot_lines(),
         [
@@ -776,7 +776,7 @@ fn each_paint_and_erase_is_one_writer_batch() {
     let renderer = LiveSpillRenderer::with_writer(writer.clone(), fixed_placer(), 80, 3, false);
     renderer.start(1);
 
-    renderer.write(1, ToolOutputStream::Stdout, b"visible\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"visible\n");
     assert_eq!(
         writer.0.load(std::sync::atomic::Ordering::Relaxed),
         1,
@@ -797,7 +797,7 @@ fn same_width_finish_erases_only_the_live_frame_not_the_audit_line() {
     let renderer = LiveSpillRenderer::with_writer(term.clone(), term.placer(), 80, 3, false);
     term.print("audit line\r\n");
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"visible\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"visible\n");
     renderer.finish(1);
     assert_eq!(term.rows(), ["audit line"]);
 }
@@ -809,7 +809,7 @@ fn arrows_are_consumed_only_during_an_active_frame() {
     assert!(!renderer.scroll_up());
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"1\n2\n3\n4\n5\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"1\n2\n3\n4\n5\n");
     assert!(renderer.scroll_up());
     assert_eq!(renderer.snapshot_lines()[1], "▒ 2");
     assert!(renderer.scroll_down());
@@ -823,11 +823,11 @@ fn writes_after_finish_cannot_reopen_or_repaint_the_frame() {
     let writer = SharedWriter::default();
     let renderer = LiveSpillRenderer::with_writer(writer.clone(), fixed_placer(), 80, 3, false);
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"visible\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"visible\n");
     renderer.finish(1);
     let finished_len = writer.0.lock().unwrap().len();
 
-    renderer.write(1, ToolOutputStream::Stderr, b"late\n");
+    renderer.write(1, LiveOutputStream::Stderr, b"late\n");
 
     assert_eq!(writer.0.lock().unwrap().len(), finished_len);
     assert!(!renderer.is_active());
@@ -838,7 +838,7 @@ fn abandoned_frame_is_not_erased_after_canonical_output_can_resume() {
     let term = ModelTerminal::new(80);
     let renderer = LiveSpillRenderer::with_writer(term.clone(), term.placer(), 80, 3, false);
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"old frame\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"old frame\n");
     let before_abandon = term.len();
 
     renderer.abandon(1);
@@ -850,7 +850,7 @@ fn abandoned_frame_is_not_erased_after_canonical_output_can_resume() {
     );
 
     renderer.start(2);
-    renderer.write(2, ToolOutputStream::Stdout, b"new frame\n");
+    renderer.write(2, LiveOutputStream::Stdout, b"new frame\n");
     let rows = term.rows();
     let old = rows.iter().position(|row| row.contains("old frame"));
     let new = rows.iter().position(|row| row.contains("new frame"));
@@ -880,7 +880,7 @@ fn rule7_abandon_releases_mouse_capture_without_renderer_io() {
         || String::from_utf8_lossy(&mouse_sink.lock().unwrap()).contains("\u{1b}[?1006l");
 
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"stalled frame\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"stalled frame\n");
     let before_abandon = renderer_writer.0.lock().unwrap().len();
 
     {
@@ -937,14 +937,14 @@ fn stale_generation_cannot_touch_a_retry_frame() {
     let renderer =
         LiveSpillRenderer::with_writer(SharedWriter::default(), fixed_placer(), 80, 3, false);
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"first\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"first\n");
     renderer.finish(1);
 
     renderer.start(2);
-    renderer.write(1, ToolOutputStream::Stdout, b"stale\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"stale\n");
     renderer.finish(1);
     assert!(renderer.is_active(), "stale finish erased the retry frame");
-    renderer.write(2, ToolOutputStream::Stdout, b"second\n");
+    renderer.write(2, LiveOutputStream::Stdout, b"second\n");
 
     assert!(renderer
         .snapshot_lines()
@@ -972,13 +972,13 @@ fn terminal_resize_erases_old_geometry_and_reclips_the_frame() {
     renderer.start(1);
     renderer.write(
         1,
-        ToolOutputStream::Stdout,
+        LiveOutputStream::Stdout,
         b"abcdefghij\nsecond\nthird\nfourth\nfifth\n",
     );
     assert_eq!(renderer.snapshot_lines().len(), 7);
 
     *geometry.lock().unwrap() = (8, 5);
-    renderer.write(1, ToolOutputStream::Stdout, b"sixth\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"sixth\n");
 
     let lines = renderer.snapshot_lines();
     assert_eq!(lines.len(), 4);
@@ -1103,7 +1103,7 @@ fn width_shrink_erases_the_reflowed_physical_frame_without_stale_rows() {
     renderer.start(1);
     renderer.write(
         1,
-        ToolOutputStream::Stdout,
+        LiveOutputStream::Stdout,
         b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\nsecond\nthird\nfourth\nfifth\n",
     );
     let first_paint_len = writer.0.lock().unwrap().len();
@@ -1117,7 +1117,7 @@ fn width_shrink_erases_the_reflowed_physical_frame_without_stale_rows() {
     );
 
     *geometry.lock().unwrap() = (8, 5);
-    renderer.write(1, ToolOutputStream::Stdout, b"sixth\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"sixth\n");
     screen.apply(&writer.0.lock().unwrap()[first_paint_len..]);
 
     assert_eq!(screen.nonempty_rows(), renderer.snapshot_lines());
@@ -1143,7 +1143,7 @@ fn finish_rechecks_geometry_even_without_another_output_chunk() {
     )
     .unwrap();
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"a\nb\nc\nd\ne\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"a\nb\nc\nd\ne\n");
     let before_finish = calls.load(Ordering::Relaxed);
     *geometry.lock().unwrap() = (8, 5);
 
@@ -1168,7 +1168,7 @@ fn boundary_control_expands_to_available_rows_and_collapses_again() {
     renderer.start(1);
     renderer.write(
         1,
-        ToolOutputStream::Stdout,
+        LiveOutputStream::Stdout,
         b"first\nsecond\nthird\nfourth\nfifth\nsixth\n",
     );
 
@@ -1211,7 +1211,7 @@ fn toggle_survives_transient_model_lock_contention() {
     renderer.start(1);
     renderer.write(
         1,
-        ToolOutputStream::Stdout,
+        LiveOutputStream::Stdout,
         b"first\nsecond\nthird\nfourth\n",
     );
 
@@ -1396,7 +1396,7 @@ mod completed {
             false,
         ));
         renderer.start(3);
-        renderer.write(3, ToolOutputStream::Stdout, b"live-line\n");
+        renderer.write(3, LiveOutputStream::Stdout, b"live-line\n");
 
         assert_eq!(renderer.render_completed("intruder\n", 80, 3), 0);
         assert!(
@@ -1462,7 +1462,7 @@ mod completed {
             false,
         ));
         renderer.start(5);
-        renderer.write(5, ToolOutputStream::Stdout, b"live-line\n");
+        renderer.write(5, LiveOutputStream::Stdout, b"live-line\n");
 
         renderer.discard();
         assert!(
@@ -1503,7 +1503,7 @@ mod completed {
             false,
         ));
         renderer.start(4);
-        renderer.write(4, ToolOutputStream::Stdout, b"live\n");
+        renderer.write(4, LiveOutputStream::Stdout, b"live\n");
         renderer.finish(4);
 
         assert!(renderer.render_completed("done-1\ndone-2\n", 80, 3) > 0);
@@ -1540,7 +1540,7 @@ fn height_only_shrink(repaint: bool) {
         term.print(&format!("transcript-{row}\r\n"));
     }
     renderer.start(1);
-    renderer.write(1, ToolOutputStream::Stdout, b"old frame\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"old frame\n");
     let place = renderer
         .output
         .lock()
@@ -1561,7 +1561,7 @@ fn height_only_shrink(repaint: bool) {
     }
     *geometry.lock().unwrap() = (80, 20);
     if repaint {
-        renderer.write(1, ToolOutputStream::Stdout, b"new frame\n");
+        renderer.write(1, LiveOutputStream::Stdout, b"new frame\n");
         let place = renderer
             .output
             .lock()
@@ -1622,7 +1622,7 @@ fn refused_resize_retries_on_the_next_tick(completed: bool) {
         super::COMPLETED_GENERATION
     } else {
         renderer.start(1);
-        renderer.write(1, ToolOutputStream::Stdout, b"retained output\n");
+        renderer.write(1, LiveOutputStream::Stdout, b"retained output\n");
         1
     };
     for columns in [12, 80] {
@@ -1768,7 +1768,7 @@ fn partial_line_full_expand(abandon: bool) {
     let content = (0..25)
         .map(|i| format!("content-{i}\n"))
         .collect::<String>();
-    renderer.write(1, ToolOutputStream::Stdout, content.as_bytes());
+    renderer.write(1, LiveOutputStream::Stdout, content.as_bytes());
     let (wanted, place) = grants.lock().unwrap()[0];
     assert_eq!(
         (
@@ -1787,7 +1787,7 @@ fn partial_line_full_expand(abandon: bool) {
     );
     assert_eq!(term.all_rows(), transcript);
     assert!(renderer.output.lock().unwrap().frame.is_none());
-    renderer.write(1, ToolOutputStream::Stdout, b"another chunk\n");
+    renderer.write(1, LiveOutputStream::Stdout, b"another chunk\n");
     assert_eq!(
         term.bytes(),
         before,
@@ -1810,7 +1810,7 @@ fn partial_line_full_expand(abandon: bool) {
 
     // A collapsed next generation fits and paints/parks wholly inside its grant.
     renderer.start(2);
-    renderer.write(2, ToolOutputStream::Stdout, content.as_bytes());
+    renderer.write(2, LiveOutputStream::Stdout, content.as_bytes());
     let output = renderer.output.lock().unwrap();
     let frame = output.frame.as_ref().unwrap();
     assert_eq!((frame.place.top, frame.place.height), (6, 6));
@@ -1864,3 +1864,5 @@ fn partial_line_full_expand_refusal_preserves_finish() {
 fn partial_line_full_expand_refusal_preserves_abandon() {
     partial_line_full_expand(true);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

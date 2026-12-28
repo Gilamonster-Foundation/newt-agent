@@ -39,6 +39,7 @@ use crossterm::style::Color as CtColor;
 pub mod arbiter;
 pub mod caps;
 pub mod frames;
+pub mod input;
 mod modal;
 /// D2a (#1864): the terminal renderer for `crate::progress`. Present and
 /// tested, deliberately NOT wired — dual-publish keeps the old path
@@ -260,3 +261,5 @@ mod tests {
         assert_eq!(f.ellipsis, "…");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

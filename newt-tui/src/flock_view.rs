@@ -141,7 +141,12 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     pub(crate) struct Fake {
-        pub(crate) held: Mutex<Vec<(Member, UnboundedReceiver<String>)>>,
+        pub(crate) held: Mutex<
+            Vec<(
+                Member,
+                UnboundedReceiver<newt_core::agentic::flock::Delivery>,
+            )>,
+        >,
     }
     impl FlockLauncher for Fake {
         fn launch(
@@ -149,7 +154,7 @@ pub(crate) mod tests {
             _: &str,
             member: Member,
             _: &MemberAuthority,
-        ) -> Result<UnboundedSender<String>, String> {
+        ) -> Result<UnboundedSender<newt_core::agentic::flock::Delivery>, String> {
             let (tx, rx) = unbounded_channel();
             self.held.lock().unwrap().push((member, rx));
             Ok(tx)
@@ -200,7 +205,10 @@ pub(crate) mod tests {
         let intro = switch.switch_in(&roster, id);
         assert!(intro[0].contains("typing to a"));
         assert_eq!(switch.route(Some(&flock), "hello"), Routed::Sent);
-        assert_eq!(fake.held.lock().unwrap()[0].1.try_recv().unwrap(), "hello");
+        assert_eq!(
+            fake.held.lock().unwrap()[0].1.try_recv().unwrap().text(),
+            "hello"
+        );
         assert!(switch.switch_out().unwrap().contains("a keeps running"));
         assert_eq!(switch.route(Some(&flock), "hi"), Routed::Main);
         assert!(fake.held.lock().unwrap()[0].1.try_recv().is_err());
@@ -222,7 +230,7 @@ pub(crate) mod tests {
         assert!(fake.held.lock().unwrap()[0].1.try_recv().is_err());
         assert_eq!(switch.route(Some(&flock), "plain words"), Routed::Sent);
         assert_eq!(
-            fake.held.lock().unwrap()[0].1.try_recv().unwrap(),
+            fake.held.lock().unwrap()[0].1.try_recv().unwrap().text(),
             "plain words"
         );
         assert_eq!(switch.name(), Some("a"), "still switched in");

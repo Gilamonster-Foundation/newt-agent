@@ -66,6 +66,15 @@ fn previewed_tools(transcript: &str) -> Vec<String> {
 }
 
 async fn session(extra_config: &str, script: &str) -> Session {
+    session_with_tools(extra_config, script, None).await
+}
+
+async fn session_with_tools(
+    extra_config: &str,
+    script: &str,
+    reviewed_preset: Option<&str>,
+) -> Session {
+    let preset = reviewed_preset.unwrap_or("workspace_edit");
     let root = common::isolated_root();
     let config_dir = root.path().join(".newt");
     std::fs::DirBuilder::new()
@@ -113,7 +122,7 @@ api = "chat_completions"
 [tui]
 max_tool_rounds = 2
 [tui.permissions]
-preset = "workspace_edit"
+preset = "{preset}"
 net = []
 prompt = false
 [memory]
@@ -134,6 +143,9 @@ scheduled = true
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
     common::isolate(&mut cmd, root.path());
+    if reviewed_preset.is_some() {
+        cmd.env("NEWT_USER_TOOLS", "reviewed");
+    }
     cmd.arg("--config-dir")
         .arg(&config_dir)
         .arg("--config")
@@ -224,6 +236,24 @@ fn assert_parity(s: &Session) {
     );
     // The preview never sends: only the task turn reaches the server.
     assert_eq!(s.requests_before_task, 0, "{}", s.transcript);
+}
+
+/// #2955. Omitting the session permissions from the preview lost the
+/// reviewed specialist even when the next request could delegate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewed_specialist_preview_uses_session_permissions() {
+    if !newt_core::confined_exec::kernel_fs_fence_available() {
+        return;
+    }
+    for (preset, allowed) in [("workspace_dev", true), ("workspace_edit", false)] {
+        let s = session_with_tools("", "/context request", Some(preset)).await;
+        assert_eq!(
+            s.sent_tools.iter().any(|name| name == "spawn_agent"),
+            allowed,
+            "{preset}"
+        );
+        assert_parity(&s);
+    }
 }
 
 /// Plan mode narrows an action-shaped turn to the read-only catalog; the
@@ -350,4 +380,4 @@ async fn context_browser_reads_an_actual_send_and_discard_is_immediate() {
     assert!(viewer.contains("\"parameters\""));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:12 EST | Date: 2026-12-27

@@ -16,8 +16,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4", features = ["derive"] }
-dirs = "6.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.0"
 tracing = "0.1"
+
+# Keep platform-specific home discovery, including the Windows profile folder.
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
+dirs = "6.0"
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:40 EST | Date: 2026-12-27

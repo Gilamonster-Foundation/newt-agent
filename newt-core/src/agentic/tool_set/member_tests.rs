@@ -26,6 +26,7 @@ fn derive_with(exposure: &ExposureSettings) -> (Value, HiddenTools) {
             scheduled: true,
             devops: true,
             herdr: true,
+            herding: true,
             operating_mode: true,
             plan_mode: true,
             plan_mode_active: false,
@@ -89,6 +90,30 @@ fn a_reviewer_is_not_shown_the_tools_that_write() {
         assert!(!shown.iter().any(|n| n == tool), "reviewer sees {tool}");
     }
     assert!(shown.iter().any(|n| n == "read_file"), "{shown:?}");
+}
+
+/// #3746. The lead gets a host tool. Coder and reviewer members never get
+/// its schema, including when discovery would otherwise reveal more tools.
+#[test]
+fn herding_is_absent_from_member_context_and_requires_the_lead_host() {
+    let controller = Advertise {
+        herding: true,
+        ..Advertise::default()
+    };
+    assert!(
+        names(&derive_for(controller, &ExposureSettings::default()).0)
+            .iter()
+            .any(|t| t == "herding")
+    );
+    for (_, profile, review) in seats() {
+        let (exposure, _) = member(&profile, review);
+        for contacts in [controller, Advertise::default()] {
+            let (shown, hidden) = derive_for(contacts, &exposure);
+            assert!(!names(&shown).iter().any(|t| t == "herding"));
+            assert!(!hidden.is_hidden("herding"));
+            assert!(hidden.is_operator_hidden("herding"));
+        }
+    }
 }
 
 /// Surface matches authority and the role's list: over the whole catalog, a
@@ -251,4 +276,4 @@ fn herdr_panes_is_offered_only_when_the_host_has_it() {
     assert!(has(on));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27

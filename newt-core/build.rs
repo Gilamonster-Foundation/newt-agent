@@ -38,6 +38,12 @@ fn watch(path: &Path) {
 }
 
 fn main() {
+    // The workspace fork reports support through its links metadata.
+    // Published crates can still use stock crossterm with legacy keys.
+    println!("cargo:rustc-check-cfg=cfg(crossterm_keyboard_query)");
+    if std::env::var_os("DEP_CROSSTERM_NEWT_FORK_KEYBOARD_QUERY").is_some() {
+        println!("cargo:rustc-cfg=crossterm_keyboard_query");
+    }
     println!("cargo:rerun-if-env-changed=NEWT_BUILD_GIT_COMMIT");
 
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
@@ -93,3 +99,5 @@ fn main() {
     println!("cargo:rustc-env=NEWT_BUILD_SOURCE_ID={source_id}");
     println!("cargo:rustc-env=NEWT_BUILD_VERSION={package_version} ({source_id})");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:03 EST | Date: 2026-12-26
