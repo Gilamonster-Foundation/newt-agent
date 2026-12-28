@@ -151,6 +151,7 @@ pub mod reasoning;
 mod redact;
 pub mod runbook_setup;
 pub use redact::redact_secrets;
+pub mod project_caveats;
 pub mod responses_wire;
 pub mod retry;
 /// #1030 node evaluators: Task/Plan done-ness from objective git state.
@@ -446,4 +447,4 @@ mod test_chat_ctx {
     include!("../tests/support/chat_ctx.rs");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
