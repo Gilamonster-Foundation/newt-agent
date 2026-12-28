@@ -12,7 +12,12 @@ use std::time::Duration;
 pub(crate) fn approved_test_checkout() -> ApprovedCheckout {
     ApprovedCheckout {
         plan: Box::default(),
-        host: Arc::new(Host::default()),
+        scoped: None,
+        default_check: None,
+        host: Arc::new(Host {
+            default: Mutex::new(Some("just test --lib")),
+            ..Host::default()
+        }),
         anchor: "approved-anchor".into(),
         start: "approved-start".into(),
     }
@@ -30,6 +35,10 @@ fn roster() -> Arc<Roster> {
 /// member running without a clock.
 #[derive(Default)]
 struct Host {
+    /// A plan can bind a different checkout with its own default command.
+    bound: Option<Arc<Self>>,
+    default: Mutex<Option<&'static str>>,
+    checks: Mutex<Vec<String>>,
     hang: bool,
     no_change: Vec<usize>,
     diffs: Mutex<Vec<String>>,
@@ -57,6 +66,18 @@ impl MemberHost for Host {
         let mut diffs = self.diffs.lock().unwrap();
         diffs.push(String::new());
         Ok((diffs.len() - 1).to_string())
+    }
+    fn check_files(
+        &self,
+        _: &str,
+        files: &newt_core::agentic::shepherd::MemberWrites,
+    ) -> Result<(), String> {
+        // The fixture worktree has exactly one editable file, f.
+        if files.paths().eq(["f"]) {
+            Ok(())
+        } else {
+            Err("unknown file".into())
+        }
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
         self.routes.lock().unwrap().push((
@@ -95,9 +116,10 @@ impl MemberHost for Host {
         }
     }
     fn default_check(&self) -> Option<String> {
-        None
+        self.default.lock().unwrap().take().map(str::to_owned)
     }
-    async fn check(&self, _workspace: &str, _command: &str, _run: &Roster) -> CheckRun {
+    async fn check(&self, _workspace: &str, command: &str, _run: &Roster) -> CheckRun {
+        self.checks.lock().unwrap().push(command.to_owned());
         CheckRun {
             exit: Some(0),
             output: String::new(),
@@ -136,7 +158,7 @@ impl MemberHost for Host {
         _: &Caveats,
     ) -> Result<(Arc<dyn MemberHost>, String), String> {
         Ok((
-            self,
+            self.bound.clone().unwrap_or(self),
             plan.base_ref
                 .clone()
                 .unwrap_or_else(|| "original".to_owned()),
@@ -185,18 +207,13 @@ fn deps<'a>(
     cancel: &'a AtomicBool,
 ) -> ShepherdDeps<'a> {
     ShepherdDeps {
+        recording: None,
         approved_plan: Box::new(ledger.snapshot()),
+        scoped: None,
         start_commit: None,
         host: Arc::new(Host {
             hang,
-            no_change: Vec::new(),
-            diffs: Mutex::default(),
-            opened: Mutex::default(),
-            checkout: Vec::new(),
-            tasks: Mutex::default(),
-            task_error: None,
-            task_kept: None,
-            routes: Mutex::default(),
+            ..Host::default()
         }),
         roles: Roles::bundled(),
         role_dir: None,
@@ -451,17 +468,7 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
         ("Extract c.rs", StepStatus::Todo),
     ]);
     let cancel = AtomicBool::new(false);
-    let host = Arc::new(Host {
-        hang: false,
-        no_change: Vec::new(),
-        diffs: Mutex::default(),
-        opened: Mutex::default(),
-        checkout: Vec::new(),
-        tasks: Mutex::default(),
-        task_error: None,
-        task_kept: None,
-        routes: Mutex::default(),
-    });
+    let host = Arc::new(Host::default());
     let on_host = |host: &Arc<Host>| {
         let mut deps = deps(false, &roster, &ledger, &cancel);
         deps.host = Arc::clone(host) as Arc<dyn MemberHost>;
@@ -512,15 +519,8 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
     let ledger = ledger(&[("Extract b.rs", StepStatus::Active)]);
     let cancel = AtomicBool::new(false);
     let host = Arc::new(Host {
-        hang: false,
-        no_change: Vec::new(),
-        diffs: Mutex::default(),
-        opened: Mutex::default(),
         checkout: vec!["c0"],
-        tasks: Mutex::default(),
-        task_error: None,
-        task_kept: None,
-        routes: Mutex::default(),
+        ..Host::default()
     });
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
@@ -535,6 +535,7 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
         &newt_core::TurnPromptContext::ephemeral_operator("conv-1", "continue", "continue"),
         &Caveats::top(),
         Some(&stopped),
+        &Roles::bundled().coder,
     )
     .unwrap();
     assert_eq!(approved.anchor, "original");
@@ -820,15 +821,8 @@ fn on_host<'a>(
 
 fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
     Arc::new(Host {
-        hang: false,
-        no_change: Vec::new(),
-        diffs: Mutex::default(),
-        opened: Mutex::default(),
-        checkout: Vec::new(),
-        tasks: Mutex::default(),
         task_error,
-        task_kept: None,
-        routes: Mutex::default(),
+        ..Host::default()
     })
 }
 
@@ -1708,4 +1702,189 @@ async fn edited_check_after_approval_requires_another_decision() {
     assert_eq!(changed, ledger.snapshot());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+fn scoped_plan() -> PlanSnapshot {
+    let mut plan = ledger(&[
+        ("Earlier", StepStatus::Done),
+        ("Update f", StepStatus::Active),
+        ("Open a PR", StepStatus::Todo),
+        ("Finish f", StepStatus::Todo),
+        ("Polish f", StepStatus::Todo),
+    ])
+    .snapshot();
+    plan.target_paths =
+        Some(newt_core::agentic::shepherd::MemberWrites::new(["f".into()]).unwrap());
+    plan.steps[1].verify = Some("test -f f".into());
+    plan.steps[3].verify = Some("   ".into());
+    plan
+}
+
+fn scoped_checkout(plan: &PlanSnapshot, bound: Arc<Host>) -> Result<ApprovedCheckout, String> {
+    let session = Arc::new(Host {
+        bound: Some(bound),
+        default: Mutex::new(Some("wrong checkout")),
+        ..Host::default()
+    });
+    checkout_for_approval(
+        session,
+        std::path::Path::new("/ws"),
+        plan,
+        &newt_core::TurnPromptContext::ephemeral_operator("conv", "edit f", "edit f"),
+        &Caveats::top(),
+        None,
+        &Roles::bundled().coder,
+    )
+}
+
+/// #3834. Missing or blank checks on a later member step must stop the
+/// whole coding plan before the first member or any approval can start.
+#[test]
+fn scoped_coding_needs_checks_for_every_open_edit() {
+    for default in [None, Some("  ")] {
+        let plan = scoped_plan();
+        let host = Arc::new(Host {
+            default: Mutex::new(default),
+            ..Host::default()
+        });
+        let Err(error) = scoped_checkout(&plan, host.clone()) else {
+            panic!("missing check");
+        };
+        assert!(error.contains("verify") && error.contains('4'), "{error}");
+        assert!(host.opened.lock().unwrap().is_empty());
+    }
+}
+
+/// #3834. A repository default used to be resolved at launch. The same
+/// command must be used for every missing check even if it later changes.
+#[tokio::test(start_paused = true)]
+async fn scoped_coding_uses_the_bound_default_once_and_keeps_explicit_checks() {
+    let plan = scoped_plan();
+    let ledger = SessionStepLedger::default();
+    ledger.restore(&plan);
+    let host = Arc::new(Host {
+        default: Mutex::new(Some("just test f")),
+        ..Host::default()
+    });
+    let approved = scoped_checkout(&plan, host.clone()).unwrap();
+    assert!(host.default.lock().unwrap().is_none());
+    *host.default.lock().unwrap() = Some("different check");
+    let roster = roster();
+    let cancel = AtomicBool::new(false);
+    let mut settings = deps(false, &roster, &ledger, &cancel);
+    settings.host = approved.host;
+    settings.approved_plan = approved.plan;
+    settings.scoped = approved.scoped;
+    settings.checks_approved = true;
+    let end = drive(settings, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.notice.contains("3 step(s) landed"), "{}", end.notice);
+    assert_eq!(
+        *host.checks.lock().unwrap(),
+        ["test -f f", "just test f", "just test f"]
+    );
+    assert_eq!(*host.default.lock().unwrap(), Some("different check"));
+}
+
+/// #3834. Resolving a default must not hide a change to the submitted plan,
+/// even when the new text is identical to the default the operator saw.
+#[tokio::test(start_paused = true)]
+async fn scoped_coding_still_invalidates_a_changed_ledger() {
+    let mut plan = scoped_plan();
+    let host = Arc::new(Host {
+        default: Mutex::new(Some("just check")),
+        ..Host::default()
+    });
+    let approved = scoped_checkout(&plan, host.clone()).unwrap();
+    let ledger = SessionStepLedger::default();
+    plan.steps[4].verify = Some("just check".into());
+    ledger.restore(&plan);
+    let roster = roster();
+    let cancel = AtomicBool::new(false);
+    let mut settings = deps(false, &roster, &ledger, &cancel);
+    settings.host = approved.host;
+    settings.approved_plan = approved.plan;
+    settings.scoped = approved.scoped;
+    settings.checks_approved = true;
+    let end = drive(settings, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.notice.contains("changed after approval"));
+    assert!(host.opened.lock().unwrap().is_empty());
+}
+
+/// #3834. A report can be read-only, and a repository default cannot
+/// replace the specific check required by either half of a TDD pair.
+#[test]
+fn scoped_coding_leaves_findings_and_tdd_checks_alone() {
+    let mut plan = scoped_plan();
+    plan.steps[1] = Step::new("Inspect f", StepStatus::Active);
+    plan.steps[3].role = Some("tdd-red".into());
+    plan.steps[4].role = Some("tdd-green".into());
+    let host = Arc::new(Host {
+        default: Mutex::new(Some("just check")),
+        ..Host::default()
+    });
+    let approved = scoped_checkout(&plan, host).unwrap();
+    let members = approved.scoped.unwrap();
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().all(|step| step.verify.is_none()));
+}
+
+/// #3834. A completed trial used to disappear from the chat. Retain the exact
+/// reviewed diff, keep missing member inputs explicit and never dispatch again.
+#[tokio::test(start_paused = true)]
+async fn recorded_results_reopen_without_replaying_the_trial() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Edit a.rs", StepStatus::Active),
+        ("Edit b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let history = newt_core::agentic::context_history::ContextHistory::default();
+    let mut settings = deps(false, &roster, &ledger, &cancel);
+    settings.recording = Some(history.clone());
+    let end = drive(settings, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.consult.is_none());
+    let before = ledger.snapshot();
+    let first = history.result(Some(1)).unwrap().text;
+    assert!(first.contains("diff --git a/f b/f\n+x"), "{first}");
+    assert!(first.contains("Reviewer · complete"), "{first}");
+    assert!(first.contains("coder input missing"), "{first}");
+    assert!(first.contains("reviewer input missing"), "{first}");
+    assert!(first.contains("No check recorded"), "{first}");
+    assert_ne!(history.result(None).unwrap().text, first);
+    assert_eq!(history.result(Some(1)).unwrap().text, first);
+    assert!(history.result(Some(3)).is_err());
+    assert_eq!(before, ledger.snapshot());
+}
+
+/// #3834. A file assignment with all steps done used to seed a fresh acting
+/// turn in the main checkout. Both runs still owe the operator a receipt.
+#[tokio::test(start_paused = true)]
+async fn scoped_success_ends_at_the_receipt_and_unrestricted_success_keeps_its_turn() {
+    for (scoped, remaining) in [(true, false), (false, false), (true, true)] {
+        let roster = roster();
+        let mut steps = vec![("Update f", StepStatus::Active)];
+        if remaining {
+            steps.push(("Open a PR", StepStatus::Todo));
+        }
+        let ledger = ledger(&steps);
+        let mut approved = ledger.snapshot();
+        approved.steps[0].verify = Some("test -f f".into());
+        if scoped {
+            approved.target_paths =
+                Some(newt_core::agentic::shepherd::MemberWrites::new(["f".into()]).unwrap());
+        }
+        ledger.restore(&approved);
+        let cancel = AtomicBool::new(false);
+        let mut settings = deps(false, &roster, &ledger, &cancel);
+        settings.checks_approved = true;
+        let end = drive(settings, &Caveats::top(), &mut |_| {}).await;
+        assert!(end.notice.contains("1 step(s) landed"), "{}", end.notice);
+        assert_eq!(ledger.snapshot().steps[0].status, StepStatus::Done);
+        assert!(end.consult.is_none());
+        assert_eq!(
+            end.then.is_none(),
+            scoped && !remaining,
+            "a finished scoped task owes no acting turn"
+        );
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:21 EST | Date: 2026-12-27
