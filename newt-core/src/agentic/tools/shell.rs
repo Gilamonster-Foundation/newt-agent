@@ -2077,6 +2077,17 @@ async fn exec_bridled(
                     if let Some(requests) =
                         exec_denial_requests(&envelope).or_else(|| net_denial_requests(&envelope))
                     {
+                        // Replay depends on what failed before any approval.
+                        // The host may need to ask for a different executable
+                        // to run that same command through the broker.
+                        let replay_safe =
+                            no_command_ran || requests_are_replay_safe(&requests, cmd);
+                        #[cfg(target_os = "macos")]
+                        let requests = if command_broker.is_some() {
+                            git_approval_requests(requests)
+                        } else {
+                            requests
+                        };
                         let script = review
                             .as_ref()
                             .filter(|(interpreter, _)| {
@@ -2135,7 +2146,7 @@ async fn exec_bridled(
                             // A preflight refusal ran no stage, even in a pipeline.
                             // Execute once with the widened invocation so an unused
                             // parent allow-once grant is not lost on a later retry.
-                            if !no_command_ran && !requests_are_replay_safe(&requests, cmd) {
+                            if !replay_safe {
                                 if requests
                                     .iter()
                                     .all(|request| request.kind == DenialKind::Exec)
@@ -4158,6 +4169,20 @@ pub(super) fn exec_denial_requests(envelope: &serde_json::Value) -> Option<Vec<P
     exec_denial_requests_with(envelope, std::path::Path::is_file)
 }
 
+/// #3780. A one-shot grant for Apple's locator cannot run the actual
+/// Git. Show the operator the resolved image, never a bare name or a
+/// second implicit grant. Leave the original denial in the journal.
+#[cfg(all(feature = "confine", target_os = "macos"))]
+fn git_approval_requests(mut requests: Vec<PermissionRequest>) -> Vec<PermissionRequest> {
+    for request in requests.iter_mut().filter(|r| r.kind == DenialKind::Exec) {
+        if let Some(image) = crate::native_git_broker::git_approval_image(&request.target) {
+            request.target = image;
+            request.reason = "Run the selected developer tool for /usr/bin/git".into();
+        }
+    }
+    requests
+}
+
 /// Is `target` a path at which no program exists? A grant of it cannot make it
 /// run, so no operator is ever asked for one. A bare name is resolved at exec
 /// time and is never "missing" here. `is_file` is the filesystem, injected.
@@ -4819,4 +4844,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:18 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:05 EST | Date: 2026-12-27
