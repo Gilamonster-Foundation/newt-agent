@@ -99,6 +99,8 @@ pub use executor_off::{
     ConstrainedExecutor,
 };
 #[cfg(feature = "confine")]
+pub use sandbox_policy::child_network_policy;
+#[cfg(feature = "confine")]
 pub(crate) use sandbox_policy::runtime_sandbox_policy;
 
 /// The trust class of the code being executed — the axis that decides how hard
@@ -880,4 +882,4 @@ mod tests;
 #[path = "confined_exec_git_tests.rs"]
 mod git_read_race_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
