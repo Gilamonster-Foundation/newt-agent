@@ -113,6 +113,40 @@ fn prompt_selection_uses_editor_cells_and_preserves_literal_characters() {
     assert_eq!(copy(8, 11, ys[0]), Copy("cafe\u{301}".into()));
 }
 
+/// A multiplexer may return its scrollbar column on the alternate screen.
+/// The first prompt was published there at 103 columns, then displayed on
+/// the 102-column primary. Reopening history on every resize copied the
+/// last line of the pinned header over the conversation.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_prompt_that_fits_both_screens_does_not_reopen_the_reader() {
+    use crate::completed_spill::CompletedSpillArchive;
+    let (mut s, _) = screen_with_block(103, 57, 53, 4, &[], (0, 55));
+    let mut session = Session::framed(true);
+    let archive = Arc::new(CompletedSpillArchive::default());
+    let history = archive.enable_history();
+    session.set_history(history.clone());
+    session.transition(Phase::Ready);
+    session.measure(103, 57, 3);
+    session.finished_lines();
+    history.prompt(&"worktree ".repeat(27), || true);
+    s.commit_session(&mut session, "test").unwrap();
+    assert_eq!(s.scrollback.documents[0].original_width, 102);
+    assert_eq!(s.tail.len(), 3);
+    s.tail.push_back(vec![b'x'; 102]);
+    for (cols, reader) in [(103, true), (102, false)] {
+        s.cols = cols;
+        s.scrollback.active = reader;
+        assert!(!s.overflows(45), "short transcript at {cols}");
+        assert!(!s.overflows(4), "four rows fit at {cols}");
+        assert!(s.overflows(3), "the last row needs history");
+    }
+    for cols in [101, 104] {
+        s.cols = cols;
+        assert!(s.overflows(45), "reflow at {cols}");
+    }
+}
+
 /// #3859. A report can be the first thing that needs the scrollbar.
 /// Fit its rules and wide cells to the actual content area on that frame.
 #[test]

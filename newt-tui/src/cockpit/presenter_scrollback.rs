@@ -221,19 +221,23 @@ impl<W: Write> Screen<W> {
             .map(|(_, entry)| entry)
     }
 
-    /// Count only far enough back to decide whether the current layout
-    /// needs a rail. Reserve its column without clipping wide characters.
+    /// Count only far enough back to decide whether the transcript fits.
     fn overflows(&self, height: u16) -> bool {
         if self.showing_command(height) {
             return false;
         }
-        // A widened pane can fit the original rows, but only the reader
-        // can repaint the document using the newly available columns.
+        // The primary screen can use every column. Only the reader draws
+        // a rail. Herdr gives us one more column on the alternate screen,
+        // so subtracting one on both screens could flip them on every resize.
+        let cols = usize::from(self.cols);
+        let width = cols - usize::from(self.scrollback.active);
+        // Published rows may already leave room for the rail. Reflow if
+        // they no longer fit or the reader could show a wider document.
         if self
             .scrollback
             .documents
             .iter()
-            .any(|doc| doc.original_width != usize::from(self.cols - 1))
+            .any(|doc| !(cols - 1..=width).contains(&doc.original_width))
         {
             return true;
         }
@@ -249,7 +253,7 @@ impl<W: Write> Screen<W> {
             .chain(&self.covered)
             .rev()
         {
-            let n = wrap_row(row, usize::from(self.cols - 1)).len();
+            let n = wrap_row(row, width).len();
             if n > available {
                 return true;
             }

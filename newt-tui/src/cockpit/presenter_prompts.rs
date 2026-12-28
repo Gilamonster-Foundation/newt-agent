@@ -10,6 +10,7 @@ use std::sync::mpsc::sync_channel;
 /// #3806. Scrolling back must keep the earlier disclosure clickable,
 /// even when more recent prompts have the same two preview lines.
 /// #3781. Ground the activity-row transitions against a mounted editor.
+/// Ground the two-screen prompt fit test in a real PTY resize while waiting.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_prompts_plan_and_draft_keep_separate_focus() {
@@ -787,8 +788,14 @@ pub(crate) fn rich_prompts_case() {
     assert!(paint(&mut p).contains("working…"));
     p.show(b"warning: using a summarizer override\r\n\x1b[0m")
         .unwrap();
+    // The host reclaims its scrollbar column after the first submission.
+    // A short conversation must stay on the primary screen across ticks.
+    assert_eq!(p.screen.scrollback.documents[0].original_width, 79);
+    resize(&mut p, 79, 24);
     let preparing = paint(&mut p);
+    assert!(p.screen.inspection.is_none(), "reopened the reader");
     assert!(preparing.contains("working…"), "{preparing}");
+    resize(&mut p, 80, 24);
     for (bytes, visible) in [
         ("\r\x1b[2Kwaiting for fixture", "waiting for fixture"),
         ("\r\x1b[Kfirst token", "first token"),

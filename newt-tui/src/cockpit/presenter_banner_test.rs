@@ -119,9 +119,30 @@ fn header_reclaims_padding_before_scrolling_the_next_row() {
     assert_eq!(s.padding, 0);
 }
 
+/// Returning a scrollbar column while the draft shrinks must keep the
+/// existing spacer as well as the rows the draft just gave back.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn resizing_after_submission_keeps_padding_out_of_history() {
+    let (mut s, log) = screen_with_block(103, 57, 51, 6, &[], (0, 55));
+    s.anchor_footer = true;
+    s.padding = 50;
+    s.tail.push_back(b"prompt".to_vec());
+    let mut session = Session::framed(false);
+    session.transition(Phase::Ready);
+    session.measure(103, 57, 6);
+    s.paint_banner(&session, "test", true).unwrap();
+    s.resize(102, 57, 3, 1, None).unwrap();
+    session.measure(102, 56, 3);
+    s.paint_banner(&session, "test", true).unwrap();
+    assert_eq!(s.padding, s.top - s.banner.height() - 1);
+    assert!(!log.text().contains('\n'), "archived layout rows");
+}
+
 /// Even one column of width change used to turn every unused layout row
 /// into a blank line in the shell's history. Exercise the primary path
-/// with mouse reporting disabled, in both header modes.
+/// with mouse reporting disabled, in both header modes. Ground the padding
+/// calculation above by shrinking the draft when the column is taken back.
 #[test]
 #[serial_test::serial(tty_arbiter)]
 #[ignore = "real tmux terminal; weekly/release real-resource tier"]
@@ -151,7 +172,7 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
                 let shown = term.screen(|r| r.iter().any(|l| l.contains("draft")));
                 assert!(shown.iter().any(|l| l.contains("draft")), "{shown:?}");
                 term.tmux(&["resize-window", "-x", "81"]);
-                s.resize(81, 24, session.measure(81, 24, 3), 0, Some(s.top))
+                s.resize(81, 24, session.measure(81, 24, 5), 0, Some(s.top))
                     .unwrap();
             }
         }
@@ -163,6 +184,11 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
                 .collect(),
         )
         .unwrap();
+        term.tmux(&["resize-window", "-x", "80"]);
+        s.resize(80, 24, session.measure(80, 24, 3), 0, None)
+            .unwrap();
+        s.draw(&editor, test_chrome(), false, Some((&session, false)))
+            .unwrap();
         s.shutdown(b"done").unwrap();
         let all = term.history(|r| r.iter().any(|l| l == "done"));
         assert_eq!(

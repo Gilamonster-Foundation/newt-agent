@@ -971,7 +971,9 @@ impl<W: Write> Screen<W> {
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
             if self.anchor_footer {
-                self.padding = gap.min(self.top);
+                // Detaching the banner preserved the old spacer. The
+                // shorter draft adds rows to it on this same resize.
+                self.padding = self.padding.saturating_add(gap).min(self.top);
             }
             self.clip_visible(old_top);
             if !self.anchor_footer {
