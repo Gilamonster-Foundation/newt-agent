@@ -4007,6 +4007,7 @@ async fn execute_authorized_tool(
         step_ledger,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -4641,6 +4642,15 @@ async fn execute_authorized_tool(
                 None => "error: no operator-shared DevOps pane on this turn".into(),
             })
         }
+        "herding" => {
+            if args["action"] == "dispatch" && disposition != PromptDisposition::Act {
+                return host_return("error: dispatch requires an action turn".into());
+            }
+            host_return(match herding {
+                Some(call) => call(args).unwrap_or_else(|e| format!("error: {e}")),
+                None => "error: no operator-enabled herding on this turn".into(),
+            })
+        }
         "herdr_panes" => {
             if args["action"] == "execute" {
                 if let Some(denied) = super::deny::deny_check("run_command", &serde_json::json!({"command": args["text"]})) {
@@ -4834,7 +4844,7 @@ async fn execute_authorized_tool(
                     code_search.is_some(),
                     experience_store.is_some(),
                     step_ledger.is_some(),
-                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some(), herdr:herdr_panes.is_some()},
+                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some(), herdr:herdr_panes.is_some(), herding:herding.is_some()},
                     plan_mode_control.is_some(),
                     plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
                     command_budget,
@@ -7099,4 +7109,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:08 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

@@ -3379,6 +3379,7 @@ fn session_body(
     });
     apply_openai_api_env(choice.api);
     let key_path = newt_identity::default_key_path().ok();
+    let worker_feedback = crate::herding::local_feedback(workspace, ephemeral_session);
     let user_permission_config_path = newt_core::Config::user_config_path();
     let permission_config_path = crate::permissions::durable_permission_config_target(
         newt_core::Config::pinned_config_path(),
@@ -5579,6 +5580,17 @@ fn session_body(
                     interrupted_objective.as_ref(),
                     active_prompt_context.as_ref(),
                 );
+                let herd_owner =
+                    newt_core::agentic::flock::Owner::new(workspace, &active_conversation_id).ok();
+                let herd_enabled = crate::herding::enabled(
+                    &newt_core::ExposureSettings::from(cfg.tool_exposure())
+                        .for_operating_mode(active_operating_mode),
+                    crate::settings_form::shepherding() == newt_core::config::ShepherdSetting::On,
+                    terminal_owns_turn
+                        && model_input_origin.is_operator()
+                        && flock.is_some()
+                        && active_operating_mode != OperatingMode::Plan,
+                );
                 if model_input_origin.is_operator() {
                     surface.add_history(&task);
                 }
@@ -7489,6 +7501,7 @@ fn session_body(
                     };
                     let session_catalog = |plan_active,
                                            disposition,
+                                           include_lead: bool,
                                            smart_harness: Option<
                         &newt_core::agentic::smart_harness::SmartHarness,
                     >| {
@@ -7521,6 +7534,7 @@ fn session_body(
                                     scheduled: features.scheduled,
                                     devops: devops.as_ref().is_some_and(|p| p.enabled()),
                                     herdr: herdr_panes.is_some(),
+                                    herding: include_lead && herd_enabled && herd_owner.is_some(),
                                     operating_mode: active_operating_mode == OperatingMode::Auto,
                                     plan_mode: true,
                                     plan_mode_active: plan_active,
@@ -7577,6 +7591,7 @@ fn session_body(
                             let (_, catalog) = session_catalog(
                                 plan_active,
                                 intake.disposition(),
+                                false,
                                 smart.as_deref(),
                             );
                             let tools = catalog
@@ -7600,7 +7615,41 @@ fn session_body(
                             capture,
                         );
                         if let Some((name, access)) = &reply.started {
+                            if let (Some(flock), Some(owner)) = (flock.as_deref(), herd_owner) {
+                                if let Some(id) = flock.id_of(name) {
+                                    flock.bind_worker(id, owner, access);
+                                }
+                            }
                             crate::event_receipt::flock_started(name, access);
+                        }
+                        if let Some(words) = &reply.triage {
+                            if model_input_origin.is_operator() {
+                                for line in crate::herding::manage(worker_feedback.as_ref(), words)
+                                {
+                                    print_newt(&line, color, verbose);
+                                }
+                            }
+                        }
+                        if let Some(name) = &reply.review {
+                            let result = crate::herding::lead(
+                                flock.as_deref(),
+                                herd_owner,
+                                active_prompt_context.as_ref(),
+                                herd_enabled && !conversation_mode_states.plan.is_active(),
+                            )
+                            .ok_or_else(|| {
+                                "Worker review unavailable in this conversation".to_string()
+                            })
+                            .and_then(|lead| {
+                                lead.review(name, |r| {
+                                    crate::herding::review(
+                                        r,
+                                        &ask_surface,
+                                        worker_feedback.as_ref(),
+                                    )
+                                })
+                            });
+                            print_newt(&result.unwrap_or_else(|s| s), color, verbose);
                         }
                         if let Some(name) = &reply.stopped {
                             crate::event_receipt::flock_stopped(name);
@@ -7759,7 +7808,7 @@ fn session_body(
                                             decision_notes: "",
                                         },
                                     );
-                                    let (exposure, tools) = session_catalog(plan_active, disposition, None);
+                                    let (exposure, tools) = session_catalog(plan_active, disposition, true, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
@@ -11733,6 +11782,20 @@ fn session_body(
                         .lock()
                         .is_ok_and(|g| g.is_some())
                         .then_some(&herdr_call as &newt_core::agentic::DevOpsPane<'_>);
+                    let lead = crate::herding::lead(
+                        flock.as_deref(),
+                        herd_owner,
+                        active_prompt_context.as_ref(),
+                        herd_enabled,
+                    );
+                    let herd_call = |args: &serde_json::Value| {
+                        lead.as_ref().ok_or("Herding unavailable")?.call(args, |r| {
+                            crate::herding::review(r, &ask_surface, worker_feedback.as_ref())
+                        })
+                    };
+                    let herding = lead
+                        .is_some()
+                        .then_some(&herd_call as &newt_core::agentic::flock::HerdTool<'_>);
                     let operating_mode_control = (active_operating_mode == OperatingMode::Auto)
                         .then_some(
                             &turn_auto_mode_control
@@ -12024,6 +12087,7 @@ fn session_body(
                                             .map(|g| g as &dyn newt_core::agentic::GitTool),
                                         devops_pane,
                                         herdr_panes: herdr_panes_tool,
+                                        herding,
                                         operating_mode_control,
                                         plan_mode_control: Some(
                                             &conversation_mode_states.plan
@@ -12997,4 +13061,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:08 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

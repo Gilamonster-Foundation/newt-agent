@@ -197,7 +197,7 @@ struct KeepAlive(
     std::sync::Mutex<
         Vec<(
             newt_core::agentic::roster::Member,
-            tokio::sync::mpsc::UnboundedReceiver<String>,
+            tokio::sync::mpsc::UnboundedReceiver<newt_core::agentic::flock::Delivery>,
         )>,
     >,
 );
@@ -208,7 +208,8 @@ impl newt_core::agentic::flock::FlockLauncher for KeepAlive {
         _: &str,
         member: newt_core::agentic::roster::Member,
         _: &newt_core::agentic::flock::MemberAuthority,
-    ) -> Result<tokio::sync::mpsc::UnboundedSender<String>, String> {
+    ) -> Result<tokio::sync::mpsc::UnboundedSender<newt_core::agentic::flock::Delivery>, String>
+    {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         self.0.lock().unwrap().push((member, rx));
         Ok(tx)
@@ -2502,4 +2503,4 @@ fn a_panic_restores_the_real_termios_through_the_modes_guard() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:11 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26

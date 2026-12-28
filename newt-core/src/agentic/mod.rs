@@ -913,6 +913,8 @@ pub struct ChatCtx<'a> {
     pub devops_pane: Option<&'a DevOpsPane<'a>>,
     /// Shepherding inside Herdr (#3570): labelled panes the operator granted.
     pub herdr_panes: Option<&'a DevOpsPane<'a>>,
+    /// A human-enabled lead can address only workers that belong to this conversation.
+    pub herding: Option<&'a flock::HerdTool<'a>>,
     /// Session-local state behind `enter_plan_mode` / `exit_plan_mode`.
     ///
     /// The dispatcher checks this collaborator before every tool call, so
@@ -1226,6 +1228,7 @@ async fn run_chat_turn(
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -1433,6 +1436,7 @@ async fn run_chat_turn(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -3549,6 +3553,7 @@ async fn run_chat_turn(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -6568,6 +6573,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -6790,6 +6796,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -8886,6 +8893,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -9694,6 +9702,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -9943,6 +9952,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -11906,6 +11916,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -12594,6 +12605,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -12773,6 +12785,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -14071,6 +14084,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -15065,4 +15079,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:19 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:36 EST | Date: 2026-12-27

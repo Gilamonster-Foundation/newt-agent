@@ -80,6 +80,7 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) step_ledger: Option<&'a dyn agentic::scheduled::StepLedger>,
     pub(crate) devops_pane: Option<&'a agentic::DevOpsPane<'a>>,
     pub(crate) herdr_panes: Option<&'a agentic::DevOpsPane<'a>>,
+    pub(crate) herding: Option<&'a agentic::flock::HerdTool<'a>>,
     pub(crate) operating_mode_control: Option<&'a dyn agentic::OperatingModeControl>,
     pub(crate) plan_mode_control: Option<&'a dyn agentic::PlanModeControl>,
     /// #2424: where `render_report` stores its draft instead of printing it
