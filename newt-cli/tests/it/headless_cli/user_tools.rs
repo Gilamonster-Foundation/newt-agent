@@ -67,6 +67,7 @@ async fn installed_shell_tool_receives_json_and_returns_text() {
     fs::write(&config, format!("default_backend = 'fixture'\n[[backends]]\nname='fixture'\nendpoint='{}'\nmodel='fixture'\nkind='ollama'\n", server.uri())).unwrap();
     let message = root.join("message");
     fs::write(&message, "Check the sample.").unwrap();
+    let events = root.join("events.jsonl");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
     common::isolate(&mut cmd, &root);
     // The tools folder cannot itself be writable by the model.
@@ -78,6 +79,8 @@ async fn installed_shell_tool_receives_json_and_returns_text() {
         .arg(&workspace)
         .arg("--instruction-file")
         .arg(message)
+        .arg("--events")
+        .arg(&events)
         .kill_on_drop(true);
     let output = tokio::time::timeout(newt_core::test_guard::HANG_GUARD, cmd.output())
         .await
@@ -88,6 +91,9 @@ async fn installed_shell_tool_receives_json_and_returns_text() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // #2955. The installed name used to count as a hallucination even on success.
+    let report = super::solve_result_from(&events);
+    assert_eq!(report["hallucinations"], 0);
     let requests: Vec<Value> = server
         .received_requests()
         .await
@@ -108,4 +114,4 @@ async fn installed_shell_tool_receives_json_and_returns_text() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:23 EST | Date: 2026-12-27

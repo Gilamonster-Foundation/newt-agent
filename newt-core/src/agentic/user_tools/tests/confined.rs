@@ -178,7 +178,11 @@ async fn drive(review: Value) -> Vec<Value> {
         .submit("Write a specialist tool and delegate the summary.")
         .unwrap();
     let status = driver.wait().await;
-    assert!(matches!(status, TurnStatus::Completed(_)), "{status:?}");
+    let TurnStatus::Completed(outcome) = status else {
+        panic!("{status:?}");
+    };
+    // #2955. An advertised spawn_agent is a real call, even on a declined review.
+    assert_eq!(outcome.hallucinations, 0);
     server
         .received_requests()
         .await
@@ -261,4 +265,4 @@ async fn a_prose_verdict_never_distributes_the_tool() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:23 EST | Date: 2026-12-27
