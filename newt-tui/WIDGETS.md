@@ -96,8 +96,9 @@ and [#3683](https://github.com/Gilamonster-Foundation/newt-agent/issues/3683).
 
 The [slash registry](src/slash_registry.rs) is the executable inventory for
 names, aliases, retired spellings, settings fields, section actions and
-receipts. [Chat](src/chat.rs) dispatches them. Use the registry to check an
-individual spelling before adding a new shortcut.
+receipts. The [session](src/chat/session/slash.rs) routes each command to
+its handler. Check the registry for an individual spelling before adding a
+new shortcut.
 
 | Family | Top-level commands |
 | --- | --- |
@@ -122,4 +123,4 @@ and [timeline disclosures](src/cockpit/session/actions_test/landmarks.rs).
 The [terminal tests](src/interaction_view_pty_test.rs) also check resize,
 suspension, restoration and return to the draft on a real pseudo-terminal.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:39 EST | Date: 2026-12-27
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:17 EST | Date: 2026-12-27

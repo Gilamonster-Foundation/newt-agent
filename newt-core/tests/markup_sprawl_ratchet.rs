@@ -839,7 +839,7 @@ const CATEGORIES: &[Category] = &[
             // `/context show`: an indexed breakdown under "context contents
             // (freshly built):" and above a "total: N messages" summary. The
             // `[i]` index is part of each line and the total is not a row.
-            ("newt-tui/src/chat.rs", 1),
+            ("newt-tui/src/chat/session/context_commands.rs", 1),
             // Both are `/permissions` output built as a `Vec<String>` of
             // narration: a heading line, indented decision/audit rows, then
             // prose ("log: …", "to make an allow permanent, edit …"). GFM
@@ -2614,4 +2614,4 @@ fn every_category_has_a_detector_that_can_fire() {
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:59 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27

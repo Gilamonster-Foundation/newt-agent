@@ -102,15 +102,16 @@ fn the_fallback_ask_exists_for_terminal_owning_callers() {
 /// reason: the defect is a MISSING argument, which compiles fine.
 #[test]
 fn the_session_slash_call_site_passes_its_surface_seam() {
-    let chat = include_str!("../chat.rs").replace([' ', '\n'], "");
+    let chat = include_str!("../chat/session/slash.rs").replace([' ', '\n'], "");
     assert!(
         // `task` is a `&str` here since #2009 PR3 (the `/status` router
         // rewrites the line), so the needle matches with or without the
         // borrow — what this guard is actually about is the seam argument
         // below, and pinning the borrow shape would make it fail for a
         // reason it does not care about.
-        chat.contains("dispatch_slash_with_ask(task,workspace,color,verbose,")
-            && chat.contains("Some(&ask_surface),"),
+        chat.contains(
+            "dispatch_slash_with_ask(task,self.env.workspace,self.ui.color,self.ui.verbose,"
+        ) && chat.contains("Some(self.ui.ask_surface),"),
         "chat.rs must dispatch slash commands with the surface seam wired in"
     );
 
@@ -142,15 +143,15 @@ fn the_session_slash_call_site_passes_its_surface_seam() {
 /// missing ARGUMENT and therefore invisible to a type checker.
 #[test]
 fn a_panel_asks_the_surface_for_rows_before_it_draws() {
-    let chat = include_str!("../chat.rs").replace([' ', '\n'], "");
+    let chat = include_str!("../chat/session/model_panels.rs").replace([' ', '\n'], "");
     assert!(
         chat.contains(
-            "letpanel_window=surface.open_panel(PanelMode::Inline(backend_panel::PANEL_HEIGHT));"
+            "letpanel_window=self.ui.surface.open_panel(PanelMode::Inline(backend_panel::PANEL_HEIGHT));"
         ),
         "the /backend arm must ask its surface for rows"
     );
     assert!(
-        chat.contains("backend_chooser::choose(&cfg,panel_window)"),
+        chat.contains("backend_chooser::choose(&self.env.cfg,panel_window)"),
         "the window must reach the chooser, not be dropped on the floor"
     );
 
@@ -184,13 +185,13 @@ fn a_panel_asks_the_surface_for_rows_before_it_draws() {
 /// cannot quietly go missing again.
 #[test]
 fn psyche_panel_uses_the_surface_window() {
-    let chat = include_str!("../chat.rs").replace([' ', '\n'], "");
+    let chat = include_str!("../chat/session/psyche_commands.rs").replace([' ', '\n'], "");
     assert!(
         chat.contains("surface.open_panel(PanelMode::Inline(config_panel::PANEL_HEIGHT))"),
         "/psyche arm must ask its surface for rows before lending them to the panel"
     );
     assert!(
-        chat.contains("persist,panel_window,color,verbose,"),
+        chat.contains("persist,panel_window,self.ui.color,self.ui.verbose,"),
         "the window must reach run_psyche_panel, not be dropped on the floor"
     );
 
@@ -201,3 +202,5 @@ fn psyche_panel_uses_the_surface_window() {
         "config_panel::run must hand its lent window to the driver"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27

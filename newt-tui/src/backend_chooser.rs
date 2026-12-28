@@ -259,11 +259,7 @@ mod tests {
     /// path exists".
     #[test]
     fn the_chooser_is_not_assembled_anywhere_else() {
-        // Plain `include_str!`, not `production_source`: that helper requires
-        // an unindented `#[cfg(test)] mod tests {` marker to cut at, and
-        // `chat.rs` has no test module. The needles below appear nowhere in a
-        // comment, so there is nothing to cut.
-        let chat = include_str!("chat.rs");
+        let chat = crate::slash_registry::session_source();
         assert_eq!(
             chat.matches("BackendOption {").count(),
             0,
@@ -299,3 +295,5 @@ mod tests {
         assert_eq!(choice.api_key, None);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
