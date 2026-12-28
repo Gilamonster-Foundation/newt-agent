@@ -555,6 +555,10 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
                 pty.type_in(PROMPT);
                 let edited = std::fs::read_to_string(&layout)
                     .unwrap()
+                    // #3806. Startup output can already have moved the
+                    // scrolling logo into history. Pin the new label so the
+                    // reload is visible without rewriting the launch marker.
+                    .replace("pin: scroll", "pin: on_reach")
                     .replace("Opening", "Revised");
                 std::fs::write(&layout, edited).unwrap();
                 pty.type_in("\x00l");
@@ -756,4 +760,4 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:39 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:07 EST | Date: 2026-12-27
