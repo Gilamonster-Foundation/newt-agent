@@ -84,9 +84,7 @@ impl Session<'_> {
             // #3804. The presenter owns an activity row as soon as
             // it accepts input. A second partial line here would
             // become the prefix of the next warning in history.
-            if !self.ui.terminal_owns_turn {
-                print_thinking(self.ui.color);
-            }
+            let activity = print_thinking(self.ui.color && !self.ui.terminal_owns_turn);
             newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
 
             let limits = self.backend.resolve_limits(
@@ -381,9 +379,7 @@ impl Session<'_> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .totals();
-            if !self.ui.terminal_owns_turn {
-                erase_line();
-            }
+            drop(activity);
 
             let mut finish = finish::Finish {
                 env: &self.env,

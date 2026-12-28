@@ -38,6 +38,7 @@ use crossterm::style::Color as CtColor;
 
 pub mod arbiter;
 pub mod caps;
+mod first_frame;
 pub mod frames;
 pub mod input;
 mod modal;

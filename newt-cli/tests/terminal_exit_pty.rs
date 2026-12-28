@@ -300,6 +300,8 @@ net = []
 /// #3794. Run the real chat loop with a real pipe, both with and without
 /// --plain. Long input is echoed once. No Rich TUI projection may leak
 /// into a log, including the disclosure handle on the third wrapped row.
+/// #1408. Completing the turn used to erase a row even when the pipe
+/// received no activity cue. A captured reply must stay plain text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(terminal_exit_pty)]
 async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
@@ -349,12 +351,19 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
             String::from_utf8_lossy(&out.stderr)
         );
         let text = String::from_utf8(out.stdout).unwrap();
-        assert!(text.contains(&line), "{text}");
+        // #1408. Pin the exact lean echoes including the space and LF.
+        // Other output contains paths, versions and elapsed time.
+        for value in [line.as_str(), "/exit"] {
+            let echo = format!("{LEAN_READY}{value}\n");
+            assert_eq!(text.matches(echo.as_str()).count(), 1, "{text:?}");
+        }
         for expected in ["START_MARKER", "END_MARKER", "TERM_EXIT_ANSWER."] {
             assert_eq!(text.matches(expected).count(), 1, "{text}");
         }
         for excluded in [
             "newt --resume ",
+            "\x1b[K",
+            "\x1b[0K",
             "F6 history",
             "F7 plan",
             "Session ready",
