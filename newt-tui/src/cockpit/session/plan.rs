@@ -4,7 +4,17 @@ use super::{plain_cells, Entry, Item};
 use newt_core::{SessionStepLedger, StepStatus};
 use std::sync::Arc;
 
-pub(crate) struct Reader(Arc<SessionStepLedger>);
+pub(crate) struct Reader(
+    Arc<SessionStepLedger>,
+    newt_core::agentic::roster::CheckReader,
+);
+
+impl Reader {
+    pub(crate) fn with_checks(mut self, checks: newt_core::agentic::roster::CheckReader) -> Self {
+        self.1 = checks;
+        self
+    }
+}
 
 impl std::fmt::Debug for Reader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -13,7 +23,7 @@ impl std::fmt::Debug for Reader {
 }
 
 pub(crate) fn reader(ledger: Arc<SessionStepLedger>) -> Reader {
-    Reader(ledger)
+    Reader(ledger, Default::default())
 }
 
 #[derive(Default)]
@@ -22,6 +32,7 @@ pub(super) struct Plan {
     pub(super) rows: Vec<String>,
     pub(super) progress: Option<String>,
     previous: Option<(u64, Vec<StepStatus>)>,
+    pending: Option<String>,
     dismissed: bool,
     complete: bool,
 }
@@ -33,9 +44,11 @@ impl Plan {
         let Some(read) = &self.read else { return false };
         let (mount, steps) = read.0.display_plan();
         let next = (mount, steps.iter().map(|s| s.1).collect());
-        if self.previous.as_ref() == Some(&next) {
+        let pending = read.1.current();
+        if self.previous.as_ref() == Some(&next) && pending == self.pending {
             return false;
         }
+        self.pending = pending;
         let replaced = self.previous.as_ref().is_some_and(|p| p.0 != mount);
         if replaced {
             self.dismissed = false;
@@ -64,6 +77,9 @@ impl Plan {
             };
             self.rows.push(format!(" [{mark}] {label}"));
         }
+        if let Some(command) = &self.pending {
+            self.rows.insert(0, format!(" Pending check · {command}"));
+        }
         self.complete = count > 0 && count == done;
         if !self.complete {
             self.dismissed = false;
@@ -74,7 +90,7 @@ impl Plan {
             let label = format!("Plan {done}/{count} done{active}");
             let item = Item::new(&format!("plan-{mount}"), &label, "")
                 .active(!self.complete)
-                .detail("steps", count);
+                .detail("steps", self.rows.len());
             items.push(Entry::Activity(item));
         }
         self.previous = Some(next);
