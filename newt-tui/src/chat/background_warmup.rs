@@ -20,6 +20,7 @@ pub(super) fn ensure_nav_indexes(
     nav_session: &mut newt_core::NavigatorSession,
     index_status: &newt_core::IndexStatus,
     index_enabled: bool,
+    live_output: Option<std::sync::Arc<dyn newt_core::LiveOutput>>,
 ) {
     use newt_core::{gather_with_manifest, GatherCaps};
     // #3026: `[context] index = "off"` — never walk; the navigator stays on
@@ -27,6 +28,17 @@ pub(super) fn ensure_nav_indexes(
     if !index_enabled {
         return;
     }
+    // #1414. Only a foreground builder can borrow the active terminal.
+    // Background jobs must never retain a writer beyond the turn.
+    let session = newt_core::LiveOutputSession::start(live_output);
+    let report = |stage: &str| {
+        if let Some(owner) = &session {
+            owner
+                .relay()
+                .write(newt_core::LiveOutputStream::Stdout, stage.as_bytes());
+        }
+    };
+    report("Gathering source files\n");
     let api_cfg = cfg
         .context
         .as_ref()
@@ -38,15 +50,19 @@ pub(super) fn ensure_nav_indexes(
     let cuts_open = !manifest.cuts.is_empty();
     let id = index_status.index_id();
     if where_is_index.is_none() {
+        report("Indexing definitions\n");
         *where_is_index = Some(newt_core::build_where_is_index(&files, &packs, &manifest));
     }
     if nav_session.usage.is_none() {
+        report("Indexing usages\n");
         nav_session.usage = Some(newt_core::UsageIndex::build(&files, cuts_open, &id));
     }
     if nav_session.graph.is_none() {
+        report("Building the dependency graph\n");
         nav_session.graph = Some(newt_core::GraphIndex::build(&files, cuts_open, &id));
     }
     if nav_session.project.is_none() {
+        report("Reading project metadata\n");
         let root = std::path::Path::new(workspace);
         nav_session.project = newt_core::project_model::scan_project_persistent(
             root,
@@ -156,6 +172,7 @@ pub(super) fn spawn_nav_warmup(
             &mut nav,
             &index_status,
             true,
+            None,
         );
         (where_is, nav)
     });
@@ -213,3 +230,5 @@ pub(super) fn resolved_source_extensions(workspace: &str, cfg: &newt_core::Confi
 #[cfg(test)]
 #[path = "../chat_tests/background_warmup.rs"]
 mod background_warmup_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

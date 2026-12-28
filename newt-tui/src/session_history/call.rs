@@ -1,9 +1,9 @@
 //! A live call cannot write terminal bytes. The presentation worker feeds
 //! the same decoder as the spill viewer. Freeze the final frame until the
 //! dispatcher supplies the independent, authoritative result.
-use super::{summary::Label, ActionOutcome, History, ToolActivity, ToolOutputStream};
+use super::{summary::Label, ActionOutcome, History, LiveOutputStream, ToolActivity};
 use crate::spill_view::{SpillStream, SpillView};
-use newt_core::agentic::LiveToolOutput;
+use newt_core::agentic::LiveOutput;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, MutexGuard,
@@ -75,7 +75,7 @@ impl Stream {
     }
 }
 
-impl LiveToolOutput for Call {
+impl LiveOutput for Call {
     fn start(&self, generation: u64) {
         let mut state = self.stream.lock();
         if self.closed.load(Ordering::Acquire) || state.generation.is_some_and(|n| generation <= n)
@@ -90,14 +90,14 @@ impl LiveToolOutput for Call {
         };
     }
 
-    fn write(&self, generation: u64, stream: ToolOutputStream, chunk: &[u8]) {
+    fn write(&self, generation: u64, stream: LiveOutputStream, chunk: &[u8]) {
         let mut state = self.stream.lock();
         if state.generation != Some(generation) || !state.accepting {
             return;
         }
         let channel = match stream {
-            ToolOutputStream::Stdout => SpillStream::Stdout,
-            ToolOutputStream::Stderr => SpillStream::Stderr,
+            LiveOutputStream::Stdout => SpillStream::Stdout,
+            LiveOutputStream::Stderr => SpillStream::Stderr,
         };
         if let Some(view) = &mut state.live {
             view.push_stream_bytes(channel, chunk);
@@ -158,3 +158,5 @@ impl Drop for Call {
         self.complete(ActionOutcome::Interrupted, "", None);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

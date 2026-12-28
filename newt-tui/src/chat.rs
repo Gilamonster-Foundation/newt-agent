@@ -2596,24 +2596,16 @@ pub(crate) trait InputSurface {
     /// `read_line` so a `/model` switch, the latest fill, and a `/rename` are
     /// all reflected. Default no-op: only the rich surface renders it; the
     /// lean surface carries model in the prompt string (or not).
-    fn set_runtime_context(
-        &mut self,
-        _model: &str,
-        _endpoint: &str,
-        _gauge: Option<(u32, Option<u32>)>,
-        _session: &str,
-    ) {
-    }
+    fn set_runtime_context(&mut self, _view: crate::session_view::SessionView) {}
     /// Replace the harness-owned jobs whose live state the input surface may
     /// render. Default no-op keeps lean/headless output free of ephemeral UI.
     fn set_background_jobs(&mut self, _jobs: Vec<BackgroundJob>) {}
-    /// #3334: the roster whose members the rich surface lists under the
-    /// prompt. Default no-op: a plain or piped surface shows a member only as
-    /// the committed lines the session writes when it starts and ends.
-    fn set_agents(&mut self, _roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {}
-    /// #3569: the session's durable sub-agents. Default no-op: only the rich
-    /// surface can give the prompt to one.
-    fn set_flock(&mut self, _flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {}
+    /// #3334. Inspect the current members and relay operator controls.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_agents(&mut self, _members: crate::session_view::SessionMembers) {}
+    /// #3569. Only a durable member the operator selected receives text.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_flock(&mut self, _inbox: std::sync::Arc<dyn crate::session_view::MemberInbox>) {}
     /// #3772: the session's steering inbox. Default no-op: only a surface
     /// that reads the keyboard while a turn runs has anything to offer it.
     fn set_steering(&mut self, _inbox: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>) {}
@@ -3379,6 +3371,7 @@ fn session_body(
     });
     apply_openai_api_env(choice.api);
     let key_path = newt_identity::default_key_path().ok();
+    let worker_feedback = crate::herding::local_feedback(workspace, ephemeral_session);
     let user_permission_config_path = newt_core::Config::user_config_path();
     let permission_config_path = crate::permissions::durable_permission_config_target(
         newt_core::Config::pinned_config_path(),
@@ -4869,7 +4862,8 @@ fn session_body(
         }};
     }
     let roster = newt_core::agentic::roster::Roster::monotonic();
-    surface.set_agents(roster.clone());
+    #[cfg(all(unix, feature = "rich-tui"))]
+    surface.set_agents(crate::session_view::SessionMembers::new(roster.clone()));
     // #3569: durable sub-agents, where the host can confine one.
     let flock = shepherd_host
         .as_ref()
@@ -4880,6 +4874,7 @@ fn session_body(
                 launcher,
             ))
         });
+    #[cfg(all(unix, feature = "rich-tui"))]
     if let Some(flock) = &flock {
         surface.set_flock(flock.clone());
     }
@@ -5435,7 +5430,6 @@ fn session_body(
             // panic guard now live inside the surface (returned as `Fatal`).
             // Show the session cwd (its name) in the prompt — `cd` moves it.
             let cwd_display = session_cwd.to_string_lossy();
-            let prompt = prompt_str(&cwd_display, is_vi, &inf_model, footer_on);
             // Refresh the rich status header's model @ endpoint each turn (#527)
             // so a mid-session `/model` switch is reflected (no-op for lean).
             // #1671: the session NAME rides the same refresh, so the footer
@@ -5456,7 +5450,14 @@ fn session_body(
                         )
                     })
             };
-            surface.set_runtime_context(&inf_model, &inf_url, token_gauge, &session_label);
+            let view = crate::session_view::SessionView::new(
+                &inf_model,
+                &inf_url,
+                token_gauge,
+                session_label,
+            );
+            let prompt = prompt_str(&cwd_display, is_vi, &view.model, footer_on);
+            surface.set_runtime_context(view);
             // #2932: the tool profile rides the same refresh, from the same
             // resolved config the turn will read its catalog from.
             surface.set_tool_policy(cfg.tool_exposure().status_label());
@@ -5578,6 +5579,17 @@ fn session_body(
                     &task,
                     interrupted_objective.as_ref(),
                     active_prompt_context.as_ref(),
+                );
+                let herd_owner =
+                    newt_core::agentic::flock::Owner::new(workspace, &active_conversation_id).ok();
+                let herd_enabled = crate::herding::enabled(
+                    &newt_core::ExposureSettings::from(cfg.tool_exposure())
+                        .for_operating_mode(active_operating_mode),
+                    crate::settings_form::shepherding() == newt_core::config::ShepherdSetting::On,
+                    terminal_owns_turn
+                        && model_input_origin.is_operator()
+                        && flock.is_some()
+                        && active_operating_mode != OperatingMode::Plan,
                 );
                 if model_input_origin.is_operator() {
                     surface.add_history(&task);
@@ -7073,6 +7085,7 @@ fn session_body(
                                         &mut nav_session,
                                         &index_status,
                                         newt_core::config::context_index_enabled(&cfg),
+                                        None,
                                     );
                                 }
                                 let msg = handle_nav_command(
@@ -7495,6 +7508,7 @@ fn session_body(
                     };
                     let session_catalog = |plan_active,
                                            disposition,
+                                           include_lead: bool,
                                            smart_harness: Option<
                         &newt_core::agentic::smart_harness::SmartHarness,
                     >| {
@@ -7527,6 +7541,7 @@ fn session_body(
                                     scheduled: features.scheduled,
                                     devops: devops.as_ref().is_some_and(|p| p.enabled()),
                                     herdr: herdr_panes.is_some(),
+                                    herding: include_lead && herd_enabled && herd_owner.is_some(),
                                     operating_mode: active_operating_mode == OperatingMode::Auto,
                                     plan_mode: true,
                                     plan_mode_active: plan_active,
@@ -7583,6 +7598,7 @@ fn session_body(
                             let (_, catalog) = session_catalog(
                                 plan_active,
                                 intake.disposition(),
+                                false,
                                 smart.as_deref(),
                             );
                             let tools = catalog
@@ -7606,7 +7622,41 @@ fn session_body(
                             capture,
                         );
                         if let Some((name, access)) = &reply.started {
+                            if let (Some(flock), Some(owner)) = (flock.as_deref(), herd_owner) {
+                                if let Some(id) = flock.id_of(name) {
+                                    flock.bind_worker(id, owner, access);
+                                }
+                            }
                             crate::event_receipt::flock_started(name, access);
+                        }
+                        if let Some(words) = &reply.triage {
+                            if model_input_origin.is_operator() {
+                                for line in crate::herding::manage(worker_feedback.as_ref(), words)
+                                {
+                                    print_newt(&line, color, verbose);
+                                }
+                            }
+                        }
+                        if let Some(name) = &reply.review {
+                            let result = crate::herding::lead(
+                                flock.as_deref(),
+                                herd_owner,
+                                active_prompt_context.as_ref(),
+                                herd_enabled && !conversation_mode_states.plan.is_active(),
+                            )
+                            .ok_or_else(|| {
+                                "Worker review unavailable in this conversation".to_string()
+                            })
+                            .and_then(|lead| {
+                                lead.review(name, |r| {
+                                    crate::herding::review(
+                                        r,
+                                        &ask_surface,
+                                        worker_feedback.as_ref(),
+                                    )
+                                })
+                            });
+                            print_newt(&result.unwrap_or_else(|s| s), color, verbose);
                         }
                         if let Some(name) = &reply.stopped {
                             crate::event_receipt::flock_stopped(name);
@@ -7765,7 +7815,7 @@ fn session_body(
                                             decision_notes: "",
                                         },
                                     );
-                                    let (exposure, tools) = session_catalog(plan_active, disposition, None);
+                                    let (exposure, tools) = session_catalog(plan_active, disposition, true, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
@@ -11672,24 +11722,6 @@ fn session_body(
                     let mouse_tier = mouse_capable(mouse_viewport(&cfg));
                     #[cfg(not(feature = "live-spill"))]
                     let mouse_tier = false;
-                    // #1285: build the model-free where_is index once per session
-                    // (the gather is a capped, cheap structural walk — no model,
-                    // no network). The typed-verdict lookup then rides this turn.
-                    finish_nav_warmup(&rt, &mut nav_warmup, &mut where_is_index, &mut nav_session);
-                    // Iteration #3: while the warm-up is still building, do NOT
-                    // rebuild inline either — this turn rides the regex floor.
-                    if nav_warmup.is_none()
-                        && (where_is_index.is_none() || nav_session.usage.is_none())
-                    {
-                        ensure_nav_indexes(
-                            workspace,
-                            &cfg,
-                            &mut where_is_index,
-                            &mut nav_session,
-                            &index_status,
-                            newt_core::config::context_index_enabled(&cfg),
-                        );
-                    }
                     // The core sees this collaborator only in human-selected
                     // Auto. It is bound to this conversation and any model
                     // selection takes effect on a later outer turn.
@@ -11744,6 +11776,20 @@ fn session_body(
                         .lock()
                         .is_ok_and(|g| g.is_some())
                         .then_some(&herdr_call as &newt_core::agentic::DevOpsPane<'_>);
+                    let lead = crate::herding::lead(
+                        flock.as_deref(),
+                        herd_owner,
+                        active_prompt_context.as_ref(),
+                        herd_enabled,
+                    );
+                    let herd_call = |args: &serde_json::Value| {
+                        lead.as_ref().ok_or("Herding unavailable")?.call(args, |r| {
+                            crate::herding::review(r, &ask_surface, worker_feedback.as_ref())
+                        })
+                    };
+                    let herding = lead
+                        .is_some()
+                        .then_some(&herd_call as &newt_core::agentic::flock::HerdTool<'_>);
                     let operating_mode_control = (active_operating_mode == OperatingMode::Auto)
                         .then_some(
                             &turn_auto_mode_control
@@ -11777,12 +11823,42 @@ fn session_body(
                             continue 'session;
                         }
                     };
+                    #[cfg(feature = "live-spill")]
+                    let live_output = live_spill
+                        .as_ref()
+                        .map(|spill| spill.clone() as std::sync::Arc<dyn newt_core::LiveOutput>);
+                    #[cfg(not(feature = "live-spill"))]
+                    let live_output = None;
                     let response = with_live_spill_watch(
                         interruptible,
                         &turn_cancel,
                         mouse_tier,
                         spill_input,
                         || {
+                            // #1285: build the model-free where_is index once per session
+                            // (the gather is a capped, cheap structural walk — no model,
+                            // no network). The typed-verdict lookup then rides this turn.
+                            finish_nav_warmup(
+                                &rt,
+                                &mut nav_warmup,
+                                &mut where_is_index,
+                                &mut nav_session,
+                            );
+                            // Iteration #3: while the warm-up is still building, do NOT
+                            // rebuild inline either — this turn rides the regex floor.
+                            if nav_warmup.is_none()
+                                && (where_is_index.is_none() || nav_session.usage.is_none())
+                            {
+                                ensure_nav_indexes(
+                                    workspace,
+                                    &cfg,
+                                    &mut where_is_index,
+                                    &mut nav_session,
+                                    &index_status,
+                                    newt_core::config::context_index_enabled(&cfg),
+                                    live_output.clone(),
+                                );
+                            }
                             tokio::task::block_in_place(|| {
                                 let turn = chat_complete_routed(
                                     ChatCtx {
@@ -11990,13 +12066,7 @@ fn session_body(
                                         attribution: Some(&attribution_ledger),
                                         // Esc-to-interrupt flag, tripped by the watcher.
                                         cancel: Some(&*turn_cancel),
-                                        #[cfg(feature = "live-spill")]
-                                        live_tool_output: live_spill.as_ref().map(|spill| {
-                                            spill.clone()
-                                                as std::sync::Arc<dyn newt_core::LiveToolOutput>
-                                        }),
-                                        #[cfg(not(feature = "live-spill"))]
-                                        live_tool_output: None,
+                                        live_output,
                                         // #1640: Rich TUI completed spill renderer for interactive
                                         // completed tool output viewport. Only on Rich TUI + live-spill.
                                         #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
@@ -12035,6 +12105,7 @@ fn session_body(
                                             .map(|g| g as &dyn newt_core::agentic::GitTool),
                                         devops_pane,
                                         herdr_panes: herdr_panes_tool,
+                                        herding,
                                         operating_mode_control,
                                         plan_mode_control: Some(
                                             &conversation_mode_states.plan

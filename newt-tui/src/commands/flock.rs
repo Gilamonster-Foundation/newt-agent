@@ -33,6 +33,10 @@ pub(crate) struct Reply {
     pub started: Option<(String, String)>,
     /// The member this line asked to stop.
     pub stopped: Option<String>,
+    /// A dismissed model brief the operator wants to review again.
+    pub review: Option<String>,
+    /// Local feedback controls are handled only by the operator host.
+    pub triage: Option<Vec<String>>,
 }
 
 impl From<Vec<String>> for Reply {
@@ -57,6 +61,16 @@ pub(crate) fn run(
     let sub = words.next();
     if sub == Some("shepherd") {
         return vec![super::settings::shepherding_command(&format!("/{body}"))].into();
+    }
+    if sub == Some("triage") {
+        let triage: Vec<String> = words.map(str::to_owned).collect();
+        if triage == ["help"] {
+            return crate::herding::usage().into();
+        }
+        return Reply {
+            triage: Some(triage),
+            ..Reply::default()
+        };
     }
     let Some(flock) = flock else {
         return vec![
@@ -100,6 +114,10 @@ pub(crate) fn run(
                 Err(why) => vec![format!("not started: {why}")].into(),
             }
         }
+        (Some("review"), [name]) => Reply {
+            review: Some((*name).to_string()),
+            ..Reply::default()
+        },
         (Some("stop"), [name]) if flock.stop(name) => Reply {
             lines: vec![format!("asked {name} to stop")],
             stopped: Some((*name).to_string()),
@@ -107,7 +125,7 @@ pub(crate) fn run(
         },
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
-            "usage: /flock · /flock new [name] · /flock stop <name> · /flock shepherd [on|off]"
+            "usage: /flock · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
                 .into(),
         ]
         .into(),
@@ -121,7 +139,15 @@ fn list(flock: &Flock) -> Vec<String> {
     }
     members
         .iter()
-        .map(|(name, row)| format!("{} {name}  {}", row.state.glyph(), row.activity))
+        .map(|(name, row)| {
+            let status = flock.worker_status(row.id);
+            let activity = if status == newt_core::agentic::flock::WorkerStatus::Pending {
+                format!("/flock review {name}")
+            } else {
+                row.activity.clone()
+            };
+            format!("{} {name}  {status} · {activity}", row.state.glyph())
+        })
         .chain(std::iter::once(switch_hint()))
         .collect()
 }
@@ -161,7 +187,7 @@ mod tests {
             _: &str,
             member: Member,
             authority: &MemberAuthority,
-        ) -> Result<UnboundedSender<String>, String> {
+        ) -> Result<UnboundedSender<newt_core::agentic::flock::Delivery>, String> {
             assert_eq!(authority.caveats, test_authority().caveats);
             assert_eq!(authority.tools, test_authority().tools);
             self.0.lock().unwrap().push(member);
@@ -178,6 +204,23 @@ mod tests {
 
     fn run(line: &str, flock: Option<&Flock>) -> Reply {
         super::run(line, flock, true, || Ok(test_authority()))
+    }
+
+    /// #3746. Operators still need to inspect or correct past feedback
+    /// if this launch has no confined worker available.
+    #[test]
+    fn herding_triage_help_does_not_need_a_worker() {
+        for flock in [None, Some(&flock())] {
+            let help = super::run("/flock triage help", flock, false, || {
+                panic!("feedback controls must not request worker access")
+            });
+            let text = help.lines.join("\n");
+            for command in ["retract", "correct", "forget", "reset"] {
+                assert!(text.contains(command), "{text}");
+            }
+            assert_eq!(help.started, None);
+            assert_eq!(help.review, None);
+        }
     }
 
     /// The chat loop's `/flock` predicate must also catch a tab-separated
@@ -387,3 +430,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25

@@ -13,7 +13,7 @@ fn find_live_stream_emits_start_incremental_writes_then_finish() {
     let on_hit = |line: &str| {
         let mut chunk = line.as_bytes().to_vec();
         chunk.push(b'\n');
-        relay.write(crate::agentic::ToolOutputStream::Stdout, &chunk);
+        relay.write(crate::agentic::LiveOutputStream::Stdout, &chunk);
     };
     // Discovery order (deliberately not sorted — the live frame shows the
     // walk as it happens; the canonical listing is ordered separately).
@@ -41,9 +41,9 @@ fn find_live_stream_hit_after_finish_is_dropped() {
     let sink = std::sync::Arc::new(RecordingLiveOutput::default());
     let mut session = LiveOutputSession::start(Some(sink.clone())).expect("live session");
     let relay = session.relay();
-    relay.write(crate::agentic::ToolOutputStream::Stdout, b"early.rs\n");
+    relay.write(crate::agentic::LiveOutputStream::Stdout, b"early.rs\n");
     session.finish();
-    relay.write(crate::agentic::ToolOutputStream::Stdout, b"late.rs\n");
+    relay.write(crate::agentic::LiveOutputStream::Stdout, b"late.rs\n");
     assert_eq!(
         *sink.events.lock().unwrap(),
         ["start", "Stdout:early.rs\n", "finish"],
@@ -57,12 +57,12 @@ fn dropping_live_output_session_finishes_before_returning() {
         finished: std::sync::mpsc::Sender<()>,
         abandoned: std::sync::mpsc::Sender<()>,
     }
-    impl crate::agentic::LiveToolOutput for FinishSignal {
+    impl crate::agentic::LiveOutput for FinishSignal {
         fn start(&self, _generation: u64) {}
         fn write(
             &self,
             _generation: u64,
-            _stream: crate::agentic::ToolOutputStream,
+            _stream: crate::agentic::LiveOutputStream,
             _chunk: &[u8],
         ) {
         }
@@ -99,12 +99,12 @@ async fn blocked_live_sink_cannot_delay_host_timeout() {
         entered: std::sync::mpsc::Sender<()>,
         release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
     }
-    impl crate::agentic::LiveToolOutput for BlockingOutput {
+    impl crate::agentic::LiveOutput for BlockingOutput {
         fn start(&self, _generation: u64) {}
         fn write(
             &self,
             _generation: u64,
-            _stream: crate::agentic::ToolOutputStream,
+            _stream: crate::agentic::LiveOutputStream,
             _chunk: &[u8],
         ) {
             let _ = self.entered.send(());
@@ -163,12 +163,12 @@ async fn blocked_live_sink_cannot_backpressure_host_pipe_capture() {
         entered: std::sync::mpsc::Sender<()>,
         release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
     }
-    impl crate::agentic::LiveToolOutput for BlockingOutput {
+    impl crate::agentic::LiveOutput for BlockingOutput {
         fn start(&self, _generation: u64) {}
         fn write(
             &self,
             _generation: u64,
-            _stream: crate::agentic::ToolOutputStream,
+            _stream: crate::agentic::LiveOutputStream,
             _chunk: &[u8],
         ) {
             let _ = self.entered.send(());
@@ -218,30 +218,31 @@ async fn blocked_live_sink_cannot_backpressure_host_pipe_capture() {
     release_tx.send(()).unwrap();
 }
 
+/// #1414. The shared output sink must see the first chunk while the host
+/// command is still running. A writer can remain open after releasing it.
 #[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn host_bypass_publishes_output_before_command_completion() {
     // Other shell fixtures mutate process-wide engine and authority settings.
     let _env = super::disable_ocap_tests::env_lock().await;
     struct ChannelOutput(std::sync::mpsc::Sender<Vec<u8>>);
-    impl crate::agentic::LiveToolOutput for ChannelOutput {
+    impl crate::agentic::LiveOutput for ChannelOutput {
         fn start(&self, _generation: u64) {}
-        fn write(&self, _generation: u64, _stream: crate::agentic::ToolOutputStream, chunk: &[u8]) {
+        fn write(&self, _generation: u64, _stream: crate::agentic::LiveOutputStream, chunk: &[u8]) {
             let _ = self.0.send(chunk.to_vec());
         }
         fn finish(&self, _generation: u64) {}
         fn abandon(&self, _generation: u64) {}
     }
 
-    // The command blocks on a FIFO until this test releases it, so "the live
-    // chunk arrived before the command completed" is an ordering the test
-    // controls, not a 200 ms `sleep` window it hopes to win under load.
+    // A real shell waits for a release line after its first write.
     let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
     let gate = dir.path().join("gate");
     let gate_c = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: the path is NUL-terminated; mkfifo does not retain it.
     assert_eq!(unsafe { libc::mkfifo(gate_c.as_ptr(), 0o600) }, 0);
-    let command = format!("printf ready; cat {}; printf done", gate.display());
+    let command = r#"printf ready; read -r reply < gate && [ "$reply" = release ] && printf done"#;
 
     let (tx, rx) = std::sync::mpsc::channel();
     let sink = std::sync::Arc::new(ChannelOutput(tx));
@@ -250,8 +251,8 @@ async fn host_bypass_publishes_output_before_command_completion() {
     let handle = tokio::spawn(async move {
         host_shell_output(
             super::shell::ShellRoute::BashSh,
-            &command,
-            ".",
+            command,
+            &cwd,
             Some(relay),
             Default::default(),
         )
@@ -269,13 +270,19 @@ async fn host_bypass_publishes_output_before_command_completion() {
         "command completed before its live chunk"
     );
 
-    // Release the gate: the writer's open completes once `cat` holds the read
-    // end, and the close is `cat`'s EOF.
-    tokio::task::spawn_blocking(move || std::fs::write(gate, b""))
-        .await
-        .unwrap()
-        .unwrap();
+    // Keep the writer open until the child exits. Waiting for FIFO EOF here
+    // used to stall the command until its timeout with only `ready` captured.
+    let writer = tokio::task::spawn_blocking(move || {
+        use std::io::Write as _;
+        let mut writer = std::fs::File::options().write(true).open(gate).unwrap();
+        writer.write_all(b"release\n").unwrap();
+        writer
+    })
+    .await
+    .unwrap();
     let run = handle.await.unwrap().unwrap();
+    drop(writer);
+    assert!(!run.timed_out, "{}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(run.stdout, b"readydone");
     assert_eq!(run.exit_code, 0);
 }
@@ -307,3 +314,5 @@ async fn bridled_shell_forwards_live_bytes_without_changing_the_envelope() {
         ["start", "Stdout:observed\n", "finish"]
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:16 EST | Date: 2026-12-26

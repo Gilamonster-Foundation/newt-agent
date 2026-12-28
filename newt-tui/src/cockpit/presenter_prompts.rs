@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::test_tty::TestTty;
 use crate::completed_spill::CompletedSpillArchive;
-use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, LiveOutputStream};
 use newt_core::StepLedger;
 use std::sync::mpsc::sync_channel;
 
@@ -27,7 +27,7 @@ fn set_size(cols: u16, rows: u16) {
     assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
 }
 
-fn resize(p: &mut Presenter, cols: u16, rows: u16) {
+pub(super) fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     set_size(cols, rows);
     tests_pty::signal_winch(std::process::id());
     let end = Instant::now() + Duration::from_secs(2);
@@ -37,6 +37,42 @@ fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     p.draw().unwrap();
     assert_eq!((p.screen.cols, p.screen.rows), (cols, rows));
     assert_eq!(p.screen.viewport_rect().bottom(), rows);
+}
+
+fn dialog_frame_end(paint: &str, from: usize, expected: &[&str]) -> Option<usize> {
+    let update = paint.get(from..)?;
+    let mut end = 0;
+    for text in expected {
+        end = end.max(update.find(text)? + text.len());
+    }
+    // Ratatui writes the cells, then hides or shows the cursor. A single
+    // PTY read can end inside this draw or already include part of the next.
+    let tail = &update[end..];
+    ["\x1b[?25l", "\x1b[?25h"]
+        .into_iter()
+        .filter_map(|cursor| tail.find(cursor).map(|pos| from + end + pos + cursor.len()))
+        .min()
+}
+
+/// #3806. A resize could use the rest of the inspector's preceding
+/// repaint as its own or take a snapshot halfway through a later draw.
+#[test]
+fn dialog_replay_waits_for_one_complete_paint() {
+    let back = "decision required";
+    let ready = format!("{back} Long request? ╯\x1b[?25l");
+    let open = &["request?", "╯"];
+    assert_eq!(dialog_frame_end(back, 0, &["decision"]), None);
+    let partial = format!("{ready} Long request?");
+    assert_eq!(
+        dialog_frame_end(&partial, 0, &["decision"]),
+        Some(ready.len())
+    );
+    assert_eq!(dialog_frame_end(&partial, ready.len(), open), None);
+    let entire = format!("{partial} ╯\x1b[?25h");
+    assert_eq!(
+        dialog_frame_end(&entire, ready.len(), open),
+        Some(entire.len())
+    );
 }
 
 /// A decision took the bottom rows of the screen: the plan and the prompt
@@ -124,8 +160,7 @@ pub(crate) fn rich_dialog_case() {
 
     // The dialog owns this thread while it is open, so another one drives
     // it: type the keys or give the terminal a new height, wait for the
-    // text, keep the screen. Each text is painted after the frame around
-    // it, so the screen is whole by then. Esc then cancels the request.
+    // next complete draw, then keep that screen. Esc cancels the request.
     type Step<'a> = (&'a [u8], u16, &'a [&'a str]);
     let ask = |p: &mut Presenter, request, steps: &[Step]| {
         let mut height = p.screen.rows;
@@ -139,28 +174,35 @@ pub(crate) fn rich_dialog_case() {
                     if rows != height {
                         set_size(80, rows);
                     }
-                    // #1416. The first frame may include cold startup. Wait
-                    // for its contents before sending a fold or resize. Keep
-                    // the shorter repaint deadline for subsequent actions.
-                    let first = shots.is_empty();
-                    reached &= texts.iter().all(|text| {
-                        if first {
-                            tty.wait_for_painted_after(
-                                at,
-                                text,
-                                crate::interaction_view_pty_test::REACH_TIMEOUT,
-                            )
-                        } else {
-                            seen(at, text)
+                    let budget = if shots.is_empty() {
+                        crate::interaction_view_pty_test::REACH_TIMEOUT
+                    } else {
+                        Duration::from_secs(3)
+                    };
+                    // #3806. Test the markers and read the grid from the
+                    // same frame. A later redraw may already be clearing it.
+                    let start = Instant::now();
+                    let (paint, end) = loop {
+                        let paint = tty.painted();
+                        if let Some(end) = dialog_frame_end(&paint, at, texts) {
+                            break (paint, end);
                         }
-                    });
-                    // A resize repaints every row. Keep what was there when
-                    // the terminal grew: the window must not leave any of it.
-                    shots.push(grid(if rows < height { at } else { 0 }, rows));
+                        if start.elapsed() >= budget {
+                            reached = false;
+                            let end = paint.len();
+                            break (paint, end);
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    };
+                    let from = if rows < height { at } else { 0 };
+                    shots.push(crate::interaction_view_pty_test::erasing_grid(
+                        &paint[from..end],
+                        rows.into(),
+                    ));
                     if !reached {
                         break;
                     }
-                    (at, height) = (tty.painted().len(), rows);
+                    (at, height) = (end, rows);
                 }
                 tty.type_bytes(b"\x1b");
                 (reached, shots)
@@ -375,8 +417,10 @@ pub(crate) fn rich_dialog_case() {
     // enough for a taller header at 21 rows, and for the whole sub-agent list
     // at 16: a window measured before that covered part of the frame.
     let roster = newt_core::agentic::roster::Roster::monotonic();
-    p.handle_request(SurfaceRequest::SetAgents(roster.clone()))
-        .unwrap();
+    p.handle_request(SurfaceRequest::SetAgents(
+        crate::session_view::SessionMembers::new(roster.clone()),
+    ))
+    .unwrap();
     let mut agents = Vec::new();
     for (height, asked, team) in [(21, 12, 0), (16, 6, 4)] {
         agents.extend((0..team).map(|n| roster.start(&format!("agent{n}"), None, "reads")));
@@ -763,7 +807,7 @@ pub(crate) fn rich_prompts_case() {
     let older = a.begin_action(None, "run_command", "retry").unwrap();
     let newer = a.begin_action(None, "read_file", "build.yml").unwrap();
     older.start(2);
-    older.write(2, ToolOutputStream::Stdout, b"retry running\n");
+    older.write(2, LiveOutputStream::Stdout, b"retry running\n");
     ledger.set_plan(&(1..=17).map(|i| format!("task {i}")).collect::<Vec<_>>());
     p.draw().unwrap();
     keys(&mut p, b"next draft\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
@@ -1138,4 +1182,4 @@ pub(crate) fn rich_prompts_case() {
     p.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:10 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:23 EST | Date: 2026-12-27

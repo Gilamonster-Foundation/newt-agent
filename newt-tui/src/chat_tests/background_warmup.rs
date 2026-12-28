@@ -194,6 +194,7 @@ fn second_warmup_serves_the_project_model_from_the_cache() {
             &mut nav,
             &newt_core::IndexStatus::default(),
             true,
+            None,
         );
         nav.project.unwrap().units[0].name.clone()
     };
@@ -257,6 +258,80 @@ async fn index_off_spawns_no_warmup_and_builds_nothing_3026() {
         &mut nav,
         &newt_core::IndexStatus::default(),
         enabled,
+        None,
     );
     assert!(where_is.is_none() && nav.files.is_empty() && nav.usage.is_none());
 }
+
+/// #1414. The navigation builder can stream progress without tool dispatch.
+/// The component owns one generation and finishes before the next producer.
+#[test]
+fn navigation_reports_progress_through_a_component_session() {
+    use newt_core::{LiveOutput, LiveOutputStream};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Monitor(Mutex<Vec<(u64, String)>>);
+    impl LiveOutput for Monitor {
+        fn start(&self, g: u64) {
+            self.0.lock().unwrap().push((g, "start".into()));
+        }
+        fn write(&self, g: u64, stream: LiveOutputStream, chunk: &[u8]) {
+            assert_eq!(stream, LiveOutputStream::Stdout);
+            self.0
+                .lock()
+                .unwrap()
+                .push((g, String::from_utf8(chunk.to_vec()).unwrap()));
+        }
+        fn finish(&self, g: u64) {
+            self.0.lock().unwrap().push((g, "finish".into()));
+        }
+        fn abandon(&self, g: u64) {
+            self.0.lock().unwrap().push((g, "abandon".into()));
+        }
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(
+        workspace.path().join("main.rs"),
+        "pub fn private_marker() {}\n",
+    )
+    .unwrap();
+    let monitor = Arc::new(Monitor::default());
+    for enabled in [false, true] {
+        let mut index = None;
+        let mut nav = newt_core::NavigatorSession::default();
+        ensure_nav_indexes(
+            workspace.path().to_str().unwrap(),
+            &newt_core::Config::default(),
+            &mut index,
+            &mut nav,
+            &newt_core::IndexStatus::default(),
+            enabled,
+            Some(monitor.clone()),
+        );
+        assert_eq!(index.is_some(), enabled);
+        assert_eq!(nav.usage.is_some() && nav.graph.is_some(), enabled);
+        assert_eq!(monitor.0.lock().unwrap().is_empty(), !enabled);
+    }
+    let events = monitor.0.lock().unwrap();
+    assert!(events
+        .iter()
+        .all(|(generation, _)| *generation == events[0].0));
+    assert_eq!(
+        events
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "start",
+            "Gathering source files\n",
+            "Indexing definitions\n",
+            "Indexing usages\n",
+            "Building the dependency graph\n",
+            "Reading project metadata\n",
+            "finish",
+        ]
+    );
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

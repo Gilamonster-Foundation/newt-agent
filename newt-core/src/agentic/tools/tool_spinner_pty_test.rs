@@ -42,7 +42,7 @@ use std::time::Duration;
 use tests_pty::Pty;
 
 use super::live_output::ToolSpinner;
-use crate::agentic::{LiveToolOutput, ToolOutputStream};
+use crate::agentic::{LiveOutput, LiveOutputStream};
 
 /// The tool header, as `ToolDisplay::call` commits it.
 const HEADER: &str = "⚙  run_command: sleep";
@@ -67,9 +67,9 @@ fn flush() {
 /// Stands in for the live-output viewport: paints one marked row per chunk.
 struct MarkerSink;
 
-impl LiveToolOutput for MarkerSink {
+impl LiveOutput for MarkerSink {
     fn start(&self, _generation: u64) {}
-    fn write(&self, _generation: u64, _stream: ToolOutputStream, chunk: &[u8]) {
+    fn write(&self, _generation: u64, _stream: LiveOutputStream, chunk: &[u8]) {
         println!("{LIVE_MARK}{}", String::from_utf8_lossy(chunk));
         flush();
     }
@@ -119,13 +119,13 @@ fn delayed_first_output_child() {
     {
         let spinner = ToolSpinner::start("run_command", true);
         let sink = spinner
-            .wrap(Some(Arc::new(MarkerSink) as Arc<dyn LiveToolOutput>))
+            .wrap(Some(Arc::new(MarkerSink) as Arc<dyn LiveOutput>))
             .expect("a live sink is wrapped");
         std::thread::sleep(DWELL); // the child is silent: frames
         sink.start(1);
         // `start` is bookkeeping, NOT a handover — frames must continue.
         std::thread::sleep(DWELL);
-        sink.write(1, ToolOutputStream::Stdout, b"first output");
+        sink.write(1, LiveOutputStream::Stdout, b"first output");
         // The row now belongs to the viewport. Give the ticker several more
         // chances to prove it will not take it back.
         std::thread::sleep(DWELL);
@@ -235,3 +235,5 @@ fn the_first_live_byte_takes_the_row_and_the_spinner_never_returns() {
         "the live output must precede the canonical result"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

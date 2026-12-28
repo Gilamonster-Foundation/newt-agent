@@ -41,23 +41,25 @@
 
 mod branch;
 pub(crate) mod build_reads;
+mod identity_cache;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ref_namespace;
 mod scoped_read;
 pub(crate) use branch::create_worktree_branch;
+pub(crate) use identity_cache::bind_identity_once;
+use identity_cache::{cached_identity, prime_identity_cache};
 pub use scoped_read::{
     checked_git_read, checked_optional_git_read, remote_default_branch, scoped_repository_paths,
     ScopedGitReadError,
 };
 
 use newt_policy::caveats::{apply_cli_fs_grants_with, Caveats, OwnGitGrant};
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// Real Windows Git fixtures model a non-elevated user's own repository.
 /// An elevated CI runner otherwise creates Administrators-owned directories,
@@ -230,53 +232,12 @@ impl CachedGitIdentity {
     }
 }
 
-/// The paths and held directory objects acquired by `own_gitdir_grants` at
-/// session bootstrap, keyed by workspace. `None` for a workspace bootstrap
-/// never resolved (or resolved to "not a repo") is a distinct cache state
-/// from "not yet looked up" — both read back as `None` from
-/// [`cached_identity`], and both correctly deny the per-dispatch grant.
-fn identity_cache() -> &'static Mutex<HashMap<PathBuf, Option<CachedGitIdentity>>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<CachedGitIdentity>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn prime_identity_cache(workspace: &Path, resolved: Option<GitDirPair>) {
-    identity_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(
-            workspace.to_path_buf(),
-            resolved.and_then(CachedGitIdentity::acquire),
-        );
-}
-
-fn cached_identity(workspace: &Path) -> Option<CachedGitIdentity> {
-    identity_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(workspace)
-        .cloned()
-        .flatten()
-}
-
 /// #2720: bind an ambient caller's repository only if no session has bound
 /// this workspace yet. Never replace an existing identity (including a cached
 /// refusal), since scoped siblings rely on it to detect rewritten Git pointers.
 pub(crate) fn ambient_gitdir_write_grant(workspace: &Path) -> Vec<String> {
     bind_identity_once(workspace);
     own_gitdir_shell_write_grant(workspace)
-}
-
-/// The bind-once half of [`ambient_gitdir_write_grant`]: a worktree the session
-/// will work in needs its identity cached, or a build-lane request for it
-/// carries no Git metadata reads (#3370).
-pub(crate) fn bind_identity_once(workspace: &Path) {
-    let resolved = git_dirs(workspace);
-    identity_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(workspace.to_path_buf())
-        .or_insert_with(|| resolved.and_then(CachedGitIdentity::acquire));
 }
 
 /// #2720: ambient session authority is not the commit child's write grant.
@@ -3936,4 +3897,4 @@ mod session_grants_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:30 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:09 EST | Date: 2026-12-27

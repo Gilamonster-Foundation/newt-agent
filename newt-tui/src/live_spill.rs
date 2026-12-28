@@ -6,7 +6,7 @@ use crossterm::cursor::{MoveDown, MoveTo, MoveToColumn, MoveUp};
 use crossterm::queue;
 use crossterm::style::{Color, ContentStyle, Print, ResetColor, SetForegroundColor, StyledContent};
 use crossterm::terminal::{Clear, ClearType};
-use newt_core::{LiveToolOutput, ToolOutputStream};
+use newt_core::{LiveOutput, LiveOutputStream};
 // #1640: CompletedSpillRenderer trait for Rich TUI completed spill rendering
 use newt_core::agentic::{write_file_change_row, CompletedSpillRenderer, FileChangePresentation};
 use newt_core::tty::{blank_rows, OnCollision, Placement, RegionLease, Terminal};
@@ -575,7 +575,7 @@ impl newt_core::tty::Ephemeral for LiveSpillRenderer {
     }
 }
 
-impl LiveToolOutput for LiveSpillRenderer {
+impl LiveOutput for LiveSpillRenderer {
     fn start(&self, generation: u64) {
         if self.is_abandoned(generation) {
             return;
@@ -594,7 +594,7 @@ impl LiveToolOutput for LiveSpillRenderer {
         state.generation = Some(generation);
     }
 
-    fn write(&self, generation: u64, stream: ToolOutputStream, chunk: &[u8]) {
+    fn write(&self, generation: u64, stream: LiveOutputStream, chunk: &[u8]) {
         if chunk.is_empty() {
             return;
         }
@@ -609,8 +609,8 @@ impl LiveToolOutput for LiveSpillRenderer {
             return;
         };
         let stream = match stream {
-            ToolOutputStream::Stdout => SpillStream::Stdout,
-            ToolOutputStream::Stderr => SpillStream::Stderr,
+            LiveOutputStream::Stdout => SpillStream::Stdout,
+            LiveOutputStream::Stderr => SpillStream::Stderr,
         };
         view.push_stream_bytes(stream, chunk);
         let _ = sync_geometry(&mut state);
@@ -1316,7 +1316,7 @@ impl CompletedSpillRenderer for LiveSpillRenderer {
     }
 
     /// Whether a COMPLETED viewport is on screen. A live viewport does not
-    /// count — its lifecycle belongs to `LiveToolOutput`, not to dismissal.
+    /// count — its lifecycle belongs to `LiveOutput`, not to dismissal.
     fn is_active(&self) -> bool {
         self.lock_state().generation == Some(COMPLETED_GENERATION)
     }
@@ -1373,3 +1373,5 @@ impl CompletedSpillRenderer for LiveSpillRenderer {
 #[cfg(test)]
 #[path = "live_spill_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

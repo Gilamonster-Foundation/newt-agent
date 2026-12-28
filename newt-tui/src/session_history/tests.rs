@@ -23,7 +23,7 @@ fn identical_calls_share_only_the_body_and_publish_in_issue_order() {
     let old = a.begin_action(None, "run_command", "cargo test").unwrap();
     let retry = a.begin_action(None, "run_command", "cargo test").unwrap();
     old.start(4);
-    old.write(4, ToolOutputStream::Stdout, b"working\n");
+    old.write(4, LiveOutputStream::Stdout, b"working\n");
     let initial = h.entries();
     assert_eq!(initial.len(), 2);
     assert_ne!(initial[0].id, initial[1].id);
@@ -32,7 +32,7 @@ fn identical_calls_share_only_the_body_and_publish_in_issue_order() {
     retry.complete(done(true), "identical", None);
     assert!(h.commit().is_empty());
     old.complete(done(false), "identical", None);
-    old.write(4, ToolOutputStream::Stderr, b"too late\n");
+    old.write(4, LiveOutputStream::Stderr, b"too late\n");
     let finished = h.entries();
     for (before, after) in initial.iter().zip(&finished) {
         assert_eq!(before.id, after.id);
@@ -53,14 +53,14 @@ fn live_output_is_bounded_and_stale_generations_are_ignored() {
     let (a, h) = setup(1);
     let call = a.begin_action(None, "run_command", "check").unwrap();
     call.start(1);
-    call.write(1, ToolOutputStream::Stdout, b"\x1b[31mfirst\x1b[0m\n");
+    call.write(1, LiveOutputStream::Stdout, b"\x1b[31mfirst\x1b[0m\n");
     call.abandon(1);
     call.start(1);
-    call.write(1, ToolOutputStream::Stdout, b"forbidden");
+    call.write(1, LiveOutputStream::Stdout, b"forbidden");
     call.start(2);
-    call.write(2, ToolOutputStream::Stdout, b"\x1b[32mcurrent\x1b[0m\n");
+    call.write(2, LiveOutputStream::Stdout, b"\x1b[32mcurrent\x1b[0m\n");
     call.finish(2);
-    call.write(2, ToolOutputStream::Stdout, b"late");
+    call.write(2, LiveOutputStream::Stdout, b"late");
     let live = h.entries();
     assert!(live[0].lines.iter().any(|s| s == "current"));
     assert!(!live[0].lines.join("").contains("forbidden"));
@@ -163,3 +163,5 @@ fn labels_cannot_inject_an_extra_line() {
     call.complete(ActionOutcome::Cancelled, "", None);
     assert!(!h.commit()[0].chars().any(char::is_control));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
