@@ -1158,7 +1158,12 @@ mod tests {
     fn the_production_session_gate_wires_the_surface_seam() {
         let production = production_code(include_str!("chat.rs"));
         assert!(
-            production.contains("ask_surface:Some(&ask_surface)"),
+            production.contains("ask_surface:&ask_surface,"),
+            "the session must retain the callback that asks the presenter"
+        );
+        assert!(
+            production_code(include_str!("chat/session/turn.rs"))
+                .contains("ask_surface:Some(self.ui.ask_surface)"),
             "the session's permission gate does not wire the surface seam — \
              `ask_question` would take the `None` arm and acquire the \
              PromptWindow on the session thread"
@@ -1780,4 +1785,4 @@ mod panel_window_remeasure_tests {
     }
 }
 
-// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27

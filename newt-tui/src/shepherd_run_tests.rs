@@ -1561,7 +1561,7 @@ fn a_seat_on_an_embedded_backend_is_refused_before_members_are_offered() {
 /// between its production ones, so a cut at the first one drops most of it.
 #[test]
 fn every_gate_on_members_asks_for_the_session_route() {
-    let chat = crate::slash_registry::production(include_str!("chat.rs"));
+    let chat = crate::slash_registry::session_source();
     assert!(
         !chat.contains("Roles::seated("),
         "a gate on the seats alone"
@@ -1708,4 +1708,4 @@ async fn edited_check_after_approval_requires_another_decision() {
     assert_eq!(changed, ledger.snapshot());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27

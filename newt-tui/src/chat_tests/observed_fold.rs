@@ -59,7 +59,7 @@ fn the_report_folds_on_the_rich_surface_and_never_on_lean() {
 /// The turn loop must ask that policy, not read the global flag.
 #[test]
 fn the_turn_loop_gates_the_fold_on_the_surface_policy() {
-    let src = include_str!("../chat.rs");
+    let src = include_str!("../chat/session/reply.rs");
     let at = src
         .find("fold_observed_report(&display_reply")
         .expect("call site");
@@ -85,3 +85,5 @@ fn no_progress_notice_stays_unfolded() {
     assert_eq!(newt_core::agentic::reply_for_transcript(&reply), reply);
     assert!(newt_core::agentic::model_reply_for_history(&reply).is_empty());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27

@@ -1304,11 +1304,32 @@ fn count_sites(src: &str) -> usize {
         .sum()
 }
 
+/// Read all of the session so a move between command families cannot
+/// conceal a second dispatch site, route selection or settings write.
+#[cfg(test)]
+pub(crate) fn session_source() -> String {
+    let mut text = production(include_str!("chat.rs"));
+    text.push_str(&production(include_str!("chat/session.rs")));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/chat/session");
+    let mut paths = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    paths.sort();
+    for path in paths {
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            text.push('\n');
+            text.push_str(&production(&std::fs::read_to_string(path).unwrap()));
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 fn dispatch_sources() -> Vec<(&'static str, String)> {
     vec![
         ("lib.rs", production(include_str!("lib.rs"))),
-        ("chat.rs", production(include_str!("chat.rs"))),
+        ("chat.rs", session_source()),
         (
             "navigator_cmds.rs",
             production(include_str!("navigator_cmds.rs")),
@@ -1368,7 +1389,7 @@ mod tests {
     /// escalation stops leaving a receipt again.
     #[test]
     fn the_session_writes_the_round_cap_only_through_the_recorder() {
-        let chat = production(include_str!("chat.rs"));
+        let chat = session_source();
         let direct = chat.matches("set_session_tool_rounds(").count();
         assert_eq!(
             direct, 1,
@@ -1549,3 +1570,5 @@ mod target_set_doc {
 #[cfg(test)]
 #[path = "slash_registry_tests/mod.rs"]
 mod slash_registry_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
