@@ -45,13 +45,12 @@ pub(super) async fn run(
     (text, outcome.get().copied())
 }
 
-/// #2748: grounds the positive-scope model in real worktree add, checkout -b,
-/// and commit. New refs/reflogs must work while original files/HEAD/index and
-/// its checked-out branch remain unchanged, including packed branch refs. The
-/// commits go through the commit broker, which only a `confine` build has (#3160).
+/// #2748 and #3784: branch creation and the original checkout's fence hold
+/// when libtest refuses the commit. The native --governed-commits case checks
+/// successful publication from this packed-ref setup.
 #[cfg(feature = "confine")]
 #[tokio::test]
-async fn adoption_refs_real_checkout_and_commit_preserve_original() {
+async fn adoption_refs_checkout_and_broker_refusal_preserve_original() {
     let _env = crate::process_env::lock();
     let _engine =
         crate::agentic::tools::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "brush");
@@ -271,8 +270,12 @@ async fn adoption_refs_real_checkout_and_commit_preserve_original() {
         &session,
     )
     .await;
-    assert_eq!(outcome, Some(ExecOutcome::Passed), "commit: {text}");
-    assert_ne!(
+    assert_eq!(outcome, Some(ExecOutcome::Denied), "commit: {text}");
+    assert!(
+        text.contains("Git commit creation requires a native commit broker"),
+        "{text}"
+    );
+    assert_eq!(
         git(&target, temp.path(), &["rev-parse", "HEAD"]),
         original_before
     );
@@ -769,3 +772,5 @@ fn worktree_notice_hint_requires_standalone_branch_stderr() {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27
