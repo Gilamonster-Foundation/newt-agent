@@ -25,11 +25,22 @@ pub(super) mod specialist;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn handles(name: &str) -> bool {
-    name == SPAWN || (name.starts_with("user_") && !name.contains("__"))
+const SPAWN: &str = "spawn_agent";
+const PREFIX: &str = "user_";
+
+/// Operator settings can name a tool before it is installed or reviewed.
+/// This checks spelling only. The session still decides which tools to offer.
+pub fn is_user_tool_name(name: &str) -> bool {
+    name == SPAWN
+        || name
+            .strip_prefix(PREFIX)
+            .is_some_and(|slug| UserTool::validate_name(slug).is_ok())
 }
 
-const SPAWN: &str = "spawn_agent";
+pub(super) fn handles(name: &str) -> bool {
+    name == SPAWN || (name.starts_with(PREFIX) && !name.contains("__"))
+}
+
 const UNAVAILABLE: &str = "Tool not available under this brief.";
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -138,7 +149,7 @@ impl Tool {
         };
         let id = source.content_id().map_err(|_| "cannot pin this tool")?;
         Ok(Self {
-            name: format!("user_{}", spec.name),
+            name: format!("{PREFIX}{}", spec.name),
             description: spec.description,
             schema,
             reads: reads::Reads::bind(root, &grant)?,
@@ -339,4 +350,4 @@ impl ExposureSettings {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:48 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27
