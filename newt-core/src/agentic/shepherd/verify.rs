@@ -26,13 +26,8 @@ pub fn warnings(source: &str) -> Vec<VerifyWarning<'_>> {
     let Ok(tokens) = tokenize_str(source) else {
         return Vec::new();
     };
-    // Brush counts characters. Map them to bytes once so even adjacent matches
-    // after Unicode text can borrow their original spelling in linear time.
-    let offsets = byte_offsets(source);
     let fragment = |first: &Token, last: &Token| {
-        source.get(
-            *offsets.get(first.location().start.index)?..*offsets.get(last.location().end.index)?,
-        )
+        source.get(first.location().start.byte_offset..last.location().end.byte_offset)
     };
     let mut warnings = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -60,14 +55,6 @@ pub fn warnings(source: &str) -> Vec<VerifyWarning<'_>> {
         }
     }
     warnings
-}
-
-fn byte_offsets(source: &str) -> Vec<usize> {
-    source
-        .char_indices()
-        .map(|(byte, _)| byte)
-        .chain(std::iter::once(source.len()))
-        .collect()
 }
 
 /// The last token of the operand, including the closing angle of an unquoted placeholder.
@@ -99,6 +86,22 @@ fn fixed_cd_target(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Converting Brush byte offsets twice misplaced approval warnings and
+    /// prevented removal of the final display filter after Unicode (#3778).
+    #[test]
+    fn utf8_warnings_and_trim_preserve_the_same_check() {
+        use VerifyWarning::{LeavesWorktree, MaskedExit};
+        let command = "printf '🌱' && cd '/café' && cargo check |  tail -1";
+        assert_eq!(
+            warnings(command),
+            [LeavesWorktree("cd '/café'"), MaskedExit("|  tail")]
+        );
+        assert_eq!(
+            without_output_trim(command),
+            "printf '🌱' && cd '/café' && cargo check"
+        );
+    }
 
     #[test]
     fn returns_the_matching_source_for_each_warning_in_command_order() {
@@ -154,3 +157,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27
