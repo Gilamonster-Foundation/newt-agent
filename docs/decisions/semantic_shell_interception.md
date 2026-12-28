@@ -69,7 +69,8 @@ program name.
 On Unix, delegated file descriptors can carry capabilities too. The
 interceptor rejects them unless a supported broker validates the delegation.
 For example, on Linux Newt's native Git helper receives a broker endpoint
-this way. On macOS a brokered command is still refused.
+this way. On both Linux and macOS, approved native Git commits require an
+authenticated broker.
 
 Today the exec decision keys on the program, and the working directory is
 checked against the filesystem grant. No grant is evaluated on the arguments
@@ -167,3 +168,5 @@ ordinary shell. It is the fallback where Brush cannot run.
 2. **Claims stay honest.** The direction above is not shipped. No document may
    describe build authority as attached to the spawn until it is, and
    `ocap-deviations.md` remains authoritative for what is enforced.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27

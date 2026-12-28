@@ -9,6 +9,22 @@
 use crate::shell_inspect as ours;
 
 const CORPUS: &[&str] = &[
+    "echo '{1..2..99999999999999999999}'",
+    r#"echo "{a..b..-9223372036854775808}""#,
+    r"echo \{1..2..99999999999999999999}",
+    "echo {1..2..9223372036854775807}",
+    "echo {1..99999999999999999999}",
+    "echo {x,y..99999999999999999999}",
+    "echo {1..2..99999999999999999999",
+    "echo {prefix..suffix..99999999999999999999}",
+    "echo {1..2..1}",
+    "echo {a..c..-9223372036854775808}",
+    "echo {+1..-2..+9223372036854775808}",
+    "echo text{a..b..1}{c..d..99999999999999999999}",
+    "echo 猫; printf '%s' café",
+    "printf 'café' | xargs wc -l",
+    "printf 'λ🌱'; timeout 5 'cargo'  check",
+    "printf '🌱'; cat <<'EOF'\ncafé\nEOF\n",
     r#"ls -1 $(find . -name "*.rs" -type f -exec wc -l {} + 2>/dev/null | sort -nr | head -10)"#,
     "env",
     "runtime-dependent program: {word}",
@@ -938,3 +954,5 @@ fn static_word_corpus_has_explicit_runtime_expectations() {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27

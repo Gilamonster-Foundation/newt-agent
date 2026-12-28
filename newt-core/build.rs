@@ -15,6 +15,19 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+fn has_source_changes(repo: &Path, status: &str) -> bool {
+    // Cargo marks completed Git checkouts with an empty file at the root.
+    // Match the entire NUL-delimited status so any other change still counts.
+    match status {
+        "" => false,
+        "?? .cargo-ok\0" => !repo
+            .join(".cargo-ok")
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == 0),
+        _ => true,
+    }
+}
+
 fn short_commit(value: &str) -> Option<String> {
     let value = value.trim();
     (value.len() >= 7 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -83,10 +96,11 @@ fn main() {
                 "--no-optional-locks",
                 "status",
                 "--porcelain",
+                "-z",
                 "--untracked-files=normal",
             ],
         )
-        .is_some_and(|status| !status.is_empty());
+        .is_some_and(|status| has_source_changes(repo, &status));
     let source_id = if dirty {
         format!("{commit}-dirty")
     } else {
@@ -100,4 +114,4 @@ fn main() {
     println!("cargo:rustc-env=NEWT_BUILD_VERSION={package_version} ({source_id})");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:03 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:22 EST | Date: 2026-12-27
