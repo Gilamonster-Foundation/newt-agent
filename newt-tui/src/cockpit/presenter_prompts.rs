@@ -417,8 +417,10 @@ pub(crate) fn rich_dialog_case() {
     // enough for a taller header at 21 rows, and for the whole sub-agent list
     // at 16: a window measured before that covered part of the frame.
     let roster = newt_core::agentic::roster::Roster::monotonic();
-    p.handle_request(SurfaceRequest::SetAgents(roster.clone()))
-        .unwrap();
+    p.handle_request(SurfaceRequest::SetAgents(
+        crate::session_view::SessionMembers::new(roster.clone()),
+    ))
+    .unwrap();
     let mut agents = Vec::new();
     for (height, asked, team) in [(21, 12, 0), (16, 6, 4)] {
         agents.extend((0..team).map(|n| roster.start(&format!("agent{n}"), None, "reads")));

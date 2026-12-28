@@ -51,6 +51,8 @@ pub(crate) mod presenter;
 pub(crate) mod pty;
 #[cfg(unix)]
 pub(crate) mod session;
+#[cfg(all(unix, test))]
+mod session_view_test;
 // The cockpit's test terminal is `openpty`/termios too, so it follows `pty`
 // onto unix only. Without this the spike's relaxed module gate (below) would
 // pull it into the Windows build, where it cannot compile.
@@ -65,3 +67,5 @@ pub(crate) use presenter::Presenter;
 // `docs/decisions/windows_cockpit_conpty.md`.
 #[cfg(windows)]
 mod conpty_probe;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:26 EST | Date: 2026-12-25

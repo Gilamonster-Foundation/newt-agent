@@ -991,29 +991,20 @@ pub(crate) struct RichSurface {
     /// The flock intake's doorbell: rung while the prompt is empty, it ends
     /// the read with [`ReadOutcome::Wake`] so the session can take the task.
     waker: crate::flock_intake::Wake,
-    /// The active model + endpoint shown in the status header (#527), refreshed
-    /// each turn via [`InputSurface::set_runtime_context`] so a `/model` switch
-    /// is reflected. Empty until the first turn sets them.
-    model: String,
-    endpoint: String,
-    /// Context-budget gauge `(used, budget)` for the header (Step 24.6, #559).
-    gauge: Option<(u32, Option<u32>)>,
+    /// Refreshed at the next prompt after a rename or model switch.
+    runtime: crate::session_view::SessionView,
     /// Harness tasks rendered by this surface while their shared state is live.
     background_jobs: Vec<BackgroundJob>,
-    /// #3334: the session's sub-agents. Read each frame; written only to ask
-    /// a member to stop.
-    agents: Option<std::sync::Arc<newt_core::agentic::roster::Roster>>,
-    /// #3569: the durable sub-agents; what a line typed while switched into
-    /// one is sent through.
-    flock: Option<std::sync::Arc<newt_core::agentic::flock::Flock>>,
+    #[cfg(unix)]
+    agents: Option<crate::session_view::SessionMembers>,
+    #[cfg(unix)]
+    flock: Option<std::sync::Arc<dyn crate::session_view::MemberInbox>>,
     /// #2932: the tool-profile label for the footer; empty under the open
     /// default so the bracket is omitted entirely.
     tools: String,
     /// #1669 PR-B: the open tabs, refreshed each loop head. Fewer than two →
     /// the bar renders no row.
     tabs: Vec<crate::tab_bar::TabCell>,
-    /// #1671: the session display name shown in the header, refreshed per turn.
-    session: String,
     /// #2006: the vi session state, parked between reads.
     ///
     /// The classic driver rebuilds its whole editor once per read *by design*,
@@ -1118,15 +1109,14 @@ impl RichSurface {
             gutter: crate::resolve_gutter_setting(),
             pending_end_quit: Cell::new(false),
             waker: crate::flock_intake::Wake::default(),
-            model: String::new(),
-            endpoint: String::new(),
-            gauge: None,
+            runtime: Default::default(),
             background_jobs: Vec::new(),
+            #[cfg(unix)]
             agents: None,
+            #[cfg(unix)]
             flock: None,
             tools: String::new(),
             tabs: Vec::new(),
-            session: String::new(),
             vi: Cell::new(None),
             #[cfg(feature = "live-spill")]
             spills: None,
@@ -1146,31 +1136,17 @@ impl RichSurface {
     pub(crate) fn agent_list(&self) -> crate::agent_list::AgentList {
         self.agents
             .as_ref()
-            // Only members still working are listed. One that has ended is a
-            // committed line in the scrollback, with its log; rows that
-            // nothing ever cleared were held here until the next run.
-            .map(|roster| crate::agent_list::AgentList {
-                members: roster
-                    .rows()
-                    .into_iter()
-                    .filter(|row| row.state.is_live())
-                    .collect(),
-                now: roster.now(),
-                headline: roster.headline(),
-            })
+            .map(crate::session_view::SessionMembers::active)
             .unwrap_or_default()
     }
 
-    /// #3569: the durable sub-agents, for a line sent to one.
     #[cfg(unix)]
-    pub(crate) fn flock(&self) -> Option<&std::sync::Arc<newt_core::agentic::flock::Flock>> {
-        self.flock.as_ref()
+    pub(crate) fn flock(&self) -> Option<&dyn crate::session_view::MemberInbox> {
+        self.flock.as_deref()
     }
 
-    /// #3334: the roster behind the list, for the one write a surface may
-    /// make to it (a stop) and for a member's log.
     #[cfg(unix)]
-    pub(crate) fn roster(&self) -> Option<&std::sync::Arc<newt_core::agentic::roster::Roster>> {
+    pub(crate) fn roster(&self) -> Option<&crate::session_view::SessionMembers> {
         self.agents.as_ref()
     }
 
@@ -1179,10 +1155,10 @@ impl RichSurface {
     pub(crate) fn chrome(&self) -> Chrome<'_> {
         Chrome {
             mouse_handed_back: false,
-            model: &self.model,
-            endpoint: &self.endpoint,
-            gauge: self.gauge,
-            session: &self.session,
+            model: &self.runtime.model,
+            endpoint: &self.runtime.endpoint,
+            gauge: self.runtime.gauge,
+            session: &self.runtime.session,
             // Empty for now: this change is the LAYOUT. Giving the header
             // prose in the same commit would make a re-arrangement and a new
             // content source one diff, and the second one invisible.
@@ -1475,33 +1451,22 @@ impl InputSurface for RichSurface {
         Ok(())
     }
 
-    fn set_runtime_context(
-        &mut self,
-        model: &str,
-        endpoint: &str,
-        gauge: Option<(u32, Option<u32>)>,
-        session: &str,
-    ) {
-        // Refresh the status-header model @ endpoint each turn (#527) so a
-        // mid-session `/model` switch shows up on the next prompt. The
-        // context-budget gauge (24.6) and the session name (#1671) ride the
-        // same per-turn refresh.
-        self.model = model.to_string();
-        self.endpoint = endpoint.to_string();
-        self.gauge = gauge;
-        self.session = session.to_string();
+    fn set_runtime_context(&mut self, view: crate::session_view::SessionView) {
+        self.runtime = view;
     }
 
     fn set_background_jobs(&mut self, jobs: Vec<BackgroundJob>) {
         self.background_jobs = jobs;
     }
 
-    fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
-        self.agents = Some(roster);
+    #[cfg(unix)]
+    fn set_agents(&mut self, members: crate::session_view::SessionMembers) {
+        self.agents = Some(members);
     }
 
-    fn set_flock(&mut self, flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {
-        self.flock = Some(flock);
+    #[cfg(unix)]
+    fn set_flock(&mut self, inbox: std::sync::Arc<dyn crate::session_view::MemberInbox>) {
+        self.flock = Some(inbox);
     }
 
     fn set_tool_policy(&mut self, label: Option<String>) {

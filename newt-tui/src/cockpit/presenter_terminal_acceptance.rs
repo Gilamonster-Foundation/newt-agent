@@ -38,7 +38,9 @@ pub(crate) fn flock_enter_ended_case() {
         flock.id_of("a").unwrap()
     };
     cockpit
-        .handle_request(SurfaceRequest::SetAgents(roster.clone()))
+        .handle_request(SurfaceRequest::SetAgents(
+            crate::session_view::SessionMembers::new(roster.clone()),
+        ))
         .unwrap();
     cockpit
         .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
@@ -142,7 +144,7 @@ pub(crate) fn flock_ctrl_c_switched_in_case() {
 /// check this replaces proved the same claim only by where the `return` sat in
 /// the text; a live seat drives the behaviour itself, asserting the session's
 /// read is still pending, nothing was queued for main, and the member's roster
-/// log recorded `you: hi`.
+/// log recorded the accepted line.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn flock_sent_line_leaves_mains_read_pending() {
@@ -154,9 +156,22 @@ fn flock_sent_line_leaves_mains_read_pending() {
 /// line. The member's roster log is read straight off the shared roster, the
 /// same way `flock_wq_case` asserts its text arrived.
 pub(crate) fn flock_sent_line_case() {
-    let tty = TestTty::install();
+    let tty = TestTty::for_session();
     let surface = crate::rich_input::RichSurface::new(None).unwrap();
     let mut cockpit = Presenter::open(surface).unwrap();
+    cockpit.begin_session(false).unwrap();
+    cockpit
+        .handle_request(SurfaceRequest::Startup(Signal::Configure {
+            sticky: false,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Never,
+        }))
+        .unwrap();
+    cockpit
+        .handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+        .unwrap();
     let roster = newt_core::agentic::roster::Roster::monotonic();
     let flock =
         newt_core::agentic::flock::Flock::new(Arc::clone(&roster), Arc::new(KeepAlive::default()));
@@ -164,7 +179,17 @@ pub(crate) fn flock_sent_line_case() {
         .start(Some("a"), &crate::commands::flock::test_authority())
         .unwrap();
     let id = flock.id_of(&name).unwrap();
-    cockpit.switch.switch_in(&roster, id);
+    let members = crate::session_view::SessionMembers::new(roster.clone());
+    cockpit.switch.switch_in(&members, id);
+    cockpit
+        .handle_request(SurfaceRequest::SetAgents(members))
+        .unwrap();
+    #[cfg(feature = "live-spill")]
+    cockpit
+        .handle_request(SurfaceRequest::SetSpillArchive(Arc::new(
+            crate::completed_spill::CompletedSpillArchive::default(),
+        )))
+        .unwrap();
     cockpit
         .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
         .unwrap();
@@ -174,17 +199,59 @@ pub(crate) fn flock_sent_line_case() {
         reply,
     };
     cockpit.handle_request(request).unwrap();
-    cockpit.submit("hi".into());
+    cockpit.publish_session().unwrap();
+    cockpit.draw().unwrap();
+    // #3809. The prompt echo and the member log must not commit the
+    // same line twice, even across a second repaint.
+    cockpit.on_event(Event::Paste("helloscout".into())).unwrap();
+    cockpit
+        .on_event(Event::Key(crossterm::event::KeyCode::Enter.into()))
+        .unwrap();
+    assert!(cockpit.editor.draft().is_empty());
+    cockpit.draw().unwrap();
+    cockpit.publish_session().unwrap();
+    cockpit.draw().unwrap();
+    cockpit.publish_session().unwrap();
+    let transcript = cockpit
+        .screen
+        .tail
+        .iter()
+        .map(|row| String::from_utf8_lossy(row))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(transcript.matches("helloscout").count(), 1, "{transcript}");
     assert!(
         matches!(read.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
         "main's read must stay pending while a member takes the line"
     );
     assert!(cockpit.queued.is_empty(), "nothing is queued for main");
     assert!(
-        roster.log(id).iter().any(|line| line == "you: hi"),
+        roster.log(id).iter().any(|line| line == "you: helloscout"),
         "the member's log: {:?}",
         roster.log(id)
     );
+
+    // #3809. The member still holds its inbox while shutting down. Enter
+    // must preserve a rejected draft without giving it to the main session.
+    cockpit
+        .on_event(Event::Paste("late message".into()))
+        .unwrap();
+    assert_eq!(cockpit.editor.draft(), "late message");
+    assert!(roster.stop(id));
+    cockpit
+        .on_event(Event::Key(crossterm::event::KeyCode::Enter.into()))
+        .unwrap();
+    assert_eq!(cockpit.editor.draft(), "late message");
+    assert_eq!(cockpit.switch.name(), None);
+    assert!(matches!(
+        read.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    assert!(cockpit.queued.is_empty());
+    assert!(!roster
+        .log(id)
+        .iter()
+        .any(|line| line.contains("late message")));
     drop(cockpit);
     drop(tty);
 }
@@ -234,7 +301,10 @@ pub(crate) fn flock_wq_case() {
         .start(Some("a"), &crate::commands::flock::test_authority())
         .unwrap();
     let id = flock.id_of(&name).unwrap();
-    cockpit.switch.switch_in(&roster, id);
+    cockpit.switch.switch_in(
+        &crate::session_view::SessionMembers::new(roster.clone()),
+        id,
+    );
     cockpit
         .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
         .unwrap();
@@ -686,7 +756,9 @@ pub(crate) fn cockpit_agent_list_case() {
     let mut cockpit = Presenter::open(surface).expect("cockpit");
     let roster = Roster::monotonic();
     cockpit
-        .handle_request(SurfaceRequest::SetAgents(Arc::clone(&roster)))
+        .handle_request(SurfaceRequest::SetAgents(
+            crate::session_view::SessionMembers::new(Arc::clone(&roster)),
+        ))
         .unwrap();
     cockpit.draw().unwrap();
     let empty_h = cockpit.screen.block_h;
@@ -2503,4 +2575,4 @@ fn a_panic_restores_the_real_termios_through_the_modes_guard() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:44 EST | Date: 2026-12-27

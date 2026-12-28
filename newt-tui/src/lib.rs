@@ -325,6 +325,7 @@ mod list_cursor;
 #[cfg(feature = "rich-tui")]
 mod models_panel;
 // #1669: the channel seam that lets a session's turn stop owning the keyboard.
+mod session_view;
 mod session_worker;
 // #1669 PR-B: the tab projection that crosses the surface protocol.
 mod agent_list;

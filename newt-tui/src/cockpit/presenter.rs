@@ -1921,14 +1921,8 @@ impl Presenter {
                 self.editor.set_history(self.surface.history());
             }
             SurfaceRequest::SaveHistory => self.surface.save_history(),
-            SurfaceRequest::SetRuntimeContext {
-                model,
-                endpoint,
-                gauge,
-                session,
-            } => {
-                self.surface
-                    .set_runtime_context(&model, &endpoint, gauge, &session);
+            SurfaceRequest::SetRuntimeContext(view) => {
+                self.surface.set_runtime_context(view);
                 self.dirty = true;
             }
             SurfaceRequest::SetWaker(wake) => self.surface.set_waker(wake),
@@ -2876,7 +2870,7 @@ impl Presenter {
         let Some(roster) = self.surface.roster().cloned() else {
             return Ok(());
         };
-        let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
+        let Some(row) = roster.row(id) else {
             return Ok(());
         };
         let output = self.screen.tty.try_clone()?;
@@ -3007,15 +3001,16 @@ impl Presenter {
     /// A submitted line: the session's if it is waiting for one, otherwise
     /// queued for the next `ReadLine`. Receiving it later never echoes it.
     fn submit(&mut self, body: String) -> bool {
-        match self.switch.route(self.surface.flock().map(|f| &**f), &body) {
+        match self.switch.route(self.surface.flock(), &body) {
             crate::flock_view::Routed::Exit => {
                 self.close();
                 return false;
             }
             crate::flock_view::Routed::Main => {}
             crate::flock_view::Routed::Sent => return true,
-            crate::flock_view::Routed::Gone(note) => {
-                let _ = self.show_rows(vec![note]);
+            crate::flock_view::Routed::Gone(ended) => {
+                let rows = ended.handoff(self.surface.roster());
+                let _ = self.show_rows(rows);
                 return false;
             }
         }
@@ -3035,9 +3030,7 @@ impl Presenter {
             // just typed would meet silence until the run ends. Ask the run
             // for its status; it answers at its next tick, without a model.
             if let Some(roster) = self.surface.roster() {
-                if roster.rows().iter().any(|row| row.state.is_live()) {
-                    roster.ask();
-                }
+                roster.ask_if_live();
             }
         }
         true
@@ -4995,4 +4988,4 @@ pub(crate) use migration_acceptance::{
     cockpit_migration_case, persona_migration_case, startup_migration_case,
 };
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:07 EST | Date: 2026-12-27
