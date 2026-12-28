@@ -60,6 +60,7 @@ pub(crate) struct ModeTools {
     pub auto: bool,
     pub devops: bool,
     pub herdr: bool,
+    pub herding: bool,
 }
 
 // Callers constructing a catalog without an interactive pane can still pass
@@ -70,6 +71,7 @@ impl From<bool> for ModeTools {
             auto,
             devops: false,
             herdr: false,
+            herding: false,
         }
     }
 }

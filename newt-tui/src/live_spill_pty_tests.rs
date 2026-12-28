@@ -6,7 +6,7 @@ use crate::interaction_view_pty_test::erasing_screen;
 use crate::panel_raw_mode_pty_test::Pump;
 use crate::prompt_visibility_test::wait_for_child;
 use newt_core::agentic::{CompletedSpillRenderer, FileChangePresentation};
-use newt_core::{LiveToolOutput, ToolOutputStream};
+use newt_core::{LiveOutput, LiveOutputStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -143,7 +143,7 @@ fn live_frame_child() {
         for n in 0..40 {
             renderer.write(
                 1,
-                ToolOutputStream::Stdout,
+                LiveOutputStream::Stdout,
                 format!("spill-{n:02}\n").as_bytes(),
             );
         }
@@ -429,12 +429,28 @@ mod spill_input {
         let cancel = AtomicBool::new(false);
         let spill = (owner != "none").then_some(renderer.as_ref() as &dyn crate::SpillInput);
         crate::with_live_spill_watch(true, &cancel, false, spill, || {
-            if spill.is_some() {
-                // Drive the same callbacks as a streaming tool. The component
-                // also produces output before a separate tool starts.
-                renderer.start(1);
+            // #1414. Use the same bounded dispatcher as the real tool and
+            // navigation producers. Observe each write in the retained view
+            // before advancing the test, including while paint is suspended.
+            let session =
+                spill.map(|_| newt_core::LiveOutputSession::start(Some(renderer.clone())).unwrap());
+            let emit =
+                |line: &str| {
+                    let session = session.as_ref().unwrap();
+                    session
+                        .relay()
+                        .write(LiveOutputStream::Stdout, format!("{line}\n").as_bytes());
+                    let until = Instant::now() + REACH;
+                    while !renderer.lock_state().view.as_ref().is_some_and(|view| {
+                        view.frame().lines().iter().any(|row| row.contains(line))
+                    }) {
+                        assert!(Instant::now() < until, "missing producer line {line}");
+                        std::thread::yield_now();
+                    }
+                };
+            if session.is_some() {
                 if owner == "component" {
-                    renderer.write(1, ToolOutputStream::Stdout, b"indexing\n");
+                    emit("indexing");
                     // This producer's generation outlives a whole, separate tool call.
                     let (listing, ok) = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -448,21 +464,34 @@ mod spill_input {
                         ));
                     assert!(ok && listing.contains("control.sock"), "{listing}");
                 }
-                renderer.write(1, ToolOutputStream::Stdout, format!("{FRAME}\n").as_bytes());
+                emit(FRAME);
             } else {
                 println!("watcher ready");
             }
             match case.as_str() {
+                // #1415. The type-ahead case only reads EOF after the producer
+                // has stopped. Read a single Ctrl+D here while the live frame
+                // lends stdin to a canonical permission question.
+                "ctrl_d_at_prompt" => {
+                    receive(&control, b'?');
+                    let window = newt_core::tty::Terminal::suspend_for_prompt(
+                        newt_core::tty::TerminalTaker::PermissionAuthorization,
+                    );
+                    window.ask("live permission> ").unwrap();
+                    let mut line = String::new();
+                    assert_eq!(window.read_line_into(&mut line).unwrap(), 0);
+                    assert!(line.is_empty());
+                    assert!(!cancel.load(Ordering::Relaxed));
+                    drop(window);
+                    emit(UPDATE);
+                    receive(&control, b'f');
+                }
                 "prompt" => {
                     receive(&control, b'?');
                     std::thread::scope(|scope| {
                         scope.spawn(|| {
                             receive(&control, b'w');
-                            renderer.write(
-                                1,
-                                ToolOutputStream::Stdout,
-                                format!("{UPDATE}\n").as_bytes(),
-                            );
+                            emit(UPDATE);
                             (&control).write_all(b"w").unwrap();
                         });
                         let mut state = PermissionPromptState::default();
@@ -490,9 +519,7 @@ mod spill_input {
                 }
                 _ => unreachable!(),
             }
-            if spill.is_some() {
-                renderer.finish(1);
-            }
+            drop(session);
         });
         if case == "ctrl_d" {
             use crate::chat::{InputSurface, ReadOutcome};
@@ -556,6 +583,25 @@ mod spill_input {
                     pty.type_in("\x04x");
                     wait("empty prompt> ");
                     pty.type_in("\x04");
+                }
+                "ctrl_d_at_prompt" => {
+                    control.write_all(b"?").unwrap();
+                    wait("live permission> ");
+                    transcript.push_str(&pty.screen());
+                    let waiting = erasing_screen(&transcript, 24).0.join("\n");
+                    assert!(
+                        waiting.contains("live permission>") && !waiting.contains(FRAME),
+                        "{waiting}"
+                    );
+                    pty.type_in("\x04");
+                    wait(UPDATE);
+                    transcript.push_str(&pty.screen());
+                    let restored = erasing_screen(&transcript, 24).0.join("\n");
+                    assert!(
+                        restored.contains(FRAME) && restored.contains(UPDATE),
+                        "{restored}"
+                    );
+                    control.write_all(b"f").unwrap();
                 }
                 "prompt" => {
                     control.write_all(b"?").unwrap();
@@ -627,6 +673,8 @@ mod spill_input {
     }
 
     cases!(none, ctrl_d);
-    cases!(tool, ctrl_c, ctrl_d, esc, prompt);
-    cases!(component, ctrl_c, ctrl_d, esc, prompt);
+    cases!(tool, ctrl_c, ctrl_d, ctrl_d_at_prompt, esc, prompt);
+    cases!(component, ctrl_c, ctrl_d, ctrl_d_at_prompt, esc, prompt);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27

@@ -25,7 +25,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers,
 };
 use crossterm::terminal::{Clear, ClearType};
@@ -333,7 +333,7 @@ impl LeanSurface {
         self.render(prompt, &state)?;
 
         let signal = loop {
-            match event::read()? {
+            match newt_core::tty::input::read()? {
                 Event::Key(k) => {
                     if let Some(sig) = apply_key(&mut state, k, &self.history) {
                         break sig;
@@ -643,3 +643,5 @@ mod tests {
         assert_eq!(surf.history, vec!["a".to_string(), "b".to_string()]);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

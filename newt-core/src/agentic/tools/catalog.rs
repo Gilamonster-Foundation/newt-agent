@@ -834,6 +834,7 @@ pub(super) enum Gate {
     DevOps,
     /// Shepherding inside Herdr (#3570).
     Herdr,
+    Herding,
     /// At least one MCP server was discovered (#3036).
     Mcp,
 }
@@ -1050,6 +1051,11 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         gate: Gate::DevOps,
     },
     ToolSpec {
+        name: "herding",
+        definition: super::super::flock::herding_definition,
+        gate: Gate::Herding,
+    },
+    ToolSpec {
         name: "herdr_panes",
         definition: super::super::operating_mode::herdr_panes_definition,
         gate: Gate::Herdr,
@@ -1145,6 +1151,7 @@ fn gate_satisfied(
         Gate::OperatingMode => mode_tools.auto,
         Gate::DevOps => mode_tools.devops,
         Gate::Herdr => mode_tools.herdr,
+        Gate::Herding => mode_tools.herding,
         Gate::Mcp => with_mcp,
     }
 }

@@ -246,7 +246,7 @@ impl Panes {
                     entry.pane.pane_id, entry.what
                 );
                 ensure!(
-                    ask_once(ask, &q, "Grant") == Some("allow".into()),
+                    crate::settings_form::ask_once(ask, &q, "Grant") == Some("allow".into()),
                     "{DENIED} Do not do it another way; tell them the {right} grant on {label} was denied."
                 );
                 let r = self.rights.entry(entry.pane.terminal_id).or_default();
@@ -295,7 +295,7 @@ impl Panes {
                     text.escape_default()
                 );
                 ensure!(
-                    ask_once(ask, &q, "Allow once") == Some("allow".into()),
+                    crate::settings_form::ask_once(ask, &q, "Allow once") == Some("allow".into()),
                     "{DENIED} Do not run it anywhere else; tell them it was denied."
                 );
                 ensure!(
@@ -317,34 +317,6 @@ impl Panes {
         )?;
         Ok(())
     }
-}
-
-/// Deny or one allow, nothing longer-lived. `Some("allow")` only on the allow key.
-fn ask_once(
-    ask: crate::settings_form::Ask<'_>,
-    question: &str,
-    allow: &'static str,
-) -> Option<String> {
-    use newt_interaction::SemanticRole::{Allow, Deny};
-    use newt_policy::permissions::ChoiceSpec;
-    let form = crate::permissions::choice_form(
-        question,
-        &[
-            ChoiceSpec {
-                id: "deny",
-                label: "Deny",
-                key: "n",
-                role: Deny,
-            },
-            ChoiceSpec {
-                id: "allow",
-                label: allow,
-                key: "y",
-                role: Allow,
-            },
-        ],
-    );
-    crate::settings_form::ask_choice(ask, &form.definition)
 }
 
 #[cfg(test)]

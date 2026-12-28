@@ -3325,6 +3325,7 @@ dependencies = [
  "newt-skills",
  "newt-tuner",
  "newtui",
+ "num-cmp",
  "parking_lot",
  "pulldown-cmark",
  "regex",
@@ -3430,9 +3431,9 @@ dependencies = [
 
 [[package]]
 name = "newtui"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bad62e9f3a82a74f942de99ddd58e612dac510b3270844f13d2db4658a25fc6"
+checksum = "ec45f97337acdfd4b97a87dba5ffcdbd64c94ccbf7a325fb59bccdf5d8a17da3"
 
 [[package]]
 name = "nix"
@@ -3502,6 +3503,12 @@ dependencies = [
  "num-integer",
  "num-traits",
 ]
+
+[[package]]
+name = "num-cmp"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63335b2e2c34fae2fb0aa2cecfd9f0832a1e24b3b32ecec612c3426d46dc8aaa"
 
 [[package]]
 name = "num-conv"

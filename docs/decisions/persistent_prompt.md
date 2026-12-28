@@ -88,7 +88,7 @@ healthy processes (#1727).
 
 That gap was never a missing writer that phase 2's block lease had to create.
 The ONE spinner already existed; it was simply scoped to the *inference* call
-and gone before the tool ran, and `LiveToolOutput::start` is bookkeeping whose
+and gone before the tool ran, and `LiveOutput::start` is bookkeeping whose
 first paint is the child's **first byte**. Closed in the tool funnel
 (`execute_tool_with_display_cancellable` in `newt-core/src/agentic/tools/dispatch.rs`)
 by holding a per-call spinner that
@@ -174,3 +174,5 @@ owns:
   prompt; phase 3 adds queued-message UI, still not mid-turn injection).
 - Any LEAN-surface rendering change.
 - Windows: the watcher is unix-only today; type-ahead rides the same cfg.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

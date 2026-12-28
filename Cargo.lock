@@ -1466,7 +1466,7 @@ checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 [[package]]
 name = "crossterm"
 version = "0.28.1"
-source = "git+https://github.com/hartsock/crossterm?rev=129014d64a449646a09b6da1cc6e05af69bd4cb4#129014d64a449646a09b6da1cc6e05af69bd4cb4"
+source = "git+https://github.com/hartsock/crossterm?rev=e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5#e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5"
 dependencies = [
  "bitflags 2.13.0",
  "crossterm_winapi",
@@ -4184,12 +4184,6 @@ checksum = "e752191d037c44ad111a8caa762921926658402f01cc1253f7bef2020ece4f5e"
 dependencies = [
  "bitflags 2.13.0",
 ]
-
-[[package]]
-name = "linked-hash-map"
-version = "0.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0717cef1bc8b636c6e1c1bbdefc09e6322da8a9321966e8928ef80d20f7f770f"
 
 [[package]]
 name = "linux-raw-sys"
@@ -7437,7 +7431,6 @@ dependencies = [
  "serde_derive",
  "thiserror 2.0.18",
  "walkdir",
- "yaml-rust",
 ]
 
 [[package]]
@@ -9387,15 +9380,6 @@ checksum = "d3dc9559429edf0cd3f327cc0afd9d6b36fa8cec6d93107b7fbe64f806b5f2d9"
 dependencies = [
  "log",
  "markup5ever",
-]
-
-[[package]]
-name = "yaml-rust"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56c1936c4cc7a1c9ab21a1ebb602eb942ba868cbd44a99cb7cdc5892335e1c85"
-dependencies = [
- "linked-hash-map",
 ]
 
 [[package]]

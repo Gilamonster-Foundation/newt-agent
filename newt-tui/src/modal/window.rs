@@ -15,7 +15,7 @@ use newtui::{
         scrollbar::{Axis, Scrollbars, Symbols},
         Address, Bindings, Control, Definition, Source,
     },
-    layout::Rect as Area,
+    layout::{ModalSize, Rect as Area, SizeKey},
 };
 use ratatui::layout::Rect;
 use std::sync::LazyLock;
@@ -307,7 +307,11 @@ impl Window<'_> {
     }
 
     fn refresh(&mut self, viewport: Area) {
-        self.cancel_press();
+        // A drag can change the rows on loan several times before release.
+        // A real terminal resize cancels capture in the event loop.
+        if self.press != Some(Hit::TitleBar) {
+            self.cancel_press();
+        }
         if self.nested {
             self.dialog
                 .refresh(
@@ -324,12 +328,13 @@ impl Window<'_> {
     /// A grip override otherwise keeps clamping the window inside a larger loan.
     pub(crate) fn size_request(
         &mut self,
-        size: &mut crate::modal_size::ModalSize,
-        intent: crate::modal_size::SizeKey,
+        size: &mut ModalSize,
+        intent: SizeKey,
         granted: u16,
     ) -> Option<u16> {
-        use crate::modal_size::SizeKey;
-        self.cancel_press();
+        if !matches!(intent, SizeKey::To(_)) {
+            self.cancel_press();
+        }
         let area = self.area();
         let requested = size.apply(intent, granted);
         match intent {
@@ -347,7 +352,7 @@ impl Window<'_> {
             }
             _ if self.hand_sized => {
                 self.before_zoom = None;
-                let mut inner = crate::modal_size::ModalSize::new(area.height);
+                let mut inner = ModalSize::new(area.height);
                 if let Some(height) = inner.apply(intent, area.height) {
                     self.dialog.resize_to(area.width, height);
                 }
@@ -467,6 +472,17 @@ impl Window<'_> {
         self.press = None;
         self.preview = None;
         self.dialog.release();
+    }
+
+    /// A title that fills the height on loan controls the top edge.
+    /// Shorter windows move within the existing loan. Use the same hit as
+    /// ordinary title dragging so a margin or close button cannot resize.
+    pub(crate) fn edge_size(&self, event: MouseEvent, area: Rect) -> Option<SizeKey> {
+        (event.kind == MouseEventKind::Drag(MouseButton::Left)
+            && self.press == Some(Hit::TitleBar)
+            && self.area().height == area.height
+            && event.row != area.y)
+            .then(|| SizeKey::To(area.bottom().saturating_sub(event.row)))
     }
 
     pub(crate) fn resizing(&self) -> bool {
@@ -600,4 +616,4 @@ pub(crate) fn default_choice_fixture() -> newt_core::test_guard::GlobalSettingsG
 #[cfg(test)]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:02 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

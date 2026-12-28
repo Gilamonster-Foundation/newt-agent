@@ -37,7 +37,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 #[cfg(test)]
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use newt_core::tty::raw_mode::RawModeGuard;
@@ -1065,6 +1065,7 @@ pub(crate) struct RawPasteGuard {
     /// paste-then-raw structurally — the order this type's doc argues for, now
     /// enforced by the language instead of by two adjacent statements someone
     /// could reorder while tidying.
+    _keyboard: newt_core::tty::input::KeyboardGuard,
     _raw: RawModeGuard,
 }
 
@@ -1079,7 +1080,10 @@ impl RawPasteGuard {
         // Best-effort exactly as before: a terminal that does not support it
         // is not a reason to refuse the turn.
         let _ = crossterm::execute!(io::stdout(), EnableBracketedPaste);
-        Ok(Self { _raw: raw })
+        Ok(Self {
+            _keyboard: newt_core::tty::input::KeyboardGuard::enter(),
+            _raw: raw,
+        })
     }
 }
 
@@ -1285,15 +1289,14 @@ impl RichSurface {
             terminal.draw(|f| me.draw(f, self.chrome(), false))?;
 
             // 250ms timeout drives the live clock when idle.
-            if !event::poll(Duration::from_millis(250))? {
+            let Some(evt) = newt_core::tty::input::next(Duration::from_millis(250))? else {
                 // Ring only wakes an EMPTY prompt: never discard what the
                 // operator is typing. A ring that finds text stays rung.
                 if self.take_idle_wake(&me) {
                     break ReadOutcome::Wake;
                 }
                 continue;
-            }
-            let evt = event::read()?;
+            };
             match me.on_event(evt, &mut terminal)? {
                 None => {}
                 Some(EditorOutcome::Line(body)) => break ReadOutcome::Line(body),

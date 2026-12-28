@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use newt_core::agentic::live_progress::{decode_text, LiveProgress, Part};
 use newt_core::agentic::shepherd::{MemberPhase, MemberProgress, MEMBER_ACTIVITY_PREFIX};
-use newt_core::agentic::{LiveHooks, LiveToolOutput, ToolOutputStream};
+use newt_core::agentic::{LiveHooks, LiveOutput, LiveOutputStream};
 
 /// How often, at most, progress is written. The host's surface redraws four
 /// times a second, so more would not be seen.
@@ -135,7 +135,7 @@ impl Report {
     pub(crate) fn hooks(self: &Arc<Self>) -> LiveHooks {
         LiveHooks {
             progress: Arc::clone(self) as Arc<dyn LiveProgress>,
-            tool_output: Arc::clone(self) as Arc<dyn LiveToolOutput>,
+            output: Arc::clone(self) as Arc<dyn LiveOutput>,
         }
     }
 }
@@ -166,7 +166,7 @@ impl LiveProgress for Report {
     }
 }
 
-impl LiveToolOutput for Report {
+impl LiveOutput for Report {
     fn start(&self, generation: u64) {
         let mut state = self.state();
         if generation >= state.newest {
@@ -176,13 +176,13 @@ impl LiveToolOutput for Report {
         }
     }
 
-    fn write(&self, generation: u64, stream: ToolOutputStream, chunk: &[u8]) {
+    fn write(&self, generation: u64, stream: LiveOutputStream, chunk: &[u8]) {
         let mut state = self.state();
         if state.command == Some(generation) {
             state.set(MemberPhase::Output);
             let carry = match stream {
-                ToolOutputStream::Stdout => 0,
-                ToolOutputStream::Stderr => 1,
+                LiveOutputStream::Stdout => 0,
+                LiveOutputStream::Stderr => 1,
             };
             let text = decode_text(&mut state.carry[carry], chunk);
             state.push(&text);
@@ -360,9 +360,9 @@ mod tests {
     fn only_the_running_commands_output_is_reported() {
         let lines = written(|report| {
             report.start(1);
-            report.write(1, ToolOutputStream::Stdout, b"Compiling newt-core\n");
+            report.write(1, LiveOutputStream::Stdout, b"Compiling newt-core\n");
             report.abandon(1);
-            report.write(1, ToolOutputStream::Stdout, b"late\n");
+            report.write(1, LiveOutputStream::Stdout, b"late\n");
         });
         assert_eq!(lines.len(), 1, "{lines:?}");
         let progress = MemberProgress::parse(&lines[0]).unwrap();
@@ -373,7 +373,7 @@ mod tests {
             report.start(3);
             report.start(2);
             report.abandon(2);
-            report.write(3, ToolOutputStream::Stdout, b"Checking newt-core\n");
+            report.write(3, LiveOutputStream::Stdout, b"Checking newt-core\n");
         });
         let progress = MemberProgress::parse(&lines[0]).unwrap();
         assert_eq!(progress.crawl, "Checking newt-core\n");
@@ -386,9 +386,9 @@ mod tests {
         let bytes = "café\n".as_bytes();
         let lines = written(|report| {
             report.start(1);
-            report.write(1, ToolOutputStream::Stdout, &bytes[..4]);
-            report.write(1, ToolOutputStream::Stderr, b"warning: x\n");
-            report.write(1, ToolOutputStream::Stdout, &bytes[4..]);
+            report.write(1, LiveOutputStream::Stdout, &bytes[..4]);
+            report.write(1, LiveOutputStream::Stderr, b"warning: x\n");
+            report.write(1, LiveOutputStream::Stdout, &bytes[4..]);
         });
         let progress = MemberProgress::parse(&lines[0]).unwrap();
         assert_eq!(progress.crawl, "cafwarning: x\né\n");
@@ -414,3 +414,5 @@ mod tests {
         drop(queued);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

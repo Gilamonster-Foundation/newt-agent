@@ -811,6 +811,51 @@ async fn plan_disposition_updates_ledger_but_still_denies_workspace_mutation() {
 }
 
 #[tokio::test]
+async fn herding_requires_an_operator_host_and_never_dispatches_during_plan_or_research() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let seen = AtomicUsize::new(0);
+    let send = |_: &serde_json::Value| {
+        seen.fetch_add(1, Ordering::Relaxed);
+        Ok("queued".to_string())
+    };
+    let mut no_mcp = NoMcp;
+    for (host, disposition) in [
+        (false, PromptDisposition::Act),
+        (true, PromptDisposition::Plan),
+        (true, PromptDisposition::Research),
+        (true, PromptDisposition::Explain),
+        (true, PromptDisposition::Act),
+    ] {
+        let answer = execute_tool_with_collaborators(
+            "herding",
+            &serde_json::json!({"action":"dispatch","worker":"reader","brief":"read chapter 1"}),
+            "/workspace",
+            false,
+            20,
+            &Caveats::top(),
+            &mut no_mcp,
+            ToolCollaborators {
+                herding: host.then_some(&send),
+                ..Default::default()
+            },
+            false,
+            disposition,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let allowed = host && disposition == PromptDisposition::Act;
+        assert_eq!(
+            seen.load(Ordering::Relaxed),
+            usize::from(allowed),
+            "{answer}"
+        );
+        assert_eq!(answer.contains("queued"), allowed, "{answer}");
+    }
+}
+
+#[tokio::test]
 async fn auto_mode_selector_dispatches_through_session_control_without_current_widening() {
     #[derive(Default)]
     struct RecordingControl(std::sync::Mutex<Vec<String>>);
