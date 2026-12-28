@@ -20,6 +20,7 @@
   /context request         - preview the next request's system messages and tools; sends nothing
   /context record [on|off] - keep model inputs in memory for this conversation or clear them
   /context browse [turn]   - read recorded requests and follow compaction and tool sources
+  /context result [n]      - reopen a recorded member diff, checks, review and input links
   /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status
   /remember <fact>         - add a fact to persistent NOTES.md
   /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); says so if nothing is pending
@@ -65,7 +66,7 @@
   /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`
   /flock review <name>     - reopen a pending brief for a named worker
   /flock triage [help]     - inspect or correct local worker feedback
-  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)
+  /flock shepherd [on|off] - delegate multi-step plans (default off). Turn on for any plan with a file list, even one step.
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
@@ -126,6 +127,7 @@ to reopen the latest conversation automatically.
   /context request         - preview the next request's system messages and tools; sends nothing
   /context record [on|off] - keep model inputs in memory for this conversation or clear them
   /context browse [turn]   - read recorded requests and follow compaction and tool sources
+  /context result [n]      - reopen a recorded member diff, checks, review and input links
   /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status
   /remember <fact>         - add a fact to persistent NOTES.md
   /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); says so if nothing is pending
@@ -173,7 +175,7 @@ to reopen the latest conversation automatically.
   /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`
   /flock review <name>     - reopen a pending brief for a named worker
   /flock triage [help]     - inspect or correct local worker feedback
-  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)
+  /flock shepherd [on|off] - delegate multi-step plans (default off). Turn on for any plan with a file list, even one step.
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output

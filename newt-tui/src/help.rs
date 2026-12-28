@@ -847,6 +847,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /context request         - preview the next request's system messages and tools; sends nothing",
         "  /context record [on|off] - keep model inputs in memory for this conversation or clear them",
         "  /context browse [turn]   - read recorded requests and follow compaction and tool sources",
+        "  /context result [n]      - reopen a recorded member diff, checks, review and input links",
         "  /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status",
         "  /remember <fact>         - add a fact to persistent NOTES.md",
         "  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); \
@@ -896,7 +897,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`",
         "  /flock review <name>     - reopen a pending brief for a named worker",
         "  /flock triage [help]     - inspect or correct local worker feedback",
-        "  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)",
+        "  /flock shepherd [on|off] - delegate multi-step plans (default off). Turn on for any plan with a file list, even one step.",
         "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)",
         "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
@@ -941,4 +942,4 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:43 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:16 EST | Date: 2026-12-27
