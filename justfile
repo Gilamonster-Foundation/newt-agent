@@ -332,8 +332,8 @@ mutations:
     cargo test -p newt-core --test mutation_pins
     cargo test -p newt-core --test mutations -- --ignored --nocapture
 
-# Mirrors ci.yml's npm installer matrix on the current host. No npm install:
-# the shim sources and tests use only Node's standard library.
+# Mirrors the installer tests in ci.yml's test-npm and macos jobs.
+# The shim sources and tests use only Node's standard library.
 npm-test:
     npm --prefix npm test
 
@@ -676,4 +676,4 @@ formal:
     bash formal/test-check-libraries.sh
     TLA_SPEC_DIR="$PWD/formal/tla" bash spec/tla/check.sh ContentAddressableLog
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:52 EST | Date: 2026-12-27
