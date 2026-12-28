@@ -25,10 +25,9 @@ const INSPECTION_SCHEMA_VERSION: u8 = 1;
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const MAX_INSPECTION_DEPTH: usize = 32;
 
-/// brush-parser (brush-ocap-parser 0.5.0-rc.1) parses with a PEG grammar
-/// that does not memoize, so each failed alternative parses again everything
-/// nested in it, and parse time multiplies with each level of nesting.
-/// Measured in a debug build, a level costs about 2x for `${`, `$[` and
+/// Brush uses a PEG grammar. Some alternatives can reparse nested terms.
+/// Keep the limits measured on 0.5.0-rc.1 even though rc.2 memoizes brace
+/// expressions. In the earlier debug build a level cost about 2x for `${`, `$[` and
 /// `$((`, 3x for `{` in brace expansion, and 14 to 20x for a subscript. Each
 /// open frame weighs about twice the log2 of its factor, and a string whose
 /// open frames ever weigh more than this is refused before it is parsed; at
@@ -304,8 +303,7 @@ pub fn inspect_shell(cmd: &str) -> Result<ShellInspection, ShellInspectionError>
 /// strict contract: xargs can turn input into runtime code or arguments.
 #[cfg(any(test, feature = "confine"))]
 pub(crate) fn known_delegated_programs(source: &str) -> Vec<String> {
-    // As in `inspect_shell`, the whole walk runs in `contain_parser`: brush-parser can
-    // panic on a word (a brace sequence), not only on the program.
+    // Contain the whole walk, including each word parsed after a refusal.
     contain_parser(|| Ok(delegated_programs(source))).unwrap_or_default()
 }
 
@@ -452,9 +450,7 @@ fn delegated_programs(source: &str) -> Vec<String> {
 /// Run `parse` on a thread with [`PARSER_STACK_BYTES`] of stack, so no
 /// source within the inspector's bounds can overflow the caller's stack, and
 /// refuse a source that panics brush-parser rather than unwind into the
-/// caller. brush-parser unwraps an out-of-range increment in a brace
-/// sequence, as in `{1..2..99999999999999999999}`, and its tokenizer unwraps
-/// a closing character it did not find, in 123 of 300,000 random sources.
+/// caller. Older parser versions panicked for some malformed expansions.
 /// Under `panic = "abort"` the process aborts instead, so nothing runs
 /// either way.
 pub(crate) fn contain_parser<T: Send>(
@@ -775,7 +771,7 @@ fn is_here_document_body(tokens: &[Token], position: usize) -> bool {
     tokens
         .get(position + 1)
         .map(Token::location)
-        .is_some_and(|next| next.start.index == next.end.index)
+        .is_some_and(|next| next.start.byte_offset == next.end.byte_offset)
 }
 
 /// How brush-parser reads the text it is about to parse.
@@ -1067,8 +1063,8 @@ fn simple_command_source(
     let mut end = 0_usize;
     let mut include = |word: &Word| {
         if let Some(span) = word.location() {
-            start = start.min(span.start.index);
-            end = end.max(span.end.index);
+            start = start.min(span.start.byte_offset);
+            end = end.max(span.end.byte_offset);
         }
     };
     if let Some(prefix) = &simple.prefix {
@@ -1089,7 +1085,7 @@ fn simple_command_source(
             "simple command has no complete source location",
         ));
     }
-    Ok(slice_char_range(source, start, end)?.to_string())
+    Ok(slice_byte_range(source, start, end)?.to_string())
 }
 
 fn include_item_words(item: &CommandPrefixOrSuffixItem, include: &mut impl FnMut(&Word)) {
@@ -1110,28 +1106,25 @@ fn include_item_words(item: &CommandPrefixOrSuffixItem, include: &mut impl FnMut
     }
 }
 
-fn slice_char_range(source: &str, start: usize, end: usize) -> Result<&str, ShellInspectionError> {
+fn slice_byte_range(source: &str, start: usize, end: usize) -> Result<&str, ShellInspectionError> {
     if start > end {
         return Err(ShellInspectionError::new(
             "parser returned an inverted source span",
         ));
     }
-    let byte_start = char_index_to_byte(source, start).ok_or_else(|| {
-        ShellInspectionError::new("parser returned a source-span start outside the command")
-    })?;
-    let byte_end = char_index_to_byte(source, end).ok_or_else(|| {
-        ShellInspectionError::new("parser returned a source-span end outside the command")
-    })?;
-    source.get(byte_start..byte_end).ok_or_else(|| {
+    if start > source.len() {
+        return Err(ShellInspectionError::new(
+            "parser returned a source-span start outside the command",
+        ));
+    }
+    if end > source.len() {
+        return Err(ShellInspectionError::new(
+            "parser returned a source-span end outside the command",
+        ));
+    }
+    source.get(start..end).ok_or_else(|| {
         ShellInspectionError::new("parser returned a source span that is not a UTF-8 boundary")
     })
-}
-
-fn char_index_to_byte(source: &str, index: usize) -> Option<usize> {
-    if index == source.chars().count() {
-        return Some(source.len());
-    }
-    source.char_indices().nth(index).map(|(byte, _)| byte)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1363,11 +1356,9 @@ fn inspect_redirect(
             })
         }
         IoRedirect::HereDocument(fd, document) => {
-            // Where Brush and a POSIX shell end a body at different lines, a
-            // line inside Brush's body runs as a command in the POSIX shell.
-            // They part on quotes inside the delimiter, on `$` constructs
-            // (which can also split the tag from the rest of its word) and
-            // on leading whitespace, so accept only a plain word.
+            // Keep the delimiter grammar independent of the selected shell.
+            // Brush rc.2 agrees with sh on more quoted tags than rc.1 did.
+            // That does not make an arbitrary delimiter a plain word.
             if !is_plain_here_document_tag(&document.here_end, source) {
                 let tag = &document.here_end;
                 let written = source_between_words(tag, tag, source)
@@ -1378,12 +1369,17 @@ fn inspect_redirect(
                 )));
             }
             let operation = if document.requires_expansion {
-                // POSIX shells read `\<newline>` in an expanding body as a line
-                // continuation; Brush keeps it as text. Refuse rather than
-                // project one reading.
-                if document.doc.value.contains("\\\n") {
+                // The parser now folds line continuations. Check the original
+                // body as well so its normalized rendering cannot hide a join.
+                let span = document.doc.location().ok_or_else(|| {
+                    ShellInspectionError::new(
+                        "cannot inspect expanding here-document: missing source span",
+                    )
+                })?;
+                let raw = slice_byte_range(source, span.start.byte_offset, span.end.byte_offset)?;
+                if raw.contains("\\\n") || document.doc.value.contains("\\\n") {
                     return Err(ShellInspectionError::new(
-                        "cannot inspect expanding here-document: a backslash-newline continues the line in POSIX shells but is text in Brush",
+                        "cannot inspect expanding here-document: a backslash-newline joins source lines",
                     ));
                 }
                 // Heredoc quotes are literal characters, unlike argv words.
@@ -1459,6 +1455,7 @@ fn inspect_word_constructs(
         warnings,
     )?;
     if braces {
+        check_brace_increment(&pieces, options)?;
         ensure_brace_expansion_is_inert(&word.value, options)?;
     }
     Ok(())
@@ -1594,6 +1591,18 @@ fn inspect_word_pieces(
                     ));
                 }
                 ensure_parameter_expansion_is_non_executing(expression, braces, depth)?;
+            }
+            WordPiece::Text(text)
+                if text.ends_with('$')
+                    && raw_word
+                        .get(piece_with_source.end_index..)
+                        .and_then(|rest| rest.strip_prefix('{'))
+                        .and_then(|rest| rest.split_once('}'))
+                        .is_some_and(|(parameter, _)| parameter.contains("<<")) =>
+            {
+                return Err(ShellInspectionError::new(
+                    "cannot inspect a here-document operator in unparsed parameter text",
+                ));
             }
             // Brush's word parser reads `$(` as text when its tokenizer cannot
             // find the substitution's end, as when a here-document's state
@@ -1975,31 +1984,38 @@ fn refuse_untiled_tokens(
     let tokens = brush_parser::tokenize_str_with_options(source, &options.tokenizer_options())
         .map_err(|error| ShellInspectionError::new(format!("malformed shell syntax: {error}")))?;
     for tag in tags {
+        // A nested expansion on the introducer line can span the start of
+        // the body. Keep that combination outside the inspection contract.
+        let rest = source.get(tag.end.byte_offset..).ok_or_else(|| {
+            ShellInspectionError::new("here-document tag ends outside the source")
+        })?;
+        let header = rest.split('\n').next().unwrap_or_default();
+        if contains_nested_command_syntax(header) || header.contains("${") {
+            return Err(ShellInspectionError::new(
+                "cannot inspect a nested expansion while a here-document is pending",
+            ));
+        }
         if let Some(word) = tokens
             .iter()
             .map(brush_parser::Token::location)
             .find(|word| {
-                (word.start.index, word.end.index) != (tag.start.index, tag.end.index)
-                    && word.start.index <= tag.start.index
-                    && tag.end.index <= word.end.index
+                (word.start.byte_offset, word.end.byte_offset)
+                    != (tag.start.byte_offset, tag.end.byte_offset)
+                    && word.start.byte_offset <= tag.start.byte_offset
+                    && tag.end.byte_offset <= word.end.byte_offset
             })
         {
             return Err(ShellInspectionError::new(format!(
                 "here-document delimiter lies inside the word `{}`, which is not a plain word, \
                  the only delimiter the inspector accepts",
-                slice_char_range(source, word.start.index, word.end.index)?
+                slice_byte_range(source, word.start.byte_offset, word.end.byte_offset)?
             )));
         }
     }
-    let bytes: Vec<usize> = (source.char_indices().map(|(byte, _)| byte))
-        .chain([source.len()])
-        .collect();
     let text = |start: usize, end: usize| {
-        (bytes.get(start).zip(bytes.get(end)))
-            .and_then(|(&start, &end)| source.get(start..end))
-            .ok_or_else(|| {
-                ShellInspectionError::new("tokenizer returned a source span outside the command")
-            })
+        source.get(start..end).ok_or_else(|| {
+            ShellInspectionError::new("tokenizer returned a source span outside the command")
+        })
     };
     let refuse_text_between = |start: usize, end: usize| {
         let mut between = text(start, end)?;
@@ -2021,25 +2037,30 @@ fn refuse_untiled_tokens(
         }
     };
     let mut spans: Vec<_> = (tokens.iter().map(brush_parser::Token::location))
-        .filter(|span| span.start.index < span.end.index)
+        .filter(|span| span.start.byte_offset < span.end.byte_offset)
         .collect();
     // A word sorts before the tokens inside it.
-    spans.sort_by_key(|span| (span.start.index, std::cmp::Reverse(span.end.index)));
+    spans.sort_by_key(|span| {
+        (
+            span.start.byte_offset,
+            std::cmp::Reverse(span.end.byte_offset),
+        )
+    });
     let mut covered = 0;
     for (index, span) in spans.iter().enumerate() {
-        if span.start.index < covered {
+        if span.start.byte_offset < covered {
             let word = spans[index - 1];
             return Err(ShellInspectionError::new(format!(
                 "`{}` lies inside the word `{}`, but Brush reads it as a token of its own; \
                  POSIX shells read the word whole",
-                text(span.start.index, span.end.index)?.trim_start(),
-                text(word.start.index, word.end.index)?.trim_start()
+                text(span.start.byte_offset, span.end.byte_offset)?.trim_start(),
+                text(word.start.byte_offset, word.end.byte_offset)?.trim_start()
             )));
         }
-        refuse_text_between(covered, span.start.index)?;
-        covered = span.end.index;
+        refuse_text_between(covered, span.start.byte_offset)?;
+        covered = span.end.byte_offset;
     }
-    refuse_text_between(covered, bytes.len() - 1)?;
+    refuse_text_between(covered, source.len())?;
     for (index, token) in tokens.iter().enumerate() {
         let brush_parser::Token::Word(_, span) = token else {
             continue;
@@ -2048,7 +2069,7 @@ fn refuse_untiled_tokens(
         if is_here_document_body(&tokens, index) {
             continue;
         }
-        let written = text(span.start.index, span.end.index)?;
+        let written = text(span.start.byte_offset, span.end.byte_offset)?;
         if written.contains("$(") {
             refuse_untiled_substitutions(&parse_word(written, options)?, options, depth)?;
         }
@@ -2102,10 +2123,7 @@ fn is_plain_here_document_tag(tag: &Word, source: &str) -> bool {
     let Some(span) = &tag.loc else {
         return false;
     };
-    let byte = |index| char_index_to_byte(source, index);
-    let (Some(start), Some(end)) = (byte(span.start.index), byte(span.end.index)) else {
-        return false;
-    };
+    let (start, end) = (span.start.byte_offset, span.end.byte_offset);
     let (Some(before), Some(written), Some(after)) = (
         source.get(..start),
         source.get(start..end),
@@ -2180,6 +2198,47 @@ pub(crate) fn static_shell_word(
     let mut value = String::new();
     append_static_pieces(&pieces, false, &mut value)?;
     Ok(value)
+}
+
+/// Only unquoted text can contain a complete range. Keep the old refusal
+/// for invalid steps even though the parser now returns the range as text.
+/// Ask Brush to recognize the bounds with a representable step so its own
+/// grammar decides which numbers and character pairs form a sequence.
+fn check_brace_increment(
+    pieces: &[WordPieceWithSource],
+    options: &ParserOptions,
+) -> Result<(), ShellInspectionError> {
+    for piece in pieces {
+        let WordPiece::Text(text) = &piece.piece else {
+            continue;
+        };
+        for part in text.split_inclusive('}') {
+            let Some((_, range)) = part.strip_suffix('}').and_then(|s| s.rsplit_once('{')) else {
+                continue;
+            };
+            let Some((bounds, step)) = range.rsplit_once("..") else {
+                continue;
+            };
+            let digits = step.strip_prefix(['-', '+']).unwrap_or(step);
+            if !bounds.contains("..")
+                || digits.is_empty()
+                || !digits.bytes().all(|byte| byte.is_ascii_digit())
+                || matches!(step.parse::<i64>(), Ok(value) if value != i64::MIN)
+            {
+                continue;
+            }
+            let probe = format!("{{{bounds}..1}}");
+            let parsed = word::parse_brace_expansions(&probe, options).map_err(|error| {
+                ShellInspectionError::new(format!("cannot analyze brace sequence: {error}"))
+            })?;
+            // A comma list has at least two members. A sequence has one.
+            if matches!(parsed.as_deref(), Some([BraceExpressionOrText::Expr(members)]) if members.len() == 1)
+            {
+                return Err(ShellInspectionError::new("brace increment is out of range"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn may_contain_brace_expansion(word: &str) -> bool {
@@ -2614,7 +2673,7 @@ fn inspect_find_descendants(
 fn source_between_words(first: &Word, last: &Word, source: &str) -> Option<String> {
     let first = first.location()?;
     let last = last.location()?;
-    slice_char_range(source, first.start.index, last.end.index)
+    slice_byte_range(source, first.start.byte_offset, last.end.byte_offset)
         .ok()
         .map(str::to_string)
 }
@@ -2625,4 +2684,4 @@ mod tests;
 #[cfg(test)]
 mod brace_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27

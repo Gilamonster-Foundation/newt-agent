@@ -341,6 +341,22 @@ fn native_git_image(program: &Path) -> Result<PathBuf, String> {
     Ok(program.to_owned())
 }
 
+/// Ask for the single image Brush can substitute for Apple's Git launcher.
+/// No other binary, path alias or standing permission changes. The broker
+/// still verifies the actual image and the worker checks its exact grant.
+#[cfg(target_os = "macos")]
+pub(crate) fn git_approval_image(target: &str) -> Option<String> {
+    if target != "/usr/bin/git" {
+        return None;
+    }
+    let launcher = Path::new(target);
+    let image = native_git_image(launcher).ok()?;
+    if image == launcher || !image.is_file() || agent_bridle::is_xcselect_stub(&image) {
+        return None;
+    }
+    image.into_os_string().into_string().ok()
+}
+
 /// Inspect only Git's expanded global-option boundary. Git itself still parses
 /// every commit option and pathspec; no shell source is rewritten or replayed.
 fn operation_position(args: &[OsString]) -> Option<usize> {
@@ -1499,3 +1515,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:05 EST | Date: 2026-12-27
