@@ -307,7 +307,9 @@ fn the_number_of_slash_interception_sites_is_pinned() {
         .map(|(_, src)| count_sites(src))
         .sum();
     assert_eq!(
-        counted, 21,
+        // #1417. The nine session families now share one command body.
+        counted,
+        13,
         "the number of slash interception sites moved to {counted}. If a \
          command was added, register it here. If sites were consolidated \
          — which is #1981's goal — lower this number and the ratchet above."
@@ -390,4 +392,4 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
