@@ -523,10 +523,10 @@ async fn check(row: Row) {
         assert_eq!(std::fs::read_to_string(remote).unwrap().trim(), expected);
     }
     if row.command == "git commit -m contract" {
-        assert_ne!(
+        assert_eq!(
             std::fs::read(root.join(".git/refs/heads/task")).unwrap(),
             std::fs::read(root.join(".git/refs/heads/main")).unwrap(),
-            "confined commit must advance the task branch"
+            "a refused commit must preserve the task branch"
         );
     }
     if row.command == "git branch followup" {
@@ -635,9 +635,10 @@ rows! {
 #[cfg(unix)]
 // Native macOS counterpart runs with production Brush in the harness=false binary.
 #[cfg(not(target_os = "macos"))]
-// The commit broker answers; without `confine` there is none (#3160).
+// #3784: libtest's SafeSubset cannot serve the broker. The native
+// --governed-commits case checks the same command through production Brush.
 #[cfg(feature = "confine")]
-confined_task_commit, Confined, Adopted, "git commit -m contract", Some(Passed), Task, true, false, "", None, "";
+confined_task_commit_requires_the_native_broker, Confined, Adopted, "git commit -m contract", Some(Denied), Task, true, true, "Git commit creation requires a native commit broker", None, "";
 #[cfg(unix)]
 // Native macOS counterpart runs with production Brush in the harness=false binary.
 #[cfg(not(target_os = "macos"))]
@@ -767,3 +768,5 @@ broker_push, Confined, Restricted, "git push origin", Some(Unavailable), Task, t
 broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", Some(Unavailable), Task, true, true, "not available under Windows", None, "";
 
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

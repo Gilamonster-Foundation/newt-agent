@@ -613,7 +613,16 @@ fn main() {
         );
         return;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--build-capture") {
+        let payload = std::fs::read_to_string("capture.txt").unwrap();
+        print!("{payload}");
+        if std::env::args().nth(2).as_deref() == Some("both") {
+            eprint!("{payload}");
+        }
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if std::env::args().any(|arg| arg == "--build-pty-child") {
         let mut input = String::new();
         std::io::stdin().read_line(&mut input).unwrap();
@@ -621,22 +630,32 @@ fn main() {
         println!("BUILD_PTY_ROUNDTRIP_CONFIRMED");
         return;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--build-pty-probe") {
+        let other = std::env::args().nth(2).expect("fixture terminal");
+        for (read, write) in [(true, false), (false, true), (true, true)] {
+            let error = std::fs::OpenOptions::new()
+                .read(read)
+                .write(write)
+                .open(&other)
+                .expect_err("an unrelated host terminal must stay outside the grant");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        // Seatbelt cannot provide a private devpts instance. Prove the
+        // confined build also cannot allocate a terminal on the host.
+        let error = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .expect_err("host PTY allocation must stay unavailable");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        println!("BUILD_HOST_PTY_DENIED");
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if let Some(probe) = std::env::args()
         .find(|arg| arg == "--build-pty-probe" || arg.starts_with("--build-pty-probe="))
     {
-        #[cfg(not(target_os = "linux"))]
-        if let Some(other) = std::env::args().nth(2) {
-            for (read, write) in [(true, false), (false, true), (true, true)] {
-                let error = std::fs::OpenOptions::new()
-                    .read(read)
-                    .write(write)
-                    .open(&other)
-                    .expect_err("an unrelated host terminal must stay outside the grant");
-                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-            }
-        }
-        #[cfg(target_os = "linux")]
         if std::net::TcpListener::bind(("127.0.0.1", 0)).is_err() {
             // A failed setup must retain the original host-terminal refusal.
             assert_eq!(
@@ -740,8 +759,6 @@ fn main() {
                 Some(libc::ENOSPC)
             );
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = probe;
         pty.type_in("private master input\n");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--build-pty-child")
@@ -1073,6 +1090,10 @@ mod native {
             if selected("linked_worktree_build_reads") {
                 super::linked_build_shell::run().await;
             }
+            #[cfg(target_os = "macos")]
+            if selected("macos_build_child_grant_parity") {
+                macos_build_child_grant_parity(&root).await;
+            }
             if selected("saved_workspace_profile_confines_native_commands") {
                 super::workspace_policy::run(&root).await;
             }
@@ -1081,6 +1102,9 @@ mod native {
             }
             if selected("native_git_diff_keeps_ordinary_semantics") {
                 super::native_git_diff::run(&root).await;
+            }
+            if selected("build_authority_is_local_to_the_build_spawn") {
+                build_authority_is_local_to_the_build_spawn(&root).await;
             }
             if selected("cached_build_runs_the_original_pipeline_once") {
                 cached_build_runs_the_original_pipeline_once(&root).await;
@@ -1092,8 +1116,10 @@ mod native {
                 build_temp_fixtures_do_not_inherit_repository_identity(&root).await;
             }
             #[cfg(target_os = "macos")]
-            if selected("build_tests_can_use_a_private_pty") {
-                build_tests_can_use_a_private_pty(&root).await;
+            if selected("build_tests_refuse_host_ptys")
+                || selected("build_tests_can_use_a_private_pty")
+            {
+                build_tests_refuse_host_ptys(&root).await;
             }
             if selected("build_tests_can_bind_a_unix_socket_in_a_tempdir") {
                 build_tests_can_bind_a_unix_socket_in_a_tempdir(&root).await;
@@ -1323,6 +1349,45 @@ mod native {
         (workspace, outside)
     }
 
+    /// #3778. Run the existing test executable as a Cargo test. A sibling
+    /// command after cargo is an ordinary command and must not borrow the
+    /// build's execution permission, scratch directory or process policy.
+    fn cargo_probe(workspace: &Path, args: &str) -> String {
+        use std::io::Write as _;
+        let mut manifest = std::fs::OpenOptions::new()
+            .append(true)
+            .open(workspace.join("Cargo.toml"))
+            .unwrap();
+        writeln!(
+            manifest,
+            r#"
+[[test]]
+name = "probe"
+path = "test_probe.rs"
+harness = false"#
+        )
+        .unwrap();
+        std::fs::copy(
+            std::env::current_exe().unwrap(),
+            workspace.join("target/probe-driver"),
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join("test_probe.rs"),
+            r#"
+            fn main() {
+                use std::os::unix::process::CommandExt;
+                let err = std::process::Command::new("./target/probe-driver")
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                panic!("cannot start fixture: {err}");
+            }
+        "#,
+        )
+        .unwrap();
+        format!("cargo test --offline --quiet --test probe -- {args}")
+    }
+
     async fn command(workspace: &Path, source: &str, gate: &mut CachedBuildGate) -> String {
         command_with_exec(
             workspace,
@@ -1341,16 +1406,25 @@ mod native {
     ) -> String {
         let mut caveats = newt_core::confined_exec::workspace_confined_caveats(workspace);
         caveats.exec = exec;
-        // Explicit existing authority, not acquired by approving Build. macOS
-        // restricted networking correctly refuses under the current L3 backend.
+        // The fixture starts with network access. Build approval adds none.
+        // build_network_macos separately exercises a host-scoped session.
         caveats.net = Scope::All;
+        command_limited(workspace, source, gate, &caveats).await
+    }
+
+    async fn command_limited(
+        workspace: &Path,
+        source: &str,
+        gate: &mut CachedBuildGate,
+        caveats: &newt_core::Caveats,
+    ) -> String {
         execute_tool(
             "run_command",
             &serde_json::json!({"command": source}),
             &workspace.to_string_lossy(),
             false,
             100,
-            &caveats,
+            caveats,
             &mut NoMcp,
             None,
             None,
@@ -1528,6 +1602,204 @@ mod native {
         eprintln!("test cached_git_dependency_builds_offline ... ok");
     }
 
+    /// #3778. Seatbelt already covers an ordinary child with the same grant.
+    /// With a narrower write grant, the mixed worker must refuse that child
+    /// even when the destination itself is permitted by the ordinary grant.
+    #[cfg(target_os = "macos")]
+    async fn macos_build_child_grant_parity(root: &Path) {
+        let (workspace, _) = project(root, "seatbelt-stage");
+        let allowed = workspace.join("ordinary-writes");
+        std::fs::create_dir(&allowed).unwrap();
+        let marker = allowed.join("ok");
+        let mut gate = CachedBuildGate {
+            workspace: workspace.to_string_lossy().into_owned(),
+            allow: true,
+            queries: 0,
+        };
+        let mixed = "cargo --version && touch ordinary-writes/ok";
+        let mut ordinary = Caveats::top();
+        let same = command_limited(&workspace, mixed, &mut gate, &ordinary).await;
+        assert!(same.contains("cargo ") && marker.is_file(), "{same}");
+        assert_eq!(gate.queries, 0);
+        std::fs::remove_file(&marker).unwrap();
+
+        ordinary.fs_write = Scope::only([allowed.display().to_string()]);
+        let alone =
+            command_limited(&workspace, "touch ordinary-writes/ok", &mut gate, &ordinary).await;
+        assert!(marker.is_file(), "{alone}");
+        assert_eq!(gate.queries, 0);
+        std::fs::remove_file(&marker).unwrap();
+
+        let refused = command_limited(&workspace, mixed, &mut gate, &ordinary).await;
+        assert_eq!(gate.queries, 1, "{refused}");
+        assert!(!marker.exists(), "{refused}");
+        assert!(
+            refused.contains("touch")
+                && refused.contains("cannot install the requested child restriction"),
+            "{refused}"
+        );
+        eprintln!("test macos_build_child_grant_parity ... ok");
+    }
+
+    /// The Linux filter is an ordinary child. Under Seatbelt the same
+    /// narrow grant permits Cargo itself and shell builtins.
+    fn checked_build() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "cargo build --lib --offline 2>&1"
+        } else {
+            "cargo build --lib --offline 2>&1 | grep BRUSH_BUILD_PIPELINE_CONFIRMED"
+        }
+    }
+
+    /// #3778. There is no external program here. Even a worker that can
+    /// write the whole project for a build must check the builtin's redirect
+    /// against the ordinary grant before it opens the file.
+    async fn builtin_redirect_uses_the_ordinary_grant(workspace: &Path) {
+        use agent_bridle::Tool;
+        let allowed = workspace.join("shell-output");
+        std::fs::create_dir(&allowed).unwrap();
+        let worker = Caveats {
+            fs_write: Scope::only([workspace.display().to_string()]),
+            ..Caveats::top()
+        };
+        let ordinary = Caveats {
+            fs_write: Scope::only([allowed.display().to_string()]),
+            ..worker.clone()
+        };
+        let profile = agent_bridle_tool_shell::BuildProfile::new(
+            ordinary,
+            [PathBuf::from(env!("CARGO"))],
+            Default::default(),
+            &[],
+        )
+        .unwrap();
+        let brush = agent_bridle::BrushShellTool::new().with_build_profile(profile);
+        let context = agent_bridle::Gate::new(0)
+            .authorize(&brush, &worker)
+            .unwrap();
+        let run =
+            |cmd: &str| brush.invoke(serde_json::json!({"cmd": cmd, "cwd": workspace}), &context);
+        let accepted = run("echo sample > shell-output/ok").await.unwrap();
+        assert_eq!(accepted["exit_code"], 0, "{accepted}");
+        assert_eq!(
+            std::fs::read_to_string(allowed.join("ok")).unwrap(),
+            "sample\n"
+        );
+        let denied = run("echo sample > build-only").await.unwrap();
+        assert_eq!(denied["denials"][0]["kind"], "open", "{denied}");
+        assert!(!workspace.join("build-only").exists());
+    }
+
+    /// #3778. Build approval is separate from the ordinary shell grants.
+    /// Observe the effects in a disposable project with a local build script.
+    async fn build_authority_is_local_to_the_build_spawn(root: &Path) {
+        let (workspace, _) = project(root, "spawn-bound");
+        builtin_redirect_uses_the_ordinary_grant(&workspace).await;
+        let mut gate = CachedBuildGate {
+            workspace: workspace.to_string_lossy().into_owned(),
+            allow: true,
+            queries: 0,
+        };
+        let mut ordinary = newt_core::confined_exec::workspace_confined_caveats(&workspace);
+        ordinary.exec = Scope::only(["grep".to_owned(), "printf".to_owned()]);
+        ordinary.net = Scope::All;
+        ordinary.fs_write = Scope::none();
+        // Keep the mixed command as a separate check on the normal build route.
+        let redirect = command_limited(
+            &workspace,
+            "printf builtin > ordinary-only || cargo --version",
+            &mut gate,
+            &ordinary,
+        )
+        .await;
+        assert!(
+            !workspace.join("ordinary-only").exists(),
+            "a shell redirect used the build write scope: {redirect}"
+        );
+        // An approved ordinary program must retain its own filesystem scope,
+        // even when another stage has permission to build the project.
+        ordinary.exec = Scope::only(["touch".to_owned()]);
+        let ordinary_stage = command_limited(
+            &workspace,
+            "cargo --version && touch outside-stage-scope",
+            &mut gate,
+            &ordinary,
+        )
+        .await;
+        assert!(
+            !workspace.join("outside-stage-scope").exists(),
+            "{ordinary_stage}"
+        );
+        assert!(ordinary_stage.contains("touch"), "{ordinary_stage}");
+        let allowed = workspace.join("ordinary-writes");
+        std::fs::create_dir(&allowed).unwrap();
+        ordinary.fs_write = Scope::only([allowed.display().to_string()]);
+        let permitted = command_limited(
+            &workspace,
+            "cargo --version && touch ordinary-writes/ok",
+            &mut gate,
+            &ordinary,
+        )
+        .await;
+        if cfg!(target_os = "macos") {
+            assert!(
+                permitted.contains("cannot install the requested child restriction"),
+                "{permitted}"
+            );
+            assert!(!allowed.join("ok").exists(), "{permitted}");
+            // The ordinary command alone gets its requested profile.
+            let separate =
+                command_limited(&workspace, "touch ordinary-writes/ok", &mut gate, &ordinary).await;
+            assert!(allowed.join("ok").is_file(), "{separate}");
+        } else {
+            assert!(allowed.join("ok").is_file(), "{permitted}");
+        }
+        ordinary.exec = Scope::only(["grep".to_owned(), "printf".to_owned()]);
+        ordinary.fs_write = Scope::only([workspace.display().to_string()]);
+        let sibling = command_limited(
+            &workspace,
+            "cargo --version && touch ordinary-sibling",
+            &mut gate,
+            &ordinary,
+        )
+        .await;
+        assert!(
+            !workspace.join("ordinary-sibling").exists(),
+            "an unrelated program ran with build exec: {sibling}"
+        );
+        assert!(
+            sibling.contains("touch"),
+            "the rejected stage should be identified: {sibling}"
+        );
+        let script = workspace.join("build.rs");
+        let text = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(
+            &script,
+            text.replace(
+                "fn main() {",
+                r#"fn main() {
+            assert_eq!(std::env::var("CARGO_NET_OFFLINE").unwrap(),"true");
+            assert_eq!(std::env::var("RUSTC_WRAPPER").unwrap_or_default(),"");
+            assert_eq!(std::env::var("RUSTC_WORKSPACE_WRAPPER").unwrap_or_default(),"");
+            assert_eq!(std::env::var("BUILD_LABEL").unwrap(),"sample");
+        "#,
+            ),
+        )
+        .unwrap();
+        let source = format!(
+            "export BUILD_LABEL=sample; export CARGO_NET_OFFLINE=false; RUSTC_WRAPPER=disabled RUSTC_WORKSPACE_WRAPPER=disabled {}",
+            checked_build()
+        );
+        let approved = command_limited(&workspace, &source, &mut gate, &ordinary).await;
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("build-count")).unwrap_or_default(),
+            "built\n",
+            "{approved}"
+        );
+        assert!(approved.contains(MARKER), "{approved}");
+        eprintln!("test build_authority_is_local_to_the_build_spawn ... ok");
+    }
+
     async fn cached_build_runs_the_original_pipeline_once(root: &Path) {
         let (workspace, outside) = project(root, "allowed");
         let mut gate = CachedBuildGate {
@@ -1535,9 +1807,53 @@ mod native {
             allow: true,
             queries: 0,
         };
-        let source = format!(
-            "cargo build --lib --offline 2>&1 | grep {MARKER}; printf once >> pipeline-count"
-        );
+        #[cfg(target_os = "macos")]
+        {
+            // Test the same external filter in two fresh projects. A refusal
+            // is final, even if a previous stage has already run.
+            let source = format!(
+                "cargo build --lib --offline 2>&1 | grep {MARKER}; printf once >> pipeline-count"
+            );
+            let (path, _) = project(root, "grep-restricted");
+            let mut limited = CachedBuildGate {
+                workspace: path.display().to_string(),
+                allow: true,
+                queries: 0,
+            };
+            let denied = command(&path, &source, &mut limited).await;
+            assert_eq!(limited.queries, 1);
+            assert!(
+                denied.contains("grep")
+                    && denied.contains("cannot install the requested child restriction"),
+                "{denied}"
+            );
+            assert!(denied.contains("Check what already ran"), "{denied}");
+            assert!(!path.join("pipeline-count").exists(), "{denied}");
+
+            let (path, _) = project(root, "grep-matching");
+            let mut matching = CachedBuildGate {
+                workspace: path.display().to_string(),
+                allow: false,
+                queries: 0,
+            };
+            let allowed = command_limited(&path, &source, &mut matching, &Caveats::top()).await;
+            assert_eq!(matching.queries, 0);
+            assert!(allowed.contains(MARKER), "{allowed}");
+            assert_eq!(
+                std::fs::read_to_string(path.join("build-count")).unwrap(),
+                "built\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(path.join("pipeline-count")).unwrap(),
+                "once"
+            );
+        }
+        let prefix = if cfg!(target_os = "macos") {
+            "printf input | "
+        } else {
+            ""
+        };
+        let source = format!("{prefix}{}; printf once >> pipeline-count", checked_build());
         let output = command(&workspace, &source, &mut gate).await;
         assert!(
             output.contains(MARKER),
@@ -1977,12 +2293,8 @@ mod native {
             )
             .unwrap();
         }
-        let executable = std::env::current_exe().unwrap();
         let (argv_success, argv_stdout, argv_stderr) = argv_build_probe(&workspace, &probe);
-        let source = format!(
-            "cargo build --lib --offline && '{}' {probe} --build-network-auto",
-            executable.display()
-        );
+        let source = cargo_probe(&workspace, &format!("{probe} --build-network-auto"));
         let own_stat = probe == "--build-own-stat-probe";
         let source = if own_stat {
             format!("{source} | grep BUILD_OWN_STAT_")
@@ -2104,6 +2416,7 @@ mod native {
             let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) };
             assert!(abi >= 3);
             let mut caveats = build_tool_caveats(&workspace);
+            let executable = std::env::current_exe().unwrap();
             // The raw argv check below owns no executor scratch lease.
             std::fs::create_dir_all(newt_core::confined_exec::build_scratch_root(&workspace))
                 .unwrap();
@@ -2705,6 +3018,20 @@ mod native {
                         .is_none(),
                     "{output}"
                 );
+            } else if cfg!(target_os = "macos") {
+                // The source starts exactly once. The worker cannot narrow
+                // the first ordinary child, so the later build never starts.
+                assert!(
+                    output.contains("ls")
+                        && output.contains("cannot install the requested child restriction"),
+                    "{output}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(workspace.join("pipeline-count")).unwrap(),
+                    "once",
+                    "{output}"
+                );
+                assert!(!workspace.join("build-count").exists(), "{output}");
             } else {
                 assert!(
                     output.contains(MARKER),
@@ -2765,11 +3092,7 @@ mod native {
             allow: true,
             queries: 0,
         };
-        let executable = std::env::current_exe().unwrap();
-        let source = format!(
-            "cargo build --lib --offline && '{}' --scratch-workspace-keys",
-            executable.display()
-        );
+        let source = cargo_probe(&workspace, "--scratch-workspace-keys");
         let output = command(&workspace, &source, &mut gate).await;
         assert!(
             output.contains("NON_GIT_TEMP_FIXTURES_DISTINCT"),
@@ -2823,10 +3146,7 @@ mod native {
             allow: true,
             queries: 0,
         };
-        let source = format!(
-            "cargo build --lib --offline && '{}' --build-unix-socket-probe",
-            executable.display()
-        );
+        let source = cargo_probe(&workspace, "--build-unix-socket-probe");
         let output = command(&workspace, &source, &mut gate).await;
         assert!(
             output.contains("BUILD_UNIX_SOCKET_ROUNDTRIP_CONFIRMED"),
@@ -2848,10 +3168,10 @@ mod native {
         eprintln!("test build_tests_can_bind_a_unix_socket_in_a_tempdir ... ok");
     }
 
-    /// Grounds terminal-test availability in the actual Build fence: a fresh
-    /// PTY pair and a re-executed child, with ordinary sibling file denial.
+    /// #3778. The macOS runtime read base must exclude other terminals.
+    /// Linux exercises private allocation in its own devpts instance.
     #[cfg(target_os = "macos")]
-    async fn build_tests_can_use_a_private_pty(root: &Path) {
+    async fn build_tests_refuse_host_ptys(root: &Path) {
         let (workspace, outside) = project(root, "pty-fixture");
         // Keep an independently allocated fixture terminal alive throughout
         // the confined probe. Never open or modify the operator's terminal.
@@ -2867,17 +3187,22 @@ mod native {
             allow: true,
             queries: 0,
         };
-        let executable = std::env::current_exe().unwrap();
-        let source = format!(
-            "cargo build --lib --offline && '{}' --build-pty-probe '{}'",
-            executable.display(),
-            other_path.trim()
+        let source = cargo_probe(
+            &workspace,
+            &format!("--build-pty-probe '{}'", other_path.trim()),
+        );
+        // Also drive the shell route. It must use the same device list.
+        let pipeline = format!("{source} && printf checked");
+        let shell = command(&workspace, &pipeline, &mut gate).await;
+        assert!(
+            shell.contains("BUILD_HOST_PTY_DENIED") && shell.contains("checked"),
+            "{shell}"
         );
         let output = command(&workspace, &source, &mut gate).await;
-        assert!(output.contains("BUILD_PTY_TEST_PASSED"), "{output}");
+        assert!(output.contains("BUILD_HOST_PTY_DENIED"), "{output}");
         assert!(!outside.join("write").exists());
-        assert_eq!(gate.queries, 1);
-        eprintln!("test build_tests_can_use_a_private_pty ... ok");
+        assert_eq!(gate.queries, 2);
+        eprintln!("test build_tests_refuse_host_ptys ... ok");
     }
 
     async fn denied_build_runs_no_pipeline_stage_or_redirection(root: &Path) {
@@ -2958,11 +3283,13 @@ mod native {
         // the host must consume socketpair output, never a private scratch file.
         let previous_scratch = std::env::var_os("NEWT_BUILD_SCRATCH_DIR");
         std::env::remove_var("NEWT_BUILD_SCRATCH_DIR");
-        let executable = std::env::current_exe().unwrap();
-        let source = format!(
-            "cargo build --lib --offline && '{}' --worker-result-channel-probe",
-            executable.display()
-        );
+        // This fixture measures its direct parent, so run it under Brush
+        // itself. A Cargo test would measure Cargo's pipes instead. The
+        // caller below already has exec authority in this workspace.
+        let probe = workspace.join("target/worker-channel");
+        std::fs::copy(std::env::current_exe().unwrap(), &probe).unwrap();
+        let source =
+            "cargo build --lib --offline && ./target/worker-channel --worker-result-channel-probe";
         let brush = execute_tool(
             "run_command",
             &serde_json::json!({"command": source}),
@@ -3026,8 +3353,7 @@ mod native {
         payload.push_str("CAPTURE_TAIL_SENTINEL\n");
         assert!(payload.len() > 64 * 1024 && payload.len() < 1024 * 1024);
         std::fs::write(workspace.join("capture.txt"), &payload).unwrap();
-        let (_, retained) =
-            captured_command(&workspace, "cargo --version >/dev/null && cat capture.txt").await;
+        let (_, retained) = captured_command(&workspace, false).await;
         for marker in [
             "CAPTURE_HEAD_SENTINEL",
             "CAPTURE_MIDDLE_SENTINEL",
@@ -3055,11 +3381,7 @@ mod native {
         );
         assert!(payload.len() > 1024 * 1024);
         std::fs::write(workspace.join("capture.txt"), &payload).unwrap();
-        let (output, retained) = captured_command(
-            &workspace,
-            "cargo --version >/dev/null && cat capture.txt && cat capture.txt >&2",
-        )
-        .await;
+        let (output, retained) = captured_command(&workspace, true).await;
         let notice = "stdout and stderr capture truncated; omitted bytes are unavailable";
         assert!(
             output.contains(notice),
@@ -3080,7 +3402,25 @@ mod native {
         eprintln!("test cached_build_reports_bounded_capture_loss ... ok");
     }
 
-    async fn captured_command(workspace: &Path, source: &str) -> (String, String) {
+    async fn captured_command(workspace: &Path, both: bool) -> (String, String) {
+        // Exercise the real capture limits without requiring a second Seatbelt
+        // profile. On macOS the output comes from the Cargo test itself.
+        #[cfg(target_os = "macos")]
+        let source = {
+            let args = if both {
+                "--build-capture both"
+            } else {
+                "--build-capture"
+            };
+            // The builtin keeps the output on the Brush path under test.
+            format!("{} && printf ''", cargo_probe(workspace, args))
+        };
+        #[cfg(target_os = "linux")]
+        let source = if both {
+            "cargo --version >/dev/null && cat capture.txt && cat capture.txt >&2"
+        } else {
+            "cargo --version >/dev/null && cat capture.txt"
+        };
         let mut gate = CachedBuildGate {
             workspace: workspace.to_string_lossy().into_owned(),
             allow: true,
@@ -3088,7 +3428,13 @@ mod native {
         };
         let store = SessionSpillStore::new([83; 16]);
         let mut caveats = newt_core::confined_exec::workspace_confined_caveats(workspace);
-        caveats.exec = Scope::only(["grep".to_owned(), "printf".to_owned()]);
+        // The Linux producer needs only cat. The macOS build uses no
+        // ordinary external command.
+        caveats.exec = if cfg!(target_os = "macos") {
+            Scope::none()
+        } else {
+            Scope::only(["cat".to_owned()])
+        };
         caveats.net = Scope::All;
         let output = execute_tool_with_offload(
             "run_command",
@@ -3228,8 +3574,9 @@ mod native {
     }
 
     async fn alternate_engine_retains_scratch_until_execution_finishes(root: &Path) {
-        // Alternate engines do not claim Brush's new prompt-cancel behavior.
-        // They must still retain scratch for their existing blocking owner.
+        // #3778. A compound build still needs Brush's per-stage checks
+        // when the preferred shell is different. Keep the scratch lease
+        // until the child finishes or is cancelled, whichever comes first.
         for engine in ["safe-subset", "host"] {
             std::env::set_var("NEWT_SHELL_ENGINE", engine);
             let (workspace, _) = project(root, &format!("lease-{engine}"));
@@ -3249,10 +3596,11 @@ mod native {
             "#,
             )
             .unwrap();
-            let mut action = Box::pin(command(
+            let mut action = Box::pin(command_with_exec(
                 &workspace,
                 "cargo build --lib --offline | cat",
                 &mut gate,
+                Scope::only(["cat".to_owned()]),
             ));
             let ready = async {
                 loop {
@@ -3305,3 +3653,5 @@ mod native {
 #[cfg(target_os = "linux")]
 #[path = "common/toolchains.rs"]
 mod toolchains;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:51 EST | Date: 2026-12-27

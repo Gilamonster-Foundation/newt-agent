@@ -48,22 +48,14 @@ with an independent parsing crate and an OCAP-authorized adapter.
 
 The operator's [Brush fork](https://github.com/hartsock/brush) now carries the
 static filter implementation on `main`, merged through [fork PR #9](https://github.com/hartsock/brush/pull/9).
-The published prereleases are `brush-ocap-parser` 0.5.0-rc.1,
-`brush-ocap-core` 0.6.0-rc.1, `brush-ocap-builtins` 0.3.0-rc.1, and
-`brush-ocap-coreutils-builtins` 0.2.0-rc.1. Their registry archives match the
-verified packages from commit `2c76eea4b6750def63a0c932a35910e448ee0ef4`.
-The fork supplies static filters, final command authorization, typed file-open
-policy, owned Unix descriptors, and spawn registration. Its native test jobs
-passed on Linux, macOS, and Windows; Unix descriptor transport does not yet
-have a Windows counterpart. Newt's published-package and live-assignment
-acceptance remain separate from the fork release.
+Newt uses Agent Bridle `0.8.0-rc.10` and the Brush packages pinned in
+`Cargo.lock`. Cargo downloads them from the registry. Consumers of
+`newt-core` can use the same versions without local path patches.
 
-Bridle's wrapper changes are still temporary workspace patches for
-`agent-bridle-tool-shell`, `agent-bridle-core`, and `agent-bridle-fdguard`.
-External consumers building this checkout's `newt-core` must carry those same
-patch declarations, with paths anchored to this checkout, until the Bridle API
-changes are released. Cargo does not inherit a dependency workspace's patches
-from its lockfile. The Brush dependencies themselves resolve from the registry.
+Brush supplies static filters for command execution and file access.
+Bridle uses the spawn hook to apply the selected child restrictions immediately
+before launch. Unix workers also support owned descriptors and registration
+of child processes. Windows uses a separate launcher.
 
 The maintainer [asked for evaluation of the static filter design](https://github.com/reubeno/brush/issues/1183#issuecomment-4620065993)
 in [#972](https://github.com/reubeno/brush/pull/972). The operator subsequently
@@ -164,38 +156,36 @@ gate, then execute the original source once. The current public structural
 inspection does not expose that classification. This API is not implemented
 by this change.
 
-Known build programs now use the existing Build capability before a shell
-pipeline starts. Structural inspection selects that capability; the operator
-approves its calibrated toolchain reads, workspace writes, and private scratch,
-while network authority remains the incoming invocation's grant. The original
-shell source then runs once with that environment and the approved filesystem
-fence. Denying Build prevents every stage and redirection. Real macOS fixtures
-cover Cargo build pipelines, native `cargo fmt`, denied execution, and sibling
-filesystem denial. This fixes the observed Lab failure without claiming the
-general executable-resolution API above or native Windows/Linux test parity.
+### Build approval and command execution
 
-That selection is made from the shell text, and the whole line then runs
-inside the build fence. Every other program on the line holds the build's
-authority, and the checks added to protect it (#3741) refuse command text.
-This is a legacy boundary, not the design. #3766 is the open gap. The
-direction is to apply the build profile at the build tool's spawn, once an
-existing grant or the operator has authorized it, and to have the fence set
-the build's environment, as recorded in
-[`semantic_shell_interception.md`](../decisions/semantic_shell_interception.md)
-and tracked by #3778. That direction is not implemented.
+Newt inspects a pipeline to decide whether to ask for Build access. The
+request covers the toolchain, workspace and private scratch space. If the
+operator declines, no stage or redirect runs. After approval, the confined
+Brush worker runs the original source once. It selects the build profile
+at launch for a resolved build tool or a supported launcher invoking one.
+Other programs and shell redirects keep their ordinary limits. The worker
+sets the build environment and preserves unrelated variables. Build approval
+adds no network access.
 
-Do not infer new authority from arbitrary command stderr or replay a compound
-command after some earlier stages may already have written files. Acceptance
-requires denied preflight to have zero effects, approved execution to occur
-once, unchanged filesystem/network grants, no spurious executable request for
-builtins, and no guessed grants for missing programs or dynamic commands.
+On Linux, the worker can narrow file access for an ordinary stage. On macOS,
+that stage can inherit the same Seatbelt limits. If it needs tighter limits,
+the worker refuses the stage. Use separate commands in that case. Platforms
+without a confined Brush worker require a single `build_exec` request for
+this work. See [the shell decision](../decisions/semantic_shell_interception.md)
+for the supported launchers and the checks at each step.
 
-The native-commit candidate replaces the blanket `git commit` refusal with
-the scoped adapter below. Its real regression starts with Knowledge's exact
-`git add .gitignore && git commit -m ...` command. This is an implementation
-under validation, not evidence of installation or live task completion.
-Merge, cherry-pick, revert, and rebase remain explicitly guarded until their
-multi-commit lifecycles have equivalent attribution and publication coverage.
+Do not grant access based on a program's error text. If a later stage
+fails, earlier writes may already have happened. Do not replay the command
+to recover a missing permission.
+
+### Native Git commands
+
+The [commit adapter](#native-commit-adapter-scoped-implementation) handles
+supported commits with attribution and signing. The worker checks Git's
+arguments at launch, after expansion and redirection. It distinguishes
+recovery commands from operations that could create commits. Merge,
+cherry-pick, revert and rebase operations that could create commits remain
+guarded until their full lifecycles have equivalent coverage.
 
 A transitional native-command preflight preserves branch-delete and
 stash-drop/clear confirmation and rejects recognized protected-ref,
@@ -303,19 +293,17 @@ This boundary covers supported native `git commit` invocations, including
 ordinary compositions. Directory authority also permits changing `.git`
 with other programs. This implementation does **not** claim those arbitrary
 writes, dynamically invoked descendant Git, or arbitrary aliases are brokered
-commits. It does not establish complete Git mutation parity. **On macOS, native
-commits are refused.** agent-bridle refuses a brokered command there until it can
-attribute each broker message to its sender (agent-bridle#591), so Brush, the brokered worker spawn
-and the broker server each fail closed, and the macOS fixtures assert that
-refusal. The authenticated helper transport is unavailable on native Windows,
-whose implementation remains a parity requirement.
+commits. It does not establish complete Git mutation parity. On Linux and
+macOS, approved native commits require an authenticated broker. Without a
+commit policy, Newt refuses the commit. The authenticated helper transport
+is unavailable on native Windows.
 
-The native acceptance fixture runs on Linux. It checks the Knowledge compound,
+The native acceptance fixture runs on Linux and macOS. It checks the Knowledge compound,
 literal `-m --`, refusal to publish when signing is disabled, preserved author intent,
 repository-hook attempts to unlink a protected helper or inherit its endpoint,
-refusal of unprotectable global write scope, the existing default-branch policy,
-relative hook paths, and `post-index-change`. Its absolute Apple Git shim check
-returns with the macOS broker.
+bounded writes for sessions with global write access, the default-branch policy,
+relative hook paths, and `post-index-change`. On macOS it also checks that
+`/usr/bin/git` selects the approved Git executable and publishes the commit.
 Default-branch decisions share the embedded adapter's canonical rule; native
 repository observations use the admitted read scope. Each prepared command
 freezes its contributor cursor. The session observes confirmed native commits
@@ -370,9 +358,10 @@ approval; allocation happens only after admission. Per-run leases retain it
 until execution and cancelled descendants finish, then remove owned storage.
 The operator's existing build-scratch override still takes precedence.
 
-On macOS, Seatbelt has no private-terminal rule, so a confined build cannot
-allocate a PTY, and the real Build fixture `build_tests_can_use_a_private_pty`
-fails there.
+On macOS a confined build cannot allocate a private PTY. The runtime grants
+reads of individual system devices. The `build_tests_refuse_host_ptys` fixture
+checks that neither a direct build nor the shell can open a separate
+fixture terminal for reading or writing, or allocate a host PTY.
 
 On Linux, a private build mounts its own devpts, and
 `native-git-broker-real.yml` requires `build_tests_can_use_a_private_pty` in
@@ -390,3 +379,5 @@ store or custom digest scheme. Git retains its native content-addressed commit
 history and reflogs. Failed/aborted preparations do not mutate contributor
 history; confirmed commits use the existing ledger lifecycle. A crate move is
 reversible in version control and does not rewrite existing session history.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27

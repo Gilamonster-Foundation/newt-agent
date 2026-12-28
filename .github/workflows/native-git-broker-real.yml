@@ -17,8 +17,8 @@ name: Native Git broker real tier (#2693)
 # touches one of the paths below (#2947): #2906 broke it on main and
 # only the next weekly run saw it. A healthy run takes a few minutes; the job
 # timeout is what fails a deadlock, since a blocked single-thread runtime can
-# signal nothing from inside. Never a push gate. Linux-only: the binary's own
-# `main()` panics on any other OS (no Landlock), so there is no matrix.
+# signal nothing from inside. Never a push gate. This job requires Linux
+# Landlock. macos-confined-contract.yml runs the Seatbelt contract.
 #
 # HOOK PARITY EXCEPTION: like output-oracle-real.yml / mcp-import-real.yml,
 # this workflow is intentionally OUTSIDE .githooks/pre-push parity — a real
@@ -29,9 +29,8 @@ name: Native Git broker real tier (#2693)
 # unprivileged user namespaces on the runner and requires private mode; the
 # explicit deny-all fallback variants run as well. See the matching CI-only
 # entry in .githooks/pre-push.
-# Also runs newt-git's native commit acceptance fixture (#3156). macOS refuses
-# brokered commands since agent-bridle 0.8.0-rc.9, so this is the lane that
-# runs its scenarios.
+# Also runs newt-git's native commit acceptance fixture (#3156), shared
+# with macos-confined-contract.yml.
 
 on:
   schedule:
@@ -137,3 +136,5 @@ jobs:
             cargo test -p newt-core --test brush_build_pipeline -- --ignored \
               build_tests_ worker_result_channel_is_not_reopenable "--deny-build-$failure"
           done
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27

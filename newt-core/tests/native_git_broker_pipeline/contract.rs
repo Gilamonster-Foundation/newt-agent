@@ -5,6 +5,8 @@
 mod chat;
 #[path = "contract_diagnostics.rs"]
 mod diagnostics;
+#[path = "governed_commits.rs"]
+mod governed_commits;
 #[path = "pr_merge.rs"]
 mod pr_merge;
 #[path = "pre_push.rs"]
@@ -24,6 +26,19 @@ use std::path::{Path, PathBuf};
 
 pub fn run() {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--replaced-worker") {
+        // Parent replaces only its private copy, then closes this pipe.
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--pre-push") {
+        // #3372 tests both private mode and the covered-directory fallback.
+        // Give this standalone fixture its own temp and cache settings before
+        // starting any worker. Private mode chooses a separate runtime root.
+        newt_core::process_env::set_var("TMPDIR", "/tmp");
+        newt_core::process_env::remove_var("XDG_CACHE_HOME");
+    }
     diagnostics::regression();
     let home = tempfile::tempdir().unwrap();
     std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -91,12 +106,32 @@ pub fn run() {
                 changed_script_during_review().await;
                 #[cfg(target_os = "linux")]
                 diff3_child_precedes_redirect().await;
+                #[cfg(target_os = "linux")]
+                replaced_worker_regression();
+            } else if cfg!(target_os = "linux")
+                && std::env::args().any(|arg| arg == "--replaced-worker")
+            {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().canonicalize().unwrap();
+                let caveats = newt_core::config::ToolPermissions::default()
+                    .to_caveats(root.to_str().unwrap());
+                let result = chat::dispatch(
+                    &WorktreeSession::default(),
+                    &root,
+                    &caveats,
+                    "printf %s%s after- upgrade",
+                    None,
+                )
+                .await;
+                assert!(result.contains("after-upgrade"), "{result}");
             } else if std::env::args().any(|arg| arg == "--gh-config-3374") {
                 gh_config_3374(home.path()).await;
             } else if std::env::args().any(|arg| arg == "--creation-3273") {
                 approved_creation_from_read_only_workspace().await;
             } else if std::env::args().any(|arg| arg == "--pre-push") {
                 pre_push::run().await;
+            } else if std::env::args().any(|arg| arg == "--governed-commits") {
+                governed_commits::run().await;
             } else if std::env::args().any(|arg| arg == "--publication") {
                 governed_publication().await;
             } else {
@@ -937,16 +972,6 @@ async fn governed_publication() {
         "git add payload && git commit -m contract && printf 'CONTRACT_COMMIT_COMPLETED\\n'",
     )
     .await;
-    if cfg!(target_os = "macos") {
-        assert!(out.contains(crate::MACOS_BROKER_REFUSAL), "{out}");
-        assert_eq!(real_git_output(&task, &["rev-parse", "HEAD"]), old);
-        assert_eq!(
-            real_git_output(&main, &["rev-parse", "refs/heads/task"]),
-            old
-        );
-        println!("PASS governed_publication_refused_on_macos");
-        return;
-    }
     let new = real_git_output(&task, &["rev-parse", "HEAD"]);
     assert_ne!(old, new, "governed commit/publication failed: {out}");
     assert!(
@@ -1253,4 +1278,23 @@ async fn diff3_child_precedes_redirect() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:48 EST | Date: 2026-12-26
+/// #3780: the installed CLI can change while a conversation is open.
+/// The authenticated worker must still run the previous session's image.
+#[cfg(target_os = "linux")]
+fn replaced_worker_regression() {
+    let image = std::env::current_exe().unwrap();
+    let dir = tempfile::tempdir_in(image.parent().unwrap()).unwrap();
+    let target = dir.path().join("newt");
+    std::fs::copy(image, &target).unwrap();
+    let mut session = std::process::Command::new(&target)
+        .args(["--confined-contract", "--replaced-worker"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(&target, b"new installed binary").unwrap();
+    drop(session.stdin.take());
+    assert!(session.wait().unwrap().success());
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

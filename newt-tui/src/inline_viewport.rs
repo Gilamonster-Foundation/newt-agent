@@ -604,7 +604,7 @@ mod region_lease_door {
     const CURSOR_RELATIVE_CLAIMS: &[(&str, &str)] = &[
         (
             "lean_input.rs",
-            "rows_above_cursor on the plain-scroller path",
+            "Stream rewinds from the previous draft cursor before repainting",
         ),
         (
             "live_spill.rs",
@@ -722,4 +722,4 @@ mod screen_lease_collision {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:30 EST | Date: 2026-12-27

@@ -167,10 +167,11 @@ fn a_members_mark_is_lit_by_its_reports_and_its_row_says_when_it_is_quiet() {
 #[test]
 fn a_members_view_is_its_status_its_log_and_what_is_arriving() {
     let roster = Roster::new(Arc::new(|| Duration::from_secs(90)));
+    let members = crate::session_view::SessionMembers::new(roster.clone());
     let member = roster.start("coder", None, "Extract a.rs");
     member.record("── brief to the coder ──");
     member.note("read_file (call 1)");
-    let (status, lines) = view(&roster, member.id(), 80).unwrap();
+    let (status, lines) = view(&members, member.id(), 80).unwrap();
     assert_eq!(status, "read_file (call 1) · 0s · read-only");
     assert_eq!(lines, ["── brief to the coder ──", "read_file (call 1)"]);
 
@@ -180,7 +181,7 @@ fn a_members_view_is_its_status_its_log_and_what_is_arriving() {
         "the model's reply, as it arrives",
         "Next I will\nmove the function",
     );
-    let (status, lines) = view(&roster, member.id(), 80).unwrap();
+    let (status, lines) = view(&members, member.id(), 80).unwrap();
     assert_eq!(status, "the model is writing · 0s · 1.5k chars · read-only");
     assert_eq!(
         lines,
@@ -193,14 +194,14 @@ fn a_members_view_is_its_status_its_log_and_what_is_arriving() {
         ]
     );
     // Narrow: what is arriving wraps, so its newest words are on screen.
-    let (_, lines) = view(&roster, member.id(), 8).unwrap();
+    let (_, lines) = view(&members, member.id(), 8).unwrap();
     assert_eq!(lines.last().map(String::as_str), Some("function"));
-    assert_eq!(view(&roster, member.id() + 1, 80), None);
+    assert_eq!(view(&members, member.id() + 1, 80), None);
 
     // Ended: how it ended leads, and nothing is shown arriving.
     let id = member.id();
     member.finish(MemberState::Done, "complete");
-    let (status, lines) = view(&roster, id, 80).unwrap();
+    let (status, lines) = view(&members, id, 80).unwrap();
     assert!(status.starts_with("✓ complete · "), "{status}");
     assert_eq!(lines, ["── brief to the coder ──", "read_file (call 1)"]);
 }
@@ -448,3 +449,5 @@ proptest! {
         prop_assert_eq!(list.is_empty(), layout(&list, None, width, term_h).is_empty());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:26 EST | Date: 2026-12-25

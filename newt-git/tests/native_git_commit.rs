@@ -168,20 +168,6 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
         "git add .gitignore && git commit -m 'Ignore Python bytecode'",
     )
     .await;
-    // agent-bridle refuses brokered commands on macOS until it can attribute each
-    // broker message to its sender, so every scenario below fails closed there.
-    if cfg!(target_os = "macos") {
-        assert!(
-            output.contains(
-                "denied: authenticated native command broker is unavailable on this platform"
-            ),
-            "{output}"
-        );
-        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).stdout, before);
-        assert_eq!(tool.drain_commit_success(), 0);
-        println!("test composed_commit_is_refused_on_macos ... ok");
-        return;
-    }
     assert_succeeded(&output);
     let after = git(&repo, &["rev-parse", "HEAD"]).stdout;
     assert_ne!(
@@ -410,6 +396,10 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
             git(&repo, &["rev-parse", "HEAD"]).stdout,
             before,
             "{output}"
+        );
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%s"]).stdout,
+            b"system Git shim\n"
         );
         assert_eq!(tool.drain_commit_success(), 1);
         println!("test apple_system_git_exec_transition_keeps_native_command ... ok");
@@ -660,6 +650,14 @@ async fn broker_bearing_commit_denial_asks_the_gate_and_retries_with_attribution
         "first denial must reach the gate: {denied}"
     );
     assert_eq!(deny_gate.requests[0].0, newt_policy::DenialKind::Exec);
+    // #3780. Even if the shell found the system launcher first, the
+    // operator must see the selected Git image the broker will start.
+    #[cfg(target_os = "macos")]
+    {
+        let requested = std::path::Path::new(&deny_gate.requests[0].1);
+        assert!(requested.is_absolute() && requested.ends_with("git"));
+        assert_ne!(requested, std::path::Path::new("/usr/bin/git"));
+    }
     assert_eq!(git(repo, &["rev-parse", "HEAD"]).stdout, before_denial);
     assert_eq!(tool.drain_commit_success(), 0);
 
@@ -706,13 +704,19 @@ async fn broker_bearing_commit_denial_asks_the_gate_and_retries_with_attribution
     );
 
     // A later commit must prompt again — the allow-once grant does not persist.
+    // Explicitly selecting Apple's launcher has the same one-shot contract.
+    let second = if cfg!(target_os = "macos") {
+        "/usr/bin/git commit --allow-empty -m 'second gated commit'"
+    } else {
+        "git commit --allow-empty -m 'second gated commit'"
+    };
     let before = git(repo, &["rev-parse", "HEAD"]).stdout;
     let output = execute_gated(
         repo,
         tool,
         &narrow_exec,
         "run_command",
-        &serde_json::json!({"command": "git commit --allow-empty -m 'second gated commit'"}),
+        &serde_json::json!({"command": second}),
         &mut gate,
     )
     .await;
@@ -968,3 +972,5 @@ fn assert_succeeded(output: &str) {
         "native command must finish successfully: {output}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:05 EST | Date: 2026-12-27

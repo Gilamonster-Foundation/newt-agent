@@ -4,9 +4,8 @@
 //! the signing payload (a signature minted by one must verify under the other), which entries
 //! survive verification and why the rest are dropped, and the precedence law.
 //!
-//! Three KNOWN differences are pinned at the end, so none can grow unnoticed: two come from
-//! the `toml` versions the crates link (newt-core 1.1, bridle-core 0.8), and one is a fix
-//! (a `sig` that is not ASCII). Each pin says when it ends.
+//! Bridle 0.8.0-rc.10 uses the same TOML parser as Newt. The remaining
+//! difference in non-ASCII signature handling is recorded below.
 
 use crate::ocap_policy as ours;
 use agent_bridle::policy as theirs;
@@ -112,9 +111,8 @@ fn the_copy_parses_and_serializes_every_document_as_bridle_does() {
                 accepted += 1;
             }
             (Err(a), Err(b)) => {
-                // Everything after the prefix is the `toml` crate's own text, position
-                // included, and the two crates link different `toml` versions (newt-core 1.1,
-                // bridle-core 0.8), so only the refusal and the prefix this code adds must agree.
+                // Compare the policy error. The parser owns the wording
+                // and source position that follow this prefix.
                 let prefix = "ocap policy TOML: ";
                 assert!(
                     a.starts_with(prefix) && b.starts_with(prefix),
@@ -434,39 +432,26 @@ fn a_weak_key_and_a_short_signature_are_refused_as_bridle_refuses_them() {
     );
 }
 
-/// KNOWN difference 1: TOML 1.1 syntax. `\xHH` is a TOML 1.1 escape, so this document
-/// parses here (toml 1.1) and is refused by bridle's parser (toml 0.8). It cannot widen
-/// authority: an approve entry still needs a valid signature over the target as read. Ends
-/// when bridle's `toml` moves; delete this test then.
+/// #3780. Before Bridle rc.10 the parsers disagreed on TOML 1.1
+/// escapes and on line endings inside multiline strings. Check the
+/// exact target as well as the bytes written back by each implementation.
 #[test]
-fn a_toml_1_1_escape_parses_here_and_is_refused_by_bridles_parser() {
-    let document = "[[exec]]\ntarget = \"\\x72m\"\n";
-    let parsed = ours::PolicyFile::parse(document).unwrap();
-    assert_eq!(parsed.exec[0].target, "rm");
-    assert!(theirs::PolicyFile::parse(document).is_err());
-}
-
-/// KNOWN difference 2: a multi-line string with CRLF line ends. toml 1.1 keeps the CRLF,
-/// toml 0.8 folded it to LF, so the same bytes read as two different targets. The signing
-/// payload is built from the target as read, so a signature made under one reading does not
-/// verify under the other; nothing is granted that was not signed. Ends when bridle's `toml`
-/// moves; delete this test then.
-#[test]
-fn a_crlf_multi_line_string_keeps_its_line_ends_here_and_loses_them_in_bridles_parser() {
+fn both_policy_readers_preserve_escaped_and_multiline_targets() {
     let quotes = "'".repeat(3);
-    let document = format!("[[exec]]\ntarget = {quotes}a\r\nb{quotes}\n");
-    let document = document.as_str();
-    let ours_target = ours::PolicyFile::parse(document).unwrap().exec[0]
-        .target
-        .clone();
-    let theirs_target = theirs::PolicyFile::parse(document).unwrap().exec[0]
-        .target
-        .clone();
-    assert_eq!(ours_target, "a\r\nb");
-    assert_eq!(theirs_target, "a\nb");
+    let multiline = format!("[[exec]]\ntarget = {quotes}a\r\nb{quotes}\n");
+    for (document, target) in [
+        ("[[exec]]\ntarget = \"\\x72m\"\n", "rm"),
+        (multiline.as_str(), "a\r\nb"),
+    ] {
+        let current = ours::PolicyFile::parse(document).unwrap();
+        let bridle = theirs::PolicyFile::parse(document).unwrap();
+        assert_eq!(current.exec[0].target, target);
+        assert_eq!(bridle.exec[0].target, target);
+        assert_eq!(current.to_toml(), bridle.to_toml());
+    }
 }
 
-/// KNOWN difference 3, a fix: a `sig` that is not ASCII. The copy refuses it and drops the
+/// Remaining difference: a `sig` that is not ASCII. The copy refuses it and drops the
 /// entry (`ocap_policy_tests`); bridle's decoder slices the string mid-character and panics.
 /// Ends when bridle refuses it too; delete this test then.
 #[test]
@@ -485,3 +470,5 @@ fn a_signature_that_is_not_ascii_is_refused_here_and_panics_in_bridle() {
     }));
     assert!(outcome.is_err(), "bridle refuses it now: delete this test");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:43 EST | Date: 2026-12-27

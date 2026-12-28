@@ -345,31 +345,13 @@ async fn hostile_inherited_git_env_cannot_redirect_the_worktree_add_fixture() {
     );
 }
 
-/// #2682: when the session's OWN workspace IS the linked worktree (the
-/// production shape `apply_cli_fs_grants` builds — `fs_write` scoped to the
-/// worktree only, with the common gitdir reached only through the per-
-/// dispatch widening below), a `git commit` must succeed there, not only
-/// `git add`.
-///
-/// Round 2 (#2686 review round 2): a confined `git commit` no longer gets
-/// write on the common dir's `refs/heads/`/`logs/refs/heads/` AT ALL — round
-/// 5 (`8c537f17`) granted those two directories so `git commit` could
-/// advance the checked-out branch's own ref, but a directory-wide grant
-/// there covers EVERY branch's ref/reflog, and a compound command's second,
-/// non-`git` segment can reach them (`confined_shell_cannot_redirect_…`
-/// below, red under that grant). This test now drives the REPLACEMENT
-/// mechanism end to end: `HEAD` detached at the branch's current tip
-/// ([`crate::git_hardening::detach_own_head`]) so the confined commit only
-/// ever touches `objects/` + the worktree's own admin dir, then the
-/// host-side, bounded `update-ref`
-/// ([`crate::git_hardening::advance_own_branch_ref`]) that publishes it,
-/// then reattachment ([`crate::git_hardening::reattach_own_head`]) — the
-/// exact sequence `agentic::tools`'s `run_command` arm performs around this
-/// same confined dispatch.
+/// #3784: SafeSubset has no authenticated broker. Even with the task HEAD
+/// detached for a governed commit, a raw dispatch must refuse publication.
+/// The matching positive case runs in native_git_broker_pipeline.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[cfg(feature = "confine")]
-async fn confined_shell_git_commit_succeeds_in_a_linked_worktree_on_a_non_default_branch() {
+async fn confined_shell_git_commit_requires_the_native_broker() {
     let _env = super::disable_ocap_tests::env_lock().await;
     let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
     if skip_without_real_kernel_fence() {
@@ -434,25 +416,27 @@ async fn confined_shell_git_commit_succeeds_in_a_linked_worktree_on_a_non_defaul
         envelope["sandbox_kind"], "landlock",
         "must be kernel-confined: {envelope}"
     );
-    assert_eq!(
-        envelope["exit_code"], 0,
-        "git commit must succeed under the (narrowed) fence with HEAD detached: {envelope}"
+    assert_eq!(envelope["denied"], true, "{envelope}");
+    assert!(
+        envelope["denials"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Git commit creation requires a native commit broker"),
+        "{envelope}"
     );
-
-    // What the arm does after a successful confined dispatch: publish the
-    // detached commit onto the branch, host-side, then reattach.
-    crate::git_hardening::advance_own_branch_ref(&identity, &branch, &old_tip).unwrap();
+    assert!(
+        crate::git_hardening::detached_commit_candidate(&identity, &old_tip)
+            .unwrap()
+            .is_none(),
+        "an unbrokered command created a commit"
+    );
     crate::git_hardening::reattach_own_head(&identity, &branch).unwrap();
-
-    let log = hermetic_git(&wt, &home)
-        .args(["log", "--oneline", "-1", "refs/heads/task"])
+    let tip = hermetic_git(&wt, &home)
+        .args(["rev-parse", "refs/heads/task"])
         .output()
         .unwrap();
-    assert!(
-        String::from_utf8_lossy(&log.stdout).contains("update"),
-        "the commit must actually land on refs/heads/task: {}",
-        String::from_utf8_lossy(&log.stdout)
-    );
+    assert!(tip.status.success());
+    assert_eq!(String::from_utf8_lossy(&tip.stdout).trim(), old_tip);
     let branch_ref = hermetic_git(&wt, &home)
         .args(["symbolic-ref", "HEAD"])
         .output()
@@ -953,7 +937,7 @@ fn git_shell_widening_grants_read_on_etc_gitconfig() {
 /// Supplies a REAL native commit policy, as production always does for a
 /// commit-creating command (`run_command`'s arm refuses the command outright
 /// when `git_tool.native_commit_policy()` is `None` — see
-/// `run_command_creates_shell_git_commit(cmd) && commit_broker.is_none()`),
+/// `git_words::requests_commit_support(cmd) && commit_broker.is_none()`),
 /// without exercising `NativeGitBroker`'s hook-protocol signing/attribution
 /// machinery, which only round-trips correctly from a `maybe_dispatch`-aware
 /// binary (`newt`/`brush_build_pipeline`'s `harness = false` tests) — never
@@ -996,113 +980,7 @@ impl crate::agentic::git_tool::GitTool for FixtureGitTool {
     }
 }
 
-/// #2686 review round 3, P2: through the COMPLETE `run_command` dispatch
-/// (`execute_tool_with_collaborators`, the same entry point the TUI/headless
-/// driver calls — not the lower-level `advance_own_branch_ref` directly), a
-/// detached-HEAD commit that is NOT a descendant of `old_tip` (here, an
-/// orphan commit the model's own compound command creates) must be refused
-/// publication AND reported as a typed FAILURE — never `ExecOutcome::Passed`
-/// with merely different text. Deterministic (no timing race): the orphan
-/// shape is produced by the dispatched command itself, not by an external
-/// mover, so this is reproducible every run rather than a timing-dependent
-/// race.
-///
-/// Linux-only like its siblings: the publication refusal is observable only
-/// after the spawn is ADMITTED. On macOS the forced `safe-subset` engine
-/// declares `StdioPosture::Unaudited`, so Seatbelt resolves a `net: none`
-/// axis `Unknown` and admission refuses L3 BOUND (`ExecOutcome::Denied`)
-/// before any git runs, which is the posture `newt-cli`'s cfg(macos) probe
-/// and doctor tests already pin.
-#[cfg(feature = "confine")]
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn an_orphan_detached_commit_through_the_full_dispatch_reports_a_typed_failure_not_passed() {
-    let _env = super::disable_ocap_tests::env_lock().await;
-    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
-    if skip_without_real_kernel_fence() {
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let main = root.path().join("main");
-    std::fs::create_dir(&main).unwrap();
-    real_git(&main, &["init", "-q"]);
-    std::fs::write(main.join("seed"), "x").unwrap();
-    real_git(&main, &["add", "seed"]);
-    real_git(&main, &["commit", "-q", "-m", "init"]);
-    let wt = root.path().join("wt");
-    real_git(
-        &main,
-        &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "task"],
-    );
+// #2686 and #3784: the typed orphan publication failure requires the real
+// worker. See tests/native_git_broker_pipeline/governed_commits.rs.
 
-    let own_git = crate::git_hardening::own_gitdir_grants(&wt);
-    let mut read_roots = vec![wt.to_string_lossy().into_owned()];
-    read_roots.extend(own_git.read);
-    let session = newt_policy::caveats::Caveats {
-        fs_read: newt_policy::caveats::Scope::only(read_roots),
-        fs_write: newt_policy::caveats::Scope::only([wt.to_string_lossy().into_owned()]),
-        exec: newt_policy::caveats::Scope::only(["git".to_string()]),
-        net: newt_policy::caveats::Scope::none(),
-        ..newt_policy::caveats::Caveats::top()
-    };
-
-    let before = real_git_output(&main, &["rev-parse", "refs/heads/task"]);
-    // An unrelated root commit (no parent), already in the shared object
-    // store (same tree as `main`'s own init commit, just no parent) — so
-    // the confined child can detach straight to it without a fence write on
-    // any ref: `checkout --detach` only touches the worktree-local HEAD.
-    let tree = real_git_output(&main, &["rev-parse", "HEAD^{tree}"]);
-    let unrelated_oid = real_git_output(&main, &["commit-tree", "-m", "unrelated", &tree]);
-
-    let git_tool = FixtureGitTool;
-    let execution = std::sync::OnceLock::new();
-    let out = super::execute_tool_with_collaborators(
-        "run_command",
-        &serde_json::json!({
-            "command": format!(
-                "git checkout -q --detach {unrelated_oid} && git commit -q --allow-empty -m forged"
-            )
-        }),
-        &wt.to_string_lossy(),
-        false,
-        200,
-        &session,
-        &mut crate::agentic::NoMcp,
-        super::ToolCollaborators {
-            git_tool: Some(&git_tool),
-            execution: Some(&execution),
-            ..Default::default()
-        },
-        false,
-        super::PromptDisposition::Act,
-        None,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-
-    assert_eq!(
-        execution.get().copied(),
-        Some(crate::ExecOutcome::Failed),
-        "a refused publication must be a typed failure, not Passed with different text: {out}"
-    );
-    assert_eq!(
-        real_git_output(&main, &["rev-parse", "refs/heads/task"]),
-        before,
-        "a refused advance must not move refs/heads/task at all"
-    );
-    assert!(
-        out.contains("refused publication"),
-        "the text must explain the refusal: {out}"
-    );
-}
-
-/// Like [`real_git`], but returns trimmed stdout.
-#[cfg(feature = "confine")]
-#[cfg(target_os = "linux")]
-fn real_git_output(dir: &std::path::Path, args: &[&str]) -> String {
-    let home = tempfile::tempdir().unwrap();
-    let output = hermetic_git(dir, home.path()).args(args).output().unwrap();
-    assert!(output.status.success(), "git {args:?} failed");
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

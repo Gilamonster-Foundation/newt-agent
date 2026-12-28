@@ -9,7 +9,7 @@ checks, persistence and terminal lifetime.
 
 | Surface | NewtUI part | Newt host |
 | --- | --- | --- |
-| Docked and Framed sessions | [Session frame](assets/session.yaml), `Runtime`, `Pin` | [Session](src/cockpit/session/mod.rs) binds the banner, history, plan and prompt. [Presentation](src/presentation.rs) chooses Stream on limited terminals. |
+| Docked and experimental Framed sessions | [Session frame](assets/session.yaml), `Runtime`, `Pin` | [Session](src/cockpit/session/mod.rs) binds the banner, history, plan and prompt. [Presentation](src/presentation.rs) chooses Stream on limited terminals. |
 | Settings and command windows | [Dialog](assets/window.yaml), `Dialog`, `Projection`, `ModalSize` | [Panel driver](src/panel.rs) owns input until close. A Framed session lends the window [rows inside its frame](../docs/decisions/framed_terminal.md#blocking-windows). Elsewhere a saved alternate screen gives an operator window room to move, and an inline window stays inside the granted rows. |
 | Pending choices and clarifications | Parent placement on an `Accordion` item, modal focus, draggable title, resize grip | [Window](src/modal/window.rs) binds one live occurrence for the duration of a request. A Framed session lends it rows inside its frame where it can. Otherwise it takes rows under the transcript, or a saved alternate screen when the operator's own command asks at the idle prompt. Folding preserves the pending question. In a Docked or Framed session that gives all but one of its rows back to the transcript, unless the request has an alternate screen. Esc dismisses it. Enter on a folded item reopens it. |
 | Decision buttons | `Dialog` with `ResponseLayout` and `ResponsePage` | [Preferences](src/settings_form.rs) choose the style and arrangement. [Button layout](src/modal/window.rs) measures captions and shares the hit targets with [rendering](src/modal/window/paint.rs). Page controls keep the request open. |
@@ -72,6 +72,26 @@ The same keyboard handlers receive both kinds of input.
 | Live output, completed spills and change previews | [Spill state](src/spill_view.rs), [live renderer](src/live_spill.rs), [archive](src/completed_spill.rs) and [file change display](../newt-core/src/agentic/file_change_display.rs) use retained output and NewtUI diff rows. | `LinkedPanes` for a future paired review. Preserve search, scroll position, retention limits and file access checks. |
 | Colors, gutters, shortcuts and links | [Theme](src/theme.rs), [scrollbar](src/scrollbar.rs), [panel controls](src/panel_controls.rs) and [terminal links](src/terminal_hyperlink.rs) | Keep host palette and bindings independent of geometry. |
 
+## Session and member state
+
+The [session view](src/session_view.rs) carries the model, endpoint,
+context budget and title together. Stream uses the active model in prompt
+templates. Docked and experimental Framed show the same update in the
+footer. The session chooses the backend and resolves the context.
+
+The [member list](src/session_view/members.rs) reads snapshots and sends
+operator requests. Selecting a durable member addresses its inbox by id.
+Model selection and member launches stay with the session. A flock is the
+member group, herding is the control skill and the shepherd is the reasoning
+lead. Each row keeps its own member and model identity. The view makes no
+assumption that the members share a vendor or run on the same machine.
+
+Follow [#3574](https://github.com/Gilamonster-Foundation/newt-agent/issues/3574)
+for flock and external panes and [#3788](https://github.com/Gilamonster-Foundation/newt-agent/issues/3788)
+for multi-model delegation. The two directions of Rig integration are in
+[#3666](https://github.com/Gilamonster-Foundation/newt-agent/issues/3666)
+and [#3683](https://github.com/Gilamonster-Foundation/newt-agent/issues/3683).
+
 ## Commands and fallback
 
 The [slash registry](src/slash_registry.rs) is the executable inventory for
@@ -102,4 +122,4 @@ and [timeline disclosures](src/cockpit/session/actions_test/landmarks.rs).
 The [terminal tests](src/interaction_view_pty_test.rs) also check resize,
 suspension, restoration and return to the draft on a real pseudo-terminal.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:39 EST | Date: 2026-12-27

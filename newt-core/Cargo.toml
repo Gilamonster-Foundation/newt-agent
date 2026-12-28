@@ -226,17 +226,17 @@ tokio.workspace = true
 # spawned children (before it a confined child's whole environment was
 # PWD/SHLVL/_, so a build could not find `cc`, and the seam — HOME, TMPDIR, the
 # passthrough list — never arrived).
-agent-bridle = { version = "=0.8.0-rc.9", features = ["shell", "host-shell", "os-sandbox", "brush", "carried-coreutils", "verifier-ed25519", "spawn-tokio"], optional = true }
+agent-bridle = { version = "=0.8.0-rc.10", features = ["shell", "host-shell", "os-sandbox", "brush", "carried-coreutils", "verifier-ed25519", "spawn-tokio"], optional = true }
 # Only `web_fetch_parity_tests` names tool-web in source (#3160). Its reqwest
 # `rustls-tls`, `charset` and `gzip` features also unify into core; core now
 # declares them explicitly above so they survive with `confine` off.
 # See docs/decisions/confine_feature.md for the feature and packaging contract.
-agent-bridle-tool-web = { version = "=0.8.0-rc.9", optional = true }
-agent-bridle-tool-shell = { version = "=0.8.0-rc.9", features = ["brush"], optional = true }
+agent-bridle-tool-web = { version = "=0.8.0-rc.10", optional = true }
+agent-bridle-tool-shell = { version = "=0.8.0-rc.10", features = ["brush"], optional = true }
 # Shared descriptor hygiene is independent of the optional confinement backend.
 agent-bridle-fdguard.workspace = true
 # The shell parser behind `shell_inspect` (#3160): the version agent-bridle-tool-shell pins.
-brush-parser = { package = "brush-ocap-parser", version = "=0.5.0-rc.1" }
+brush-parser = { package = "brush-ocap-parser", version = "=0.5.0-rc.2" }
 # The resolver and the HTML-to-Markdown pair behind `web_fetch` (#3160): the versions
 # agent-bridle-tool-web pins.
 hickory-resolver = "0.26"
@@ -428,4 +428,4 @@ path = "tests/shell_discovery.rs"
 harness = false
 required-features = ["confine"]
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:36 EST | Date: 2026-12-26
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:51 EST | Date: 2026-12-27

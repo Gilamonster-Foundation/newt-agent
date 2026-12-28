@@ -29,16 +29,11 @@ pub fn without_output_trim(source: &str) -> &str {
         .windows(2)
         .rev()
         .filter(|pair| matches!(&pair[1], Token::Operator(op, _) if op == "|" || op == "|&"));
-    let offsets = super::byte_offsets(source);
     let mut check = source;
     for pair in separators.take(stage_count) {
         let [last, pipe] = pair else { break };
-        let (Some(&end), Some(&start)) = (
-            offsets.get(last.location().end.index),
-            offsets.get(pipe.location().end.index),
-        ) else {
-            break;
-        };
+        let end = last.location().end.byte_offset;
+        let start = pipe.location().end.byte_offset;
         let (Some(upstream), Some(spec)) = (check.get(..end), check.get(start..)) else {
             break;
         };
@@ -115,3 +110,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27

@@ -47,20 +47,18 @@ Explicit conflicting `--full-access` or `--yolo` flags are refused. Explicit
 `--workspace-access` keeps the saved directories while selecting workspace full
 access for that one run. Removing the saved profile restores configured fallback
 behavior and leaves independent saved approvals intact.
-On macOS, the current Bridle backend cannot enforce restricted network grants,
-including the default empty `net` list. Confined commands require the operator
-to explicitly allow unrestricted networking. For that choice, include this in
-the same trusted config:
 
-```toml
-[tui.permissions]
-preset = "workspace_full_access"
-net = ["*"]
-```
+On macOS, run Newt as a non-root user and keep `net = []` under
+`[tui.permissions]` for offline builds.
+If you list individual hosts, a confined build still gets an empty network
+grant. Newt keeps the host list for operations that can check destinations.
+Use `net = ["*"]` only if you intend to allow unrestricted networking.
+The [network console](../design/network-console.md) is a proposal.
 
-The directory fence remains active. Destination filtering and the proposed
-traffic-monitor TUI are still [planned work](../design/network-console.md);
-this setting grants network access and does not provide those controls.
+On macOS a build and another program in the same pipeline can run together
+when they have the same effective permissions. If a filter such as `grep`
+needs narrower access, Newt stops at that stage. Check what already ran
+before you retry. Run the build and filter separately in that case.
 
 Build, test, and formatting commands may ask for a calibrated Build grant to
 read toolchain/package caches beyond the workspace and use managed scratch.
@@ -128,3 +126,5 @@ So `--full-access` is a way to **discover** a grant, not a place to stay:
   give an unrestricted host shell.
 
 `newt --help` is the authority on the flags; this page explains the intent.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27

@@ -739,6 +739,31 @@ impl Field {
         }
     }
 
+    /// Keep display text separate from the value used by the dial and journal.
+    fn shown(self, token: &str) -> &str {
+        match (self, token) {
+            (Self::Presentation, "framed") => "framed (experimental)",
+            _ => token,
+        }
+    }
+
+    fn invalid_value(self, save: bool) -> String {
+        let name = self.name();
+        let choices = self.accepts_hint();
+        let mut message = if save {
+            format!(
+                "usage: /settings {name} <{}> --save",
+                choices.replace(", ", "|")
+            )
+        } else {
+            format!("/settings {name} takes {choices}")
+        };
+        if self == Self::Presentation {
+            message.push_str(" (framed is experimental)");
+        }
+        message
+    }
+
     /// What this field accepts, said in one line — the refusal message, and the
     /// text field's hint.
     pub(crate) fn accepts_hint(self) -> String {
@@ -819,7 +844,7 @@ pub(crate) fn field_menu() -> InteractionDefinition {
         .map(|(i, f)| {
             (
                 (i + 1).to_string(),
-                format!("{} — currently {}", f.label(), f.current()),
+                format!("{} — currently {}", f.label(), f.shown(&f.current())),
             )
         })
         .collect();
@@ -1146,11 +1171,7 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
     use newt_core::{Initiative, Tenacity};
 
     let Some(value) = field.accepts(value) else {
-        return Err(format!(
-            "/settings {} takes {}",
-            field.name(),
-            field.accepts_hint()
-        ));
+        return Err(field.invalid_value(false));
     };
     let value = value.as_str();
     match field {
@@ -1378,7 +1399,7 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
             )?;
         }
     }
-    Ok(format!("{}: {value}", field.label()))
+    Ok(format!("{}: {}", field.label(), field.shown(value)))
 }
 
 /// A shepherd seat's arm of [`apply`]. `reset` releases the seat; any other
@@ -1744,11 +1765,7 @@ pub(crate) fn run(ask: Ask<'_>, rest: &str) -> Vec<String> {
         };
         if let Some((key, raw)) = saved_key.zip(second.strip_suffix(" --save")) {
             let Some(value) = field.accepts(raw.trim()) else {
-                return vec![format!(
-                    "usage: /settings {} <{}> --save",
-                    field.name(),
-                    field.accepts_hint().replace(", ", "|")
-                )];
+                return vec![field.invalid_value(true)];
             };
             if crate::is_ephemeral_session() {
                 return vec!["ephemeral session: omit --save to change this session only".into()];
@@ -1963,6 +1980,35 @@ mod tests {
 
     fn declining() -> impl Fn(&SurfaceInteraction) -> HumanQuestionOutcome {
         |_| HumanQuestionOutcome::Cancelled
+    }
+
+    /// #3804. Typed choices need the same experimental warning as the picker.
+    #[test]
+    fn framed_settings_keep_the_warning_out_of_the_stored_token() {
+        let _guard = settings_guard();
+        for args in [
+            "presentation bad",
+            "presentation bad --save",
+            "presentation framed",
+        ] {
+            let lines = run(&declining(), args);
+            assert!(
+                lines.iter().any(|line| line.contains("experimental")),
+                "{args}: {lines:?}"
+            );
+        }
+        assert_eq!(Field::Presentation.current(), "framed");
+        assert_eq!(
+            Field::Presentation.accepts("framed").as_deref(),
+            Some("framed")
+        );
+        assert!(Field::Presentation
+            .accepts("framed (experimental)")
+            .is_none());
+        assert_eq!(
+            run(&declining(), "presentation docked"),
+            ["terminal presentation: docked"]
+        );
     }
 
     #[test]

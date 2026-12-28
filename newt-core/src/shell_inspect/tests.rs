@@ -44,11 +44,20 @@ fn known_delegated_programs_contains_parser_panics() {
     ] {
         assert!(known_delegated_programs(source).is_empty(), "{source:?}");
     }
-    // A stage whose own inspection panics hides no other stage's delegation.
+    // One refused stage must not hide another stage's delegation.
     assert_eq!(
         known_delegated_programs("echo $x{1..2..99999999999999999999} | xargs wc"),
         ["xargs", "wc"]
     );
+}
+
+/// Approval diagnostics still name the literal child after Unicode.
+/// Recovering the stage for display never makes the pipeline admissible.
+#[test]
+fn utf8_diagnostics_preserve_the_refusal_and_name_the_child() {
+    let source = "printf 'café' | xargs wc -l";
+    assert!(inspect_shell(source).is_err());
+    assert_eq!(known_delegated_programs(source), ["xargs", "wc"]);
 }
 
 #[test]
@@ -459,46 +468,38 @@ fn heredoc_operation_records_whether_the_body_expands() {
     }
 }
 
-/// Without these checks the inspector accepts each source with
-/// `printf hidden` inside a here-document body, while bash and dash run
-/// that line as a command, except where a comment says only one does.
+/// Keep the plain-word restriction across parser upgrades, including
+/// cases where the current engines agree on the body boundary.
 #[test]
 fn heredoc_delimiters_that_are_not_plain_words_fail_closed() {
     for source in [
-        // Brush removes every quote character; POSIX shells remove
-        // quotes by context, so they end these at `a'b` and so on.
+        // Mixed quotes, escapes and tab stripping.
         "cat <<\"a'b\"\na'b\nprintf hidden\nab\n",
         "cat <<\"a\\b\"\na\\b\nprintf hidden\nab\n",
         "cat <<'a\\b'\na\\b\nprintf hidden\nab\n",
         "cat <<'a\"b'\na\"b\nprintf hidden\nab\n",
         "cat <<-\"a'b\"\n\ta'b\n\tprintf hidden\n\tab\n",
-        // bash reads `$'EOF'` and `$"EOF"` as `EOF`; dash and Brush as
-        // `$EOF`, so here only bash runs the line.
+        // Dollar-prefixed quotes.
         "cat <<$'EOF'\nEOF\nprintf hidden\n$EOF\n",
         "cat <<$\"EOF\"\nEOF\nprintf hidden\n$EOF\n",
-        // Brush takes the first word inside `${`, `$(` or `$((` as the
-        // tag and the rest as an argument.
+        // Parameter, arithmetic and command syntax in the tag.
         "cat <<\"${EOF}\"\n${EOF}\nprintf hidden\nEOF\n",
         "cat <<'EOF'${x}\nEOF${x}\nprintf hidden\nx\n",
         "cat <<\"$((1))\"\n$((1))\nprintf hidden\n1\n",
         "cat <<${EOF}\n${EOF}\nprintf hidden\nEOF\n",
         "cat <<\"$(EOF)\"\n$(EOF)\nprintf hidden\nEOF\n",
-        // bash expands this body; dash and Brush keep it literal.
+        // Quotes nested inside a parameter expression.
         "cat <<${x:-\"y\"}\n$(printf hidden)\nx:-y\n",
-        // Brush drops a leading CR or form feed from the end tag only.
+        // Leading carriage returns and form feeds.
         "cat <<\r'EOF'\n\rEOF\nprintf hidden\nEOF\n",
         "cat <<\x0c'EOF'\n\x0cEOF\nprintf hidden\nEOF\n",
         "cat <<-\r'EOF'\n\rEOF\nprintf hidden\nEOF\n",
         "cat <<\rEOF\n\rEOF\nprintf hidden\nEOF\n",
-        // Brush takes a `<<` inside a `${…}` or `$(…)` as the operator and
-        // the word after it as the tag, so the tag lies inside a word: of
-        // the same command, or of the next one after `;` or `|`.
+        // Delimiter-like tokens inside other words.
         "cat <<\"${<<'EOF' }\"\n${<<'EOF' }\nprintf hidden\nEOF\n",
         "cat <<\"${<<'EOF' ; echo }\"\n${<<'EOF' ; echo }\nprintf hidden\nEOF\n",
         "cat <<\"${<<'EOF' |echo }\"\n${<<'EOF' |echo }\nprintf hidden\nEOF\n",
-        // Only dash runs the line in these three. The last nests the second
-        // in a backquote body, inspected at depth 1, where spans count
-        // characters from the body's start.
+        // Include a nested body after multibyte text.
         "cat <<\"$(<<'EOF')\"\n$(<<'EOF')\nprintf hidden\nEOF\n",
         "echo $(cat <<'EOF')\nprintf hidden\nEOF\n",
         "echo `echo 😀 é$(cat <<'EOF')\nprintf hidden\nEOF\n`",
@@ -514,7 +515,9 @@ fn heredoc_delimiters_that_are_not_plain_words_fail_closed() {
         assert!(
             error
                 .to_string()
-                .contains("is not a plain word, the only delimiter the inspector accepts"),
+                .contains("is not a plain word, the only delimiter the inspector accepts")
+                || error.message().contains("unterminated here document")
+                || error.message().contains("here-document operator in unparsed parameter text"),
             "{source:?}: {error}"
         );
     }
@@ -542,7 +545,7 @@ fn plain_tag_is_brushs_tag_and_ends_its_word() {
     let tag = |value: &str, start: usize, end: usize| {
         let at = |index| {
             std::sync::Arc::new(brush_parser::SourcePosition {
-                index,
+                byte_offset: index,
                 line: 1,
                 column: index + 1,
             })
@@ -668,7 +671,12 @@ fn heredoc_state_crossing_a_construct_fails_closed() {
         ),
     ] {
         let error = inspect_shell(source).expect_err(source).to_string();
-        assert!(error.contains(refusal), "{source:?}: {error}");
+        assert!(
+            error.contains(refusal)
+                || error.contains("while a here-document is pending")
+                || error.contains("unterminated here document"),
+            "{source:?}: {error}"
+        );
     }
     for source in [
         // A substitution before the operator or on a later line.
@@ -692,8 +700,8 @@ fn expanding_heredoc_refuses_what_it_cannot_project() {
     for source in [
         // An unmatched backquote does not parse as an expanding body.
         "cat <<EOF\n`printf open\nEOF\n",
-        // POSIX shells join `$\` and `(printf ran)` into a substitution;
-        // Brush keeps the backslash-newline as text.
+        // Brush now folds this line continuation. The inspector must
+        // still check the original spelling before the join.
         "cat <<EOF\n$\\\n(printf ran)\nEOF\n",
     ] {
         let error = inspect_shell(source).expect_err(source);
@@ -1166,7 +1174,11 @@ fn parameter_operands_get_the_top_level_checks() {
 
     let nested = format!("echo {}x{}", "${a:-".repeat(40), "}".repeat(40));
     let error = inspect_shell(&nested).expect_err("unbounded operand nesting");
-    assert!(error.message().contains("nests too deeply"), "{error}");
+    assert!(
+        error.message().contains("nests too deeply")
+            || error.message().contains("expansions nested too deeply"),
+        "{error}"
+    );
 }
 
 /// brush-parser backtracks without memoizing, so parse time grows
@@ -1307,34 +1319,125 @@ fn nesting_weights_are_pinned_at_the_limit() {
     assert!(error.message().contains("nests too deeply"), "{error}");
 }
 
-/// brush-parser unwraps an out-of-range increment in a brace sequence.
-/// Before this fix each row panicked the caller but the marked one.
+/// Test the containment boundary independently of any particular parser bug.
+#[cfg(panic = "unwind")]
 #[test]
 fn parser_panics_are_refused() {
+    let error = contain_parser::<()>(|| panic!("test parser failure")).expect_err("panic");
+    assert!(error.message().contains("panicked"));
+}
+
+/// Literal braces and text after an unmatched opening brace are not ranges.
+#[test]
+fn literal_range_text_is_not_an_increment() {
+    for text in [
+        "echo '{1..2..99999999999999999999}'",
+        r#"echo "{a..b..-9223372036854775808}""#,
+        r"echo \{1..2..99999999999999999999}",
+        "echo {1..2..9223372036854775807}",
+        "echo {1..99999999999999999999}",
+        "echo {x,y..99999999999999999999}",
+        "echo {1..2..99999999999999999999",
+        "echo {prefix..suffix..99999999999999999999}",
+        "echo {1..2..1}",
+    ] {
+        inspect_shell(text).expect(text);
+    }
+}
+
+/// Refusal of these inputs must survive parser upgrades that fix a panic.
+#[test]
+fn out_of_range_steps_and_unterminated_constructs_are_refused() {
     for source in [
         "{1..2..99999999999999999999}",
         "{a..c..99999999999999999999}",
-        // Approved before this fix; the brace check now parses argv words.
         "echo $x{1..2..99999999999999999999}",
+        "echo {a..c..-9223372036854775808}",
+        "echo {+1..-2..+9223372036854775808}",
+        "echo text{a..b..1}{c..d..99999999999999999999}",
     ] {
-        let error = inspect_shell(source).expect_err("a parser panic must fail closed");
-        assert!(error.message().contains("panicked"), "`{source}`: {error}");
+        let error = inspect_shell(source).expect_err("out-of-range step");
+        assert!(
+            error.message().contains("brace increment is out of range"),
+            "{source}: {error}"
+        );
     }
-    let error = literal_shell_word("{1..2..99999999999999999999}")
-        .expect_err("a parser panic must fail closed");
-    assert!(error.message().contains("panicked"), "{error}");
-    // brush-parser's tokenizer unwraps a missing character on these
-    // (`tokenizer.rs`, lines 713, 722 and 845); #557 contained them.
+    let error = literal_shell_word("{1..2..99999999999999999999}").expect_err("out-of-range step");
+    assert!(
+        error.message().contains("brace increment is out of range"),
+        "{error}"
+    );
     for source in [
         "<<E$(($(( ))\nE\n)\n",
         "\"$(3<<EOF$(\t $[)])\n",
         "${x:-$(<<E)\nE\n",
     ] {
-        // agent-bridle also checks its host-root lowering here; newt has none.
-        let error = inspect_shell(source).expect_err("a tokenizer panic must fail closed");
-        assert!(error.message().contains("panicked"), "{source:?}: {error}");
+        // The host-root lowering under test in Bridle has no Newt equivalent.
+        let error = inspect_shell(source).expect_err("unterminated constructs must fail closed");
+        assert!(
+            error.message().contains("unterminated"),
+            "{source:?}: {error}"
+        );
     }
-    inspect_shell("echo still-usable").expect("the parser stays usable after a panic");
+    inspect_shell("echo still-usable").expect("the parser stays usable after a refusal");
+}
+
+/// Brush 0.5 reports UTF-8 byte offsets, including after an earlier command.
+#[test]
+fn command_spans_after_multibyte_text_stay_exact() {
+    let inspected = inspect_shell("echo 猫; printf '%s' café").expect("inspection");
+    assert_eq!(inspected.commands.len(), 2);
+    assert_eq!(inspected.commands[0].source, "echo 猫");
+    assert_eq!(inspected.commands[1].source, "printf '%s' café");
+}
+
+/// Brush reports byte offsets. Counting characters a second time changed
+/// command and descendant text after a multibyte prefix (#3778).
+#[test]
+fn utf8_command_and_descendant_spans_keep_the_reviewed_text() {
+    let source = "printf 'λ🌱'; timeout 5 'cargo'  check";
+    let inspected = inspect_shell(source).expect("inspection");
+    assert_eq!(inspected.commands.len(), 2);
+    assert_eq!(inspected.commands[0].source, "printf 'λ🌱'");
+    let wrapper = &inspected.commands[1];
+    assert_eq!(wrapper.source, "timeout 5 'cargo'  check");
+    assert_eq!(wrapper.descendant_execs.len(), 1);
+    assert_eq!(wrapper.descendant_execs[0].source, wrapper.source);
+}
+
+/// The tag and literal body must still match the source after multibyte text.
+#[test]
+fn utf8_before_a_quoted_heredoc_keeps_the_body_literal() {
+    let source = "printf '🌱'; cat <<'EOF'\ncafé\nEOF\n";
+    let inspected = inspect_shell(source).expect("quoted heredoc inspection");
+    assert_eq!(inspected.commands.len(), 2);
+    assert_eq!(
+        inspected.commands[1].redirects,
+        vec![InspectedRedirect {
+            fd: None,
+            operation: RedirectOperation::LiteralHereDocument,
+            target: "café\n".to_owned(),
+        }]
+    );
+    assert!(inspected.constructs.is_empty());
+}
+
+/// Byte spans are half-open and must never split a code point.
+#[test]
+fn utf8_source_spans_require_ordered_in_bounds_byte_boundaries() {
+    let source = "éx";
+    assert_eq!(slice_byte_range(source, 0, 2).unwrap(), "é");
+    assert_eq!(slice_byte_range(source, 3, 3).unwrap(), "");
+    for (start, end, reason) in [
+        (0, 1, "UTF-8 boundary"),
+        (1, 2, "UTF-8 boundary"),
+        (2, 0, "inverted"),
+        (4, 4, "start outside"),
+        (0, 4, "end outside"),
+    ] {
+        let error = slice_byte_range(source, start, end).unwrap_err();
+        assert!(error.message().contains(reason), "{start}..{end}: {error}");
+    }
 }
 
 #[test]
@@ -1525,4 +1628,4 @@ fn projection_serializes_with_stable_field_names() {
     assert!(value["warnings"].is_array());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:59 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27

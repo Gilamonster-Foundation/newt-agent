@@ -2596,24 +2596,16 @@ pub(crate) trait InputSurface {
     /// `read_line` so a `/model` switch, the latest fill, and a `/rename` are
     /// all reflected. Default no-op: only the rich surface renders it; the
     /// lean surface carries model in the prompt string (or not).
-    fn set_runtime_context(
-        &mut self,
-        _model: &str,
-        _endpoint: &str,
-        _gauge: Option<(u32, Option<u32>)>,
-        _session: &str,
-    ) {
-    }
+    fn set_runtime_context(&mut self, _view: crate::session_view::SessionView) {}
     /// Replace the harness-owned jobs whose live state the input surface may
     /// render. Default no-op keeps lean/headless output free of ephemeral UI.
     fn set_background_jobs(&mut self, _jobs: Vec<BackgroundJob>) {}
-    /// #3334: the roster whose members the rich surface lists under the
-    /// prompt. Default no-op: a plain or piped surface shows a member only as
-    /// the committed lines the session writes when it starts and ends.
-    fn set_agents(&mut self, _roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {}
-    /// #3569: the session's durable sub-agents. Default no-op: only the rich
-    /// surface can give the prompt to one.
-    fn set_flock(&mut self, _flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {}
+    /// #3334. Inspect the current members and relay operator controls.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_agents(&mut self, _members: crate::session_view::SessionMembers) {}
+    /// #3569. Only a durable member the operator selected receives text.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_flock(&mut self, _inbox: std::sync::Arc<dyn crate::session_view::MemberInbox>) {}
     /// #3772: the session's steering inbox. Default no-op: only a surface
     /// that reads the keyboard while a turn runs has anything to offer it.
     fn set_steering(&mut self, _inbox: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>) {}
@@ -4871,7 +4863,8 @@ fn session_body(
         }};
     }
     let roster = newt_core::agentic::roster::Roster::monotonic();
-    surface.set_agents(roster.clone());
+    #[cfg(all(unix, feature = "rich-tui"))]
+    surface.set_agents(crate::session_view::SessionMembers::new(roster.clone()));
     // #3569: durable sub-agents, where the host can confine one.
     let flock = shepherd_host
         .as_ref()
@@ -4882,6 +4875,7 @@ fn session_body(
                 launcher,
             ))
         });
+    #[cfg(all(unix, feature = "rich-tui"))]
     if let Some(flock) = &flock {
         surface.set_flock(flock.clone());
     }
@@ -5437,7 +5431,6 @@ fn session_body(
             // panic guard now live inside the surface (returned as `Fatal`).
             // Show the session cwd (its name) in the prompt — `cd` moves it.
             let cwd_display = session_cwd.to_string_lossy();
-            let prompt = prompt_str(&cwd_display, is_vi, &inf_model, footer_on);
             // Refresh the rich status header's model @ endpoint each turn (#527)
             // so a mid-session `/model` switch is reflected (no-op for lean).
             // #1671: the session NAME rides the same refresh, so the footer
@@ -5458,7 +5451,14 @@ fn session_body(
                         )
                     })
             };
-            surface.set_runtime_context(&inf_model, &inf_url, token_gauge, &session_label);
+            let view = crate::session_view::SessionView::new(
+                &inf_model,
+                &inf_url,
+                token_gauge,
+                session_label,
+            );
+            let prompt = prompt_str(&cwd_display, is_vi, &view.model, footer_on);
+            surface.set_runtime_context(view);
             // #2932: the tool profile rides the same refresh, from the same
             // resolved config the turn will read its catalog from.
             surface.set_tool_policy(session_caveats.label(cfg.tool_exposure().status_label()));
@@ -10981,7 +10981,12 @@ fn session_body(
                         }
                     }
 
-                    print_thinking(color);
+                    // #3804. The presenter owns an activity row as soon as
+                    // it accepts input. A second partial line here would
+                    // become the prefix of the next warning in history.
+                    if !terminal_owns_turn {
+                        print_thinking(color);
+                    }
                     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
 
                     // The active route may have changed since the previous turn
@@ -12287,7 +12292,9 @@ fn session_body(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .totals();
-                    erase_line();
+                    if !terminal_owns_turn {
+                        erase_line();
+                    }
                     // Snapshot again regardless of the response shape. A tool
                     // may have committed before cancellation or a later model
                     // error; preserve that transition as unattributed evidence.

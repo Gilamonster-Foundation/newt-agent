@@ -73,6 +73,42 @@ pub(super) fn git_verb_in(source: &str, verbs: &[&str]) -> Option<String> {
     }
 }
 
+/// One literal recovery action is a reason to leave the operator prompt out.
+/// The final spawn still has to pass the worker's independent guard.
+pub(super) fn recovery(verb: &str, args: &[String]) -> bool {
+    let [option] = args else {
+        return false;
+    };
+    match literal(option).as_deref() {
+        Some("--abort" | "--quit") => matches!(verb, "merge" | "rebase" | "cherry-pick" | "revert"),
+        Some("--show-current-patch") => verb == "rebase",
+        _ => false,
+    }
+}
+
+/// Select the early handoff for an unsupported form before starting any
+/// pipeline stage. This never grants a commit. Command substitution and
+/// redirection use the shell inspector's argv and the existing broker routes.
+pub(super) fn requests_commit_support(source: &str) -> bool {
+    const VERBS: &[&str] = &["commit", "merge", "rebase", "cherry-pick", "revert"];
+    fn requested(inspection: &ShellInspection) -> bool {
+        inspection.commands.iter().any(|cmd| {
+            cmd.program.as_deref().is_some_and(is_git)
+                && policy_invocation(&cmd.argv).is_ok_and(|(verb, args)| {
+                    VERBS.contains(&verb.as_str()) && !recovery(&verb, args)
+                })
+        }) || inspection
+            .constructs
+            .iter()
+            .filter_map(|item| item.inspection.as_deref())
+            .any(requested)
+    }
+    match inspect_shell(source) {
+        Ok(tree) => requested(&tree),
+        Err(_) => git_verb_in(source, VERBS).is_some(),
+    }
+}
+
 /// Whether `run_command` binds the commit broker to `source`. Only for a source the
 /// inspector can read: the broker covers a commit the shell itself runs, not one a
 /// dispatcher runs (`find -exec`, `timeout`), and telling the two apart takes the inspection.
@@ -415,3 +451,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:33 EST | Date: 2026-12-25

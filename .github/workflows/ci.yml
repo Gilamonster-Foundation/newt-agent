@@ -8,8 +8,8 @@ name: CI
 # `--workspace` on ALL), plus scripts/spawn_inventory.py and `just docs-check`.
 # This CI workflow is the authoritative FULL gate: coverage (cov-ci), MSRV,
 # security audit, the `--no-default-features` lean config, the `confine`-off
-# newt-core gate and guarded tests (#3160; also in Unix `just check`), the whole npm
-# installer matrix (the hook runs no npm check on any OS), the
+# newt-core gate and guarded tests (#3160; also in Unix `just check`), the npm
+# installer tests on all three systems (test-npm and macos jobs), the
 # eval/harness/PTY/mcp-import-real real-resource lanes, the real-`newt`-
 # session / real-PTY integration binaries the hook's nextest filter excludes
 # by name (this file's `test` job is their per-PR run), OCAP
@@ -25,8 +25,8 @@ name: CI
 # Windows dev box), so it is deliberately outside hook parity. Same for the
 # `musl` job: it needs the musl cross target + `musl-tools` installed, which
 # a dev box does not carry by default. And the `macos` job: a Mac dev box's
-# hook runs the changed scope natively, so only the whole-tree clippy and
-# `cargo test --workspace` on a hosted macOS runner is CI's (#3154).
+# hook runs the changed scope natively. CI runs whole-tree clippy,
+# `cargo test --workspace` (#3154) and the npm installer on the same Mac.
 # See docs/ROADMAP.md "Acceptance contract" for the gate definition.
 #
 # Patterned on scrybe's CI but simpler — no Tauri system deps (pure
@@ -65,16 +65,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      # HOOK PARITY: CI-only (#1098) -- .githooks/pre-push runs no npm check
-      # on any OS; this matrix is the only gate. `just npm-test` / `just
-      # check` are the by-hand local equivalents. Named in the hook's CI-ONLY
-      # header list.
+      # HOOK PARITY: CI-only (#1098), named in .githooks/pre-push.
+      # The macos job runs the same suite. Run it locally with `just npm-test`.
       - run: npm --prefix npm test
 
   commit-messages:
@@ -148,6 +146,9 @@ jobs:
       # HOOK PARITY: CI-only workflow contract; named in .githooks/pre-push.
       - name: Carried artifact cache contract (#2817)
         run: python3 scripts/test_carried_cache.py
+      # HOOK PARITY: CI-only workflow contract, named in .githooks/pre-push.
+      - name: Check npm installer coverage on all three systems
+        run: python3 scripts/test_npm_ci.py
       # HOOK PARITY: CI-only workflow contract; named in .githooks/pre-push.
       - name: Real-PTY tier live-spill contract (#3023)
         run: python3 scripts/test_pty_tier_live_spill.py
@@ -323,6 +324,14 @@ jobs:
       - name: private native commit dispatch proof (#2813)
         # HOOK PARITY: real Git/kernel-fence tier, CI-only in .githooks/pre-push.
         run: cargo test -p newt-core --test native_git_broker_pipeline -- --regression-2813
+      - name: Governed worktree commits and typed publication failure (#3784)
+        # HOOK PARITY: native Git and Landlock, CI-only in .githooks/pre-push.
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test -p newt-core --test native_git_broker_pipeline \
+            -- --confined-contract --governed-commits 2>&1 | tee "$RUNNER_TEMP/governed-commits.log"
+          grep -Fxq GOVERNED_COMMIT_CASES_CONFIRMED "$RUNNER_TEMP/governed-commits.log"
       - name: ambient worktree dispatch proof (#2750)
         # HOOK PARITY: CI-only real Git/host-shell proof, named in
         # .githooks/pre-push. Unix fixture; selected explicitly on Linux.
@@ -972,9 +981,20 @@ jobs:
       # HOOK PARITY: CI-only; named in .githooks/pre-push. PIPELINE PARITY:
       # mirror the Windows/lean confine-off gate (#3160), so macOS-only arms
       # compile without the backend too. The parity ratchet holds it equal.
-      # Last with `if: always()`: neither hides nor skips an earlier proof.
       - name: clippy (newt-core, confine off)
         if: always()
         run: cargo clippy -p newt-core --no-default-features --features markdown --all-targets -- -D warnings
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:48 EST | Date: 2026-12-25
+      # Share the Mac runner without changing Node for the Rust tests. A
+      # Rust failure must still let the installer report its own result.
+      - name: Set up Node for the macOS installer
+        if: ${{ !cancelled() }}
+        id: installer_node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: npm installer (macos-latest)
+        if: ${{ !cancelled() && steps.installer_node.outcome == 'success' }}
+        run: npm --prefix npm test
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:52 EST | Date: 2026-12-27

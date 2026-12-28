@@ -5,55 +5,10 @@ use crate::worktree_adoption::WorktreeSession;
 #[cfg(feature = "confine")]
 use crate::ExecOutcome;
 use crate::Scope;
-use newt_policy::permissions::widen_caveats;
 
-#[derive(Default)]
-struct AllowOnce(
-    Vec<PermissionRequest>,
-    Vec<(DenialKind, String)>,
-    std::collections::BTreeSet<(DenialKind, String)>,
-    bool,
-);
-impl PermissionGate for AllowOnce {
-    fn ask_dependency_fetch(
-        &mut self,
-        _prepared: &newt_policy::caveats::Caveats,
-        _request: &newt_policy::permissions::PermissionRequest,
-    ) -> newt_policy::permissions::PermissionDecision {
-        newt_policy::permissions::PermissionDecision::Deny
-    }
-    fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
-        panic!("approval must preserve the caller baseline")
-    }
-    fn ask_with_caveats(
-        &mut self,
-        base: &Caveats,
-        requests: &[PermissionRequest],
-    ) -> PermissionDecision {
-        if self.3
-            && requests
-                .iter()
-                .any(|r| !self.2.contains(&(r.kind, r.target.clone())))
-        {
-            return PermissionDecision::Deny;
-        }
-        self.3 = true;
-        self.0.extend_from_slice(requests);
-        let grants: Vec<_> = requests
-            .iter()
-            .map(|r| (r.kind, r.target.clone()))
-            .collect();
-        self.2.extend(grants.iter().cloned());
-        PermissionDecision::Allow(widen_caveats(base, &grants))
-    }
-    fn consume_pending_once(&mut self, kind: DenialKind, target: &str) {
-        self.1.push((kind, target.into()));
-        self.2.remove(&(kind, target.into()));
-    }
-    fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
-        HumanQuestionOutcome::Unavailable
-    }
-}
+#[path = "../../../tests/support/worktree_approval.rs"]
+mod approval;
+use approval::AllowOnce;
 
 #[cfg(feature = "confine")]
 #[derive(Default)]
@@ -231,41 +186,37 @@ async fn plan_release_preserves_worktree_adoption() {
             "task admin must remain writable: {text}"
         );
         assert!(root.join(".git/worktrees/task/index").is_file());
-        // The same bounded-read exact-approval path must reach the governed
-        // commit broker, not merely write the task's index. Only a `confine`
-        // build has the commit broker (#3160).
-        #[cfg(feature = "confine")]
-        {
-            let original_ref = std::fs::read(root.join(".git/refs/heads/main")).unwrap();
-            let original_index = std::fs::read(root.join(".git/index")).unwrap();
-            let config = std::fs::read(root.join(".git/config")).unwrap();
-            let (text, outcome) = super::refs_tests::run(
-                "git -c user.name=Fixture -c user.email=fixture@example.invalid commit -m changed",
-                &target,
-                &root,
-                &base,
-                &session,
-            )
-            .await;
-            assert_eq!(
-                outcome,
-                Some(ExecOutcome::Passed),
-                "governed commit: {text}"
-            );
-            assert_ne!(
-                std::fs::read(root.join(".git/refs/heads/task")).unwrap(),
-                original_ref
-            );
-            assert_eq!(
-                std::fs::read(root.join(".git/refs/heads/main")).unwrap(),
-                original_ref
-            );
-            assert_eq!(
-                std::fs::read(root.join(".git/index")).unwrap(),
-                original_index
-            );
-            assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
-        }
+        // #3784: the native --governed-commits case repeats this single-use
+        // approval through Brush. A libtest shell cannot publish the commit.
+        let original_ref = std::fs::read(root.join(".git/refs/heads/main")).unwrap();
+        let original_index = std::fs::read(root.join(".git/index")).unwrap();
+        let config = std::fs::read(root.join(".git/config")).unwrap();
+        let (text, outcome) = super::refs_tests::run(
+            "git -c user.name=Fixture -c user.email=fixture@example.invalid commit -m changed",
+            &target,
+            &root,
+            &base,
+            &session,
+        )
+        .await;
+        assert_eq!(outcome, Some(ExecOutcome::Denied), "{text}");
+        assert!(
+            text.contains("Git commit creation requires a native commit broker"),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read(root.join(".git/refs/heads/task")).unwrap(),
+            original_ref
+        );
+        assert_eq!(
+            std::fs::read(root.join(".git/refs/heads/main")).unwrap(),
+            original_ref
+        );
+        assert_eq!(
+            std::fs::read(root.join(".git/index")).unwrap(),
+            original_index
+        );
+        assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
 
         // A new planning phase after adoption must not lose
         // the task root or its projected authority on operator approval.
@@ -490,3 +441,5 @@ async fn plan_release_preserves_worktree_adoption() {
 
 #[path = "worktree_adoption_sibling_preparation.rs"]
 mod preparation_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27
