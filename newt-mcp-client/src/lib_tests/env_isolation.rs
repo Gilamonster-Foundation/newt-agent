@@ -288,6 +288,18 @@ async fn lean_stdio_spawn_does_not_inherit_an_ambient_descriptor() {
     );
 }
 
+/// #1599. The server and ordinary shell share a Linux socket policy.
+/// macOS still uses the audited Seatbelt profile.
+#[cfg(all(unix, feature = "confine"))]
+#[test]
+fn stdio_sandbox_uses_the_platform_network_policy() {
+    let policy = stdio_sandbox_policy().child_network;
+    #[cfg(target_os = "linux")]
+    assert_eq!(policy, agent_bridle::ChildNetworkPolicy::DenyDirectAndLocal);
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(policy, agent_bridle::ChildNetworkPolicy::DenyDirect);
+}
+
 /// Regression for the agent-bridle 0.8 upgrade: a `net: none` stdio MCP
 /// server — the common/default posture, no `net` allowlist configured — must
 /// still be SPAWNABLE. Before `StdioTransport::spawn` set `child_network:
@@ -480,7 +492,7 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
         // the one the child ran under.
         let mechanism = ConfinementMechanism::new(
             agent_bridle::SandboxKind::Seatbelt,
-            ChildNetworkPolicy::DenyDirect,
+            stdio_sandbox_policy().child_network,
         )
         .with_stdio_posture(StdioPosture::Audited);
         assert_eq!(
@@ -491,4 +503,4 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:34 EST | Date: 2026-12-26

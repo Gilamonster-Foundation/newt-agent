@@ -12,7 +12,6 @@
 //! The protocol logic ([`McpConnection`]) is generic over [`Transport`] and so
 //! is unit-tested against an in-memory mock — no subprocess needed.
 //!
-//! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 15:53 EDT | Date: 2026-08-12
 
 use anyhow::{anyhow, Context, Result};
 use newt_core::mcp::{McpServerEntry, TransportKind};
@@ -84,8 +83,7 @@ fn proxy_host_count(_caveats: &Caveats) -> usize {
 // ends from `agent_bridle::ConfinedCommand::spawn_tokio`.
 #[cfg(all(unix, feature = "confine"))]
 use agent_bridle::{
-    ChildNetworkPolicy, ConfinedCommand, ConfinedTokioChild, Gate, SandboxPolicy, Tool,
-    ToolContext, ToolResult,
+    ConfinedCommand, ConfinedTokioChild, Gate, SandboxPolicy, Tool, ToolContext, ToolResult,
 };
 #[cfg(all(unix, feature = "confine"))]
 use tokio::net::unix::pipe;
@@ -861,7 +859,7 @@ fn spawn_caveats(session: &Caveats, command: &str) -> Caveats {
     // (`newt_core::agentic::tools::shell::dispatch_caveats_for_command`) — a
     // host-scoped session `net` grant is `Unknown` to agent-bridle 0.8's
     // admission on Linux and refuses the whole spawn (L3 BOUND). Narrow to
-    // `net: none`, which the `DenyDirect` sandbox policy below can bind.
+    // `net: none`, which the child network policy can bind.
     caveats.net = newt_policy::caveats::spawn_net_scope(&caveats.net);
     caveats
 }
@@ -1017,6 +1015,14 @@ impl StdioTransport {
 }
 
 #[cfg(all(unix, feature = "confine"))]
+fn stdio_sandbox_policy() -> SandboxPolicy {
+    SandboxPolicy {
+        child_network: newt_core::confined_exec::child_network_policy(),
+        ..SandboxPolicy::default()
+    }
+}
+
+#[cfg(all(unix, feature = "confine"))]
 impl StdioTransport {
     /// Spawn a stdio MCP server **confined** by the session `caveats`.
     ///
@@ -1048,23 +1054,9 @@ impl StdioTransport {
             .command
             .as_deref()
             .ok_or_else(|| anyhow!("stdio MCP server `{}` has no command", entry.name))?;
-        // agent-bridle 0.8's L3 admission bound only resolves a RESTRICTED
-        // `net` axis when `child_network == DenyDirect`; under the default
-        // `LandlockOnly` a `net: none` server is `Unknown` and every confined
-        // spawn fails closed with "not decidable ... (L3 BOUND)".
-        // `spawn_caveats` (via `prepare_stdio_caveats`) has already narrowed any
-        // host-scoped session grant to `none`, so the child's net is always `All`
-        // or `none` here.
-        // `DenyDirect` is then a no-op on `All`, and resolves `none` to
-        // `Kernel`-decidable on Linux. The advisory transport
-        // (`#[cfg(not(all(unix, feature = "confine")))]` below) takes the raw Tokio path —
-        // env-scrubbed but unconfined.
-        // Same floor `confined_exec::runtime_sandbox_policy` already applies
-        // to `run_command`.
-        let sandbox_policy = std::sync::Arc::new(SandboxPolicy {
-            child_network: ChildNetworkPolicy::DenyDirect,
-            ..SandboxPolicy::default()
-        });
+        // Host-limited grants have already narrowed to none. Apply
+        // the shell's network policy while retaining MCP's own roots.
+        let sandbox_policy = std::sync::Arc::new(stdio_sandbox_policy());
         let prepared = prepare_stdio_caveats(
             caveats,
             command,
@@ -2870,4 +2862,4 @@ mod env_isolation_tests;
 #[path = "lib_tests/workspace_protection.rs"]
 mod workspace_protection_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
