@@ -243,12 +243,6 @@ fn fixture_git() -> i32 {
 #[path = "native_git_broker_pipeline/cancellation.rs"]
 mod cancellation;
 
-/// agent-bridle refuses a brokered command on macOS until it can attribute each
-/// broker message to its sender, so native Git fails closed there.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const MACOS_BROKER_REFUSAL: &str =
-    "denied: authenticated native command broker is unavailable on this platform";
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "native_git_broker_pipeline/contract.rs"]
 mod contract;
@@ -726,11 +720,6 @@ mod native {
         )
         .await;
 
-        if cfg!(target_os = "macos") {
-            assert!(out.contains(crate::MACOS_BROKER_REFUSAL), "{out}");
-            assert_eq!(real_git_output(&wt, &["rev-parse", "HEAD"]), old_tip);
-            return;
-        }
         assert!(
             !out.contains(KNOWN_KERNEL_INTERCEPTOR_MISMATCH),
             "the native commit broker refused the governed commit on the Kernel/Interceptor \
@@ -759,7 +748,22 @@ mod native {
             return;
         }
 
+        // #3780: an approved commit must land on both Linux and macOS,
+        // including with a regular or absent file in the read grant.
+        assert!(
+            !out.starts_with("error:") && !out.contains("fatal:"),
+            "{out}"
+        );
+        let new_tip = real_git_output(&wt, &["rev-parse", "HEAD"]);
+        assert_ne!(new_tip, old_tip, "the task branch did not advance: {out}");
+        assert_eq!(
+            real_git_output(&main, &["rev-parse", "refs/heads/task"]),
+            new_tip
+        );
+        assert_eq!(real_git_output(&main, &["rev-parse", "HEAD"]), old_tip);
+        assert_eq!(real_git_output(&wt, &["show", "HEAD:seed"]), "x");
         let message = real_git_output(&main, &["log", "-1", "--format=%B", "refs/heads/task"]);
+        assert_eq!(message.lines().next(), Some("fixture commit"), "{message}");
         assert!(
             message.contains(TRAILER),
             "the real commit's message must carry the policy's attribution trailer, round-\
@@ -817,4 +821,4 @@ mod native {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:30 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
