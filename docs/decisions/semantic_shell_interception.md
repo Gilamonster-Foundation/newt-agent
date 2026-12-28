@@ -1,7 +1,8 @@
 # Decision: decide shell authority at the point of action
 
-**Status:** Accepted as direction (the maintainer, 2026-12-18). The spawn hook
-it relies on is shipped. The semantic build fence it calls for is not built.
+**Status:** Accepted on 2026-12-18. Implemented for compound builds in the
+confined Brush worker on Linux and macOS (#3778).
+
 **Date:** 2026-12-18
 **Related:** [`../design-laws.md`](../design-laws.md) (the law this record
 argues), `structural_parsing_over_regex.md` and `host_command_confinement.md`
@@ -35,7 +36,7 @@ implementing, and later authority changes were written against shell text.
 - **#3675.** A cargo build behind `cd` and `env` was not recognised as one.
 - **#3741 (merged).** Recognised it and held env assignments on cargo to an
   allow-list. It refuses `FOO=1 cargo run`, which ran before.
-- **#3766 (open).** `true; env RUSTFMT=/x cargo fmt`, `command env ...` and a
+- **#3766.** `true; env RUSTFMT=/x cargo fmt`, `command env ...` and a
   quoted assignment skipped that check.
 - **PR #3774 (merged).** Checked every stage. Review found `export`,
   `declare -x` and `set -a`, and a false refusal of `nice -n 5 cargo test`.
@@ -45,13 +46,10 @@ implementing, and later authority changes were written against shell text.
 Each round found another spelling of the same bypass, and each fix refused
 more ordinary commands.
 
-The root cause is one function. `build_program()` in
-`newt-core/src/agentic/tools/build_shell.rs` inspects the shell source and
-selects the build fence when any stage, delegated command or substitution
-names a build tool. The whole original line then runs inside that fence, so
-authority chosen for `cargo` is held by every other program on the line. No
-inspection of the text can bound that, because the shell has not yet expanded
-it.
+The original `build_program()` in `newt-core/src/agentic/tools/build_shell.rs`
+identified a possible build from the shell source. Newt then ran the whole
+line with the build's permissions. The parser could identify a reason to ask
+for permission, but only the interpreter knew which programs would start.
 
 ### What the shell already knows
 
@@ -72,16 +70,11 @@ For example, on Linux Newt's native Git helper receives a broker endpoint
 this way. On both Linux and macOS, approved native Git commits require an
 authenticated broker.
 
-Today the exec decision keys on the program, and the working directory is
-checked against the filesystem grant. No grant is evaluated on the arguments
-or on the contents of the environment yet. The arguments are read only to
-find a carried utility's logical name. Before the check, on Linux and macOS,
-`launcher_substitute` can swap a platform locator stub for the real tool, and
-a host `CommandBroker::prepare` hook can rewrite a resolved command's
-arguments and add to its environment. A denied spawn fails like a program
-that cannot execute and the shell carries on. Every denial is recorded, so
-one run reports every ungranted program it met, including those inside pipes,
-subshells and `$(...)`.
+The worker checks the resolved executable and working directory. It also
+uses the final arguments to identify supported launchers and to decide
+whether Git needs the commit broker (#3784). On Linux and macOS the host
+can resolve a platform launcher and prepare a brokered command before the
+final checks. A refusal at launch can happen after earlier stages ran.
 
 At this layer `export`, `declare -x`, `set -a`, aliases, functions, quoting
 and substitution all collapse into one question: which program starts, with
@@ -107,66 +100,47 @@ the requested read or write access independently of external execution.
    trusted base and of the contract a successor is written against. Upstreaming
    (#3757) is how the fork gets retired, not why the work exists.
 
-### Direction: the semantic build fence (not built, tracked by #3778)
+### How the worker applies a build grant
 
-- Recognizing a build tool selects a candidate profile. Preserve the
-  `build_authorized()` check in `newt-core/src/agentic/tools.rs`. An existing
-  grant must cover the request or the operator must explicitly approve it.
-- Apply the authorized profile at the **spawn of the build tool** (`cargo`,
-  `just`, `make`). Its children inherit it through the OS sandbox.
-- Shell file opens, including redirects, remain subject to ordinary grants.
-- Every other spawn on the same line is checked against the ordinary grants.
-- The fence **sets** the build's environment. It does not refuse command text
-  for naming a variable.
+1. Newt uses `build_program()` to route possible builds to
+   `build_authorized()`. A covering grant or operator approval is required
+   before the worker starts. A refusal here stops the whole command.
+2. The worker starts with the approved build limits. Brush checks each shell
+   file open against the ordinary grant, including redirects on builtins.
+3. At launch the worker matches the resolved program against the configured
+   `cargo`, `just` and `make` paths. The selected build and its descendants
+   inherit the approved sandbox. The worker restores pinned settings such
+   as `PATH` and Cargo's offline mode. It removes reserved variables that
+   the host left unset and preserves unrelated variables.
+4. Every other program needs ordinary execution permission. On Linux the
+   worker can further restrict the child's filesystem access. On macOS an
+   ordinary child can inherit an identical Seatbelt profile. If it needs a
+   narrower profile the worker refuses that launch.
 
-## Text-based mechanisms that remain
+### Limits
 
-This record changes how these are described, not what they do.
-
-| Mechanism | Role | Status |
-|---|---|---|
-| Shell inspection and route classification (`shell_inspect`, `RouteTable::classify`) | Routing to built-ins, time budgets, confirmation prompts | Stays, as routing and UX |
-| Build-fence selection (`build_program()`) | Chooses an authority profile from text and applies it to the whole line | Legacy boundary. Retired by the direction above (#3778) |
-| The cargo env allow-list (#3741, #3774) | Refused command text to protect the build fence | Removed. A routed build still cannot change a pinned variable or set a loader variable |
-| Refusal of an ungranted launcher child before dispatch (`descendant_exec_denial`) | Stands in for a spawn the hook cannot see | Stays until open question 1 is settled |
-| The native Git preflight | Confirmation of destructive forms | UX. `agent-toolchain.md` already says it is not an execution boundary |
-| The leading-token exec floor on the bypass route | Narrows which commands may leave the confined shell | Legacy. `ocap_confinement_model.md` already says it is not a tight capability |
-
-The **safe-subset engine** is not on that list. It is its own interpreter: it
-checks the grant against the argv it parsed and spawns that argv itself. It
-honours the law by refusing every dynamic construct, which also refuses
-ordinary shell. It is the fallback where Brush cannot run.
-
-## Open questions
-
-1. **Launchers.** The hook sees the spawns the shell makes. A program it
-   admits does not come back for its own file opens or its children, which
-   the OS sandbox bounds. So `env`, `nice`, `timeout`, `xargs` and
-   `find -exec` are each one spawn, and what they start is not seen. Either
-   the launcher runs inside the shell as a carried builtin, or the build
-   profile follows descendants at the OS layer. Undecided.
-2. **OS sandboxes only narrow.** A child cannot be given more than the worker
-   that starts it. The shell would have to start with the wide build profile
-   and narrow every non-build spawn. Whether each backend can narrow per
-   spawn is not verified.
-3. **Coverage.** Not every confined path runs through Brush today
-   (`newt-core/src/config/shell.rs`). The confined default is Brush only where
-   a kernel fence is active and the worker transport exists: Linux and macOS.
-   Elsewhere, including Windows, it is safe-subset. Windows has a separate
-   ambient Brush runner that is not the confined, intercepted engine. The
-   `host` engine runs a real `/bin/sh` and rests on the kernel fence alone.
-   Whether the build fence requires Brush is open.
-4. **Model-written environment.** When the fence sets the build environment,
-   is `FOO=1 cargo test` passed, dropped silently or dropped with a note? A
-   refusal is the outcome the harness-design rule argues against.
+- Brush sees programs it starts. The OS sandbox bounds their descendants.
+  The worker recognizes direct build tools and specific forms of `nice`,
+  `nice -n` and `timeout` with a resolved build tool. Other external
+  launchers receive ordinary permissions. They cannot request Build access
+  for an unseen child.
+- Compound builds require the confined Brush worker, even if the ordinary
+  shell uses another engine. On platforms without that worker, including
+  Windows, use `build_exec` for a single build command. The safe-subset
+  interpreter continues to check and execute its own parsed arguments.
+- Shell inspection still guides routing, prompts, time budgets and advice.
+  The native Git preflight asks for confirmation of destructive forms.
+  The commit broker and the worker enforce the commit decision at launch.
+- The leading-token check on the bypass route still limits which commands
+  may leave the confined shell. It cannot bound descendants.
 
 ## Consequences / rules
 
 1. **A text check on an authority path states its role in the PR**: route,
    explain or UX, and what happens when it is wrong. One that cannot answer is
    a boundary and belongs at the operation it controls.
-2. **Claims stay honest.** The direction above is not shipped. No document may
-   describe build authority as attached to the spawn until it is, and
-   `ocap-deviations.md` remains authoritative for what is enforced.
+2. **Document the limits.** Keep `ocap-deviations.md` authoritative for
+   enforcement claims. Distinguish what the interpreter checks from what
+   the OS enforces for child processes.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:44 EST | Date: 2026-12-27
