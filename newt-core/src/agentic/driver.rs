@@ -232,6 +232,8 @@ pub struct TurnDriverConfig {
     pub run_allowance: Option<u32>,
     /// #2937: session-owned prompt-report capture sink. `None` disables capture.
     pub report_sink: Option<Arc<super::request_report::ReportSink>>,
+    /// One-shot member's private recording, only when its operator opted in.
+    pub recording: Option<super::context_history::ContextHistory>,
     /// #3370: who hears this turn's progress while it runs. `None`, the
     /// default, for everything but a shepherd member.
     pub live: Option<LiveHooks>,
@@ -296,6 +298,7 @@ impl TurnDriverConfig {
             overflow_retry: Default::default(),
             run_allowance: None,
             report_sink: None,
+            recording: None,
             live: None,
         }
     }
@@ -801,7 +804,10 @@ async fn run_one_turn(
             }
         };
     // #2313: one attempt ledger per turn; its totals ride the outcome.
-    let attempt_ledger = std::sync::Mutex::new(crate::attempts::AttemptLedger::default());
+    let attempt_ledger = std::sync::Mutex::new(config.recording.as_ref().map_or_else(
+        crate::attempts::AttemptLedger::default,
+        crate::attempts::AttemptLedger::recording,
+    ));
     // Ordinary turns have their own budget. Durable member turns share the
     // same counter across messages, including failed and cancelled attempts.
     let turn_allowance = config
