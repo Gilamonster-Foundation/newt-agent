@@ -313,12 +313,23 @@ impl Session<'_> {
                 self.preferences.active_operating_mode,
                 self.preferences.conversation_mode_states.plan.is_active(),
             );
-            announce_plan_handoff(
-                &mut prompt_intake,
-                self.members.shepherd_host.as_ref(),
-                &self.env.cfg,
-                &self.backend.choice,
-            );
+            // #3834. A stopped step is already back with the planner.
+            // Keep Plan authority and let the planner report the stop
+            // without instructing it to submit the plan a second time.
+            if !matches!(
+                &model_input_origin,
+                ModelInputOrigin::HarnessPlanApproval {
+                    turn: HarnessPlanTurn::PlannerReturn,
+                    ..
+                }
+            ) {
+                announce_plan_handoff(
+                    &mut prompt_intake,
+                    self.members.shepherd_host.as_ref(),
+                    &self.env.cfg,
+                    &self.backend.choice,
+                );
+            }
             // Plan-before-act: the implementing turn an approval
             // seeded carries the operator's decision, so the
             // executor must not ask about the same plan again when
@@ -593,4 +604,4 @@ impl Session<'_> {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:34 EST | Date: 2026-12-27
