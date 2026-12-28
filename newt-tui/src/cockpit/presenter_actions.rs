@@ -31,12 +31,14 @@ pub(crate) fn rich_actions_case() {
         }))
         .unwrap();
     presenter
-        .handle_request(SurfaceRequest::SetRuntimeContext {
-            model: "fixture-model".into(),
-            endpoint: String::new(),
-            gauge: Some((128, Some(1024))),
-            session: "Investigate build".into(),
-        })
+        .handle_request(SurfaceRequest::SetRuntimeContext(
+            crate::session_view::SessionView::new(
+                "fixture-model",
+                "",
+                Some((128, Some(1024))),
+                "Investigate build",
+            ),
+        ))
         .unwrap();
     let ledger = Arc::new(newt_core::SessionStepLedger::default());
     ledger.set_plan(&["Build".into(), "Verify".into()]);
