@@ -320,9 +320,9 @@
 #     CI's `test` job runs both on every PR via its unchanged `cargo test
 #     --workspace` step -- no ci.yml edit needed, only this account and the
 #     NEXTEST_EXCLUDE filter below.
-#   - the npm installer matrix (test-npm, all three OS legs): this hook runs
-#     no npm check on any OS -- ci.yml's test-npm job is the only gate;
-#     `just npm-test` / `just check` are the by-hand local equivalents
+#   - npm installer tests in ci.yml's test-npm job (Linux and Windows)
+#     and macos job. The lint job checks coverage with scripts/test_npm_ci.py.
+#     This hook runs neither. Run the suite with `just npm-test` or `just check`.
 #   - this hook's OWN regression suites (scripts/test_pre_push.py,
 #     scripts/test_changed_scope.py, scripts/test_reverse_deps.py) --
 #     running a hook's self-test from inside itself proves nothing; CI's
@@ -736,4 +736,4 @@ while read -r tip; do
     )
 done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:22 EST | Date: 2026-12-25
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:52 EST | Date: 2026-12-27
