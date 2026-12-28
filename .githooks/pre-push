@@ -111,8 +111,10 @@
 #   - linked-worktree build metadata reads and hostile-env fixture (#2835),
 #     .github/workflows/macos-confined-contract.yml: linked_worktree_build_git
 #     runs natively under Seatbelt; Linux covers the same binary in scope.
-#     The native lane also runs brush_build_pipeline linked_worktree_build_reads
-#     through the production worker (CI-only; needs native kernel/toolchain).
+#     macOS CI runs brush_build_pipeline for linked_worktree_build_reads,
+#     macos_build_child_grant_parity, build_tests_refuse_host_ptys and
+#     cached_build_runs_the_original_pipeline_once through the production worker.
+#     Require all four completion markers with native Seatbelt and Git.
 #     Seatbelt remains path-only; descriptor race proof is Linux-only.
 #   - native Seatbelt command/adoption contract (#2813),
 #     .github/workflows/macos-confined-contract.yml: command-shape rows,
@@ -600,7 +602,7 @@ cargo fmt --all -- --check
 #                               paths it lists) and macos-confined-contract.yml
 #   brush_build_pipeline        native-git-broker-real.yml (Linux cases, required
 #                               private mode when available, forced fallbacks);
-#                               macos-confined-contract.yml (linked-worktree row)
+#                               macos-confined-contract.yml (linked worktree and child grants)
 #   macos_exec_basenames        newt-tui-pty.yml (root-owned gh copy)
 #   native_git_commit           native-git-broker-real.yml (Linux) and
 #                               macos-confined-contract.yml (macOS) verify
@@ -742,4 +744,4 @@ while read -r tip; do
     )
 done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27
