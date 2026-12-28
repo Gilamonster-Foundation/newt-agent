@@ -88,9 +88,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle"
-version = "0.8.0-rc.10"
+version = "0.8.0-rc.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "695b7eba0f60bdcd64714c3dc6f6e3026fd4a8a00a948c14e9fa2e3662f86932"
+checksum = "f7fadda68c7d4ed238d66ccc93eefc625b9c27593784ad7d6b46f21ed1cbbfbf"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-tool-shell",
@@ -99,9 +99,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-core"
-version = "0.8.0-rc.10"
+version = "0.8.0-rc.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9ed54c0dfe4c1131d2d8ba7faadc05a311c07b2a6273f6a32e85baeb734b9fc"
+checksum = "5cf953caa38005916c6516577cef0544ef231e12328db6f430be98866c4d22c3"
 dependencies = [
  "agent-bridle-fdguard",
  "agent-mesh-protocol 0.7.1",
@@ -121,9 +121,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-fdguard"
-version = "0.8.0-rc.10"
+version = "0.8.0-rc.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdb6fc99efbdb57b1085e6dcd1c632c22b1c172bbffe7c8334dd4f88cc8723b7"
+checksum = "a0cae0251a706c59665c5e2795a7a853515766ced0ffc1672dca20bf1404a465"
 dependencies = [
  "libc",
  "linux-raw-sys 0.12.1",
@@ -133,9 +133,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-tool-shell"
-version = "0.8.0-rc.10"
+version = "0.8.0-rc.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55bd6eb5234761768880169d644169c570b4d9bc16d2ca6b574a9f05cb1e4c4a"
+checksum = "c7ce35e25fc8ca5412b69c94e66e28e08c0abf5c6e2aa3dd94525bd3083a9906"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-fdguard",
@@ -158,9 +158,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-tool-web"
-version = "0.8.0-rc.10"
+version = "0.8.0-rc.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7861eebf16b1f50928dff0e89fe143367e0232c694605d083d6c85150f6a00d0"
+checksum = "894011b95bd42c9f9f7d96ff58d13d1ef44aa4b6b001fb81288a99276def08b5"
 dependencies = [
  "agent-bridle-core",
  "anyhow",
@@ -780,9 +780,9 @@ dependencies = [
 
 [[package]]
 name = "brush-ocap-builtins"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d63261837cbe302940be9fe2cd78cf57df7fa2a3645d9478055f8e0ca9e2f82c"
+checksum = "1d38d3ba4ae1c6ff6d7d26fb959cda0ebe1fdcc0fda9434731d1516ff44bc21e"
 dependencies = [
  "brush-ocap-core",
  "brush-ocap-parser",
@@ -804,9 +804,9 @@ dependencies = [
 
 [[package]]
 name = "brush-ocap-core"
-version = "0.6.0-rc.2"
+version = "0.6.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f64b1c0c6d7756854ecca3f97fcdc890f349b42cb7156bd6b7536bdfec79e10"
+checksum = "80f3846a9303e7eb83be0bcd6b965ed185849d314acbb2fb1e96121eac708435"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -876,9 +876,9 @@ dependencies = [
 
 [[package]]
 name = "brush-ocap-winnow-args-adapter"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcdc02589a4d254950451ce70b6d4b73aa46fedc7fa6628e7b811b496aaefad6"
+checksum = "daf1619a137d06fc576d115278a77260cf0bffa0e7926e7b30d54cb9a2eb0041"
 dependencies = [
  "brush-ocap-core",
  "winnow-args",
