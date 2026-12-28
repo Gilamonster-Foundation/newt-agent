@@ -165,6 +165,9 @@ const FILL_ORDER: &[ExposureClass] = &[
 /// advertised set).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExposureSettings {
+    /// Frozen before constructing the model request. A new selection
+    /// affects the next turn only.
+    pub project: Option<std::sync::Arc<crate::project_caveats::ProjectCaveats>>,
     pub profile: ExposureProfile,
     /// A default headless run with a declared window can page large results.
     /// In Auto mode, defer everything beyond files, shell and discovery.
@@ -209,6 +212,7 @@ pub struct ExposureSettings {
 impl Default for ExposureSettings {
     fn default() -> Self {
         Self {
+            project: None,
             profile: ExposureProfile::Full,
             windowed_headless: false,
             schema_budget_pct: 15,
@@ -232,6 +236,7 @@ impl Default for ExposureSettings {
 impl From<crate::config::ToolExposureConfig> for ExposureSettings {
     fn from(c: crate::config::ToolExposureConfig) -> Self {
         Self {
+            project: None,
             profile: c.profile,
             windowed_headless: false,
             schema_budget_pct: c.schema_budget_pct,
@@ -253,6 +258,15 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
 }
 
 impl ExposureSettings {
+    #[must_use]
+    pub fn with_project(
+        mut self,
+        project: Option<std::sync::Arc<crate::project_caveats::ProjectCaveats>>,
+    ) -> Self {
+        self.project = project;
+        self
+    }
+
     /// Whether the operator's `allow_list` / `read_only` policy lets `name`
     /// reach the model at all. The ONE predicate behind catalog selection,
     /// discovery, promotion and prompt rendering, so none of them can name a
@@ -265,6 +279,11 @@ impl ExposureSettings {
             .is_some_and(|policy| !policy.allows(name, self.user_tools.as_deref()))
         {
             return false;
+        }
+        if let Some(scope) = &self.project {
+            if !scope.permits_tool(name) || (self.read_only && name == "lifecycle") {
+                return false;
+            }
         }
         let listed = self
             .allow_list
@@ -342,7 +361,11 @@ impl ExposureSettings {
 
     /// Whether any operator policy is in force (absent = identity).
     fn has_operator_filter(&self) -> bool {
-        self.member_grant.is_some() || self.allow_list.is_some() || self.read_only
+        self.project.is_some()
+            || self.member_grant.is_some()
+            || self.allow_list.is_some()
+            || self.read_only
+            || self.member_writes.is_some()
     }
 
     /// Narrow a session's authority to match `read_only`: a meet with
@@ -355,6 +378,10 @@ impl ExposureSettings {
     ) -> newt_policy::caveats::Caveats {
         let caveats = match &self.member_grant {
             Some(policy) => policy.effective(&caveats),
+            None => caveats,
+        };
+        let caveats = match &self.project {
+            Some(scope) => scope.clamp(caveats),
             None => caveats,
         };
         if self.read_only {
@@ -477,6 +504,10 @@ struct HiddenState {
 }
 
 impl HiddenTools {
+    pub(crate) fn project(&self) -> Option<std::sync::Arc<crate::project_caveats::ProjectCaveats>> {
+        self.state().policy.project.clone()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, HiddenState> {
         self.state
             .lock()
@@ -784,6 +815,7 @@ pub fn select_exposed(
     settings.scope_catalog(&mut defs);
     // Full profile with no operator filters is the identity — no allocation.
     let full_catalog = settings.profile == ExposureProfile::Full
+        && settings.project.is_none()
         && settings.allow_list.is_none()
         && settings.member_writes.is_none()
         && settings.user_tools.is_none()
@@ -951,6 +983,122 @@ mod tests {
 
     fn est() -> TokenEstimation {
         TokenEstimation::default()
+    }
+
+    /// #2955 and #2960. Recording a full member catalog must not rewrite
+    /// the operator's pane schema. A project preset filters that pane out.
+    #[test]
+    fn project_preset_filters_the_pane_but_a_member_grant_alone_preserves_it() {
+        let grant = crate::Caveats::top();
+        let mut settings = ExposureSettings::default().for_member(None, &grant);
+        let job = settings.start_brief(&grant, None).unwrap();
+        let pane = json!([crate::agentic::operating_mode::devops_pane_definition()]);
+        let (wire, hidden) = select_exposed(pane.clone(), &settings, None, &BTreeSet::new(), est());
+        assert_eq!(wire, pane);
+        assert!(job.0.receipt().unwrap().tools.contains_key("devops_pane"));
+        drop(job);
+        assert!(hidden.is_operator_hidden("devops_pane"));
+
+        let root = tempfile::tempdir().unwrap();
+        let cfg: crate::Config = toml::from_str("[lifecycle]\ncheck='cargo check'\n").unwrap();
+        let project = crate::project_caveats::Selection::DEVELOPER.bind(root.path(), &cfg);
+        let settings = ExposureSettings::default().with_project(Some(std::sync::Arc::new(project)));
+        let (wire, hidden) = select_exposed(pane, &settings, None, &BTreeSet::new(), est());
+        assert_eq!(wire, json!([]));
+        assert!(hidden.is_operator_hidden("devops_pane"));
+    }
+
+    /// #2960. The same schema reaches the report and promotion registry.
+    #[test]
+    fn project_preset_governs_report_and_search() {
+        use crate::project_caveats::Selection;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut choice = Selection::DEVELOPER;
+        choice.set("test", false).unwrap();
+        let cfg: crate::Config =
+            toml::from_str("[lifecycle]\ncheck='make check'\ntest='make test'\n").unwrap();
+        let scope = std::sync::Arc::new(choice.bind(tmp.path(), &cfg));
+        let settings = ExposureSettings::default().with_project(Some(scope));
+        let defs = json!([
+            tool("run_command", "shell"),
+            tool("lifecycle", "project"),
+            tool("tool_search", "discovery")
+        ]);
+        let (tools, hidden) =
+            select_exposed(defs.clone(), &settings, None, &BTreeSet::new(), est());
+        let report = crate::agentic::request_report::RequestReport::build(
+            &[],
+            tools.as_array().map(Vec::as_slice),
+            &[],
+        );
+        assert_eq!(report.tools.len(), 2);
+        let schema = &report
+            .tools
+            .iter()
+            .find(|t| t.name == "lifecycle")
+            .unwrap()
+            .schema;
+        assert_eq!(
+            schema["function"]["parameters"]["properties"]["phase"]["enum"],
+            json!(["check"])
+        );
+        assert!(hidden.is_operator_hidden("run_command"));
+        assert!(!hidden.is_hidden("run_command"));
+        let restricted = ExposureSettings {
+            read_only: true,
+            ..settings
+        };
+        let (_, hidden) = select_exposed(defs, &restricted, None, &BTreeSet::new(), est());
+        assert!(hidden.is_operator_hidden("lifecycle"));
+    }
+
+    /// #2960 and #2955. The project preset and file assignment must both
+    /// shape the report. Search and stale calls see the same assignment.
+    #[test]
+    fn project_preset_keeps_the_member_file_enum_in_reports_and_search() {
+        use crate::project_caveats::Selection;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cfg: crate::Config = toml::from_str("[lifecycle]\ncheck='cargo check'\n").unwrap();
+        let preset = Selection::DEVELOPER.bind(&root, &cfg);
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/parser.rs"), "fn parse() {}\n").unwrap();
+        let mut grant = preset.clamp(crate::Caveats::top());
+        let files = MemberWrites::new(["src/parser.rs".to_owned()]).unwrap();
+        files.restrict(&root, &mut grant).unwrap();
+        let mut settings = ExposureSettings::default()
+            .with_project(Some(std::sync::Arc::new(preset)))
+            .for_member(None, &grant)
+            .with_member_writes(files);
+        let job = settings.start_brief(&grant, None).unwrap();
+        let mut defs = json!([
+            tool("write_file", "write"),
+            tool("edit_file", "edit"),
+            tool("lifecycle", "project"),
+            tool("run_command", "command"),
+            tool("user_length", "installed")
+        ]);
+        let (wire, hidden) = select_exposed(defs.clone(), &settings, None, &BTreeSet::new(), est());
+        let report = crate::agentic::request_report::RequestReport::build(
+            &[],
+            wire.as_array().map(Vec::as_slice),
+            &[],
+        );
+        assert_eq!(report.tools.len(), 1);
+        let writer = &report.tools[0];
+        assert_eq!(writer.name, "write_file");
+        let props = &writer.schema["function"]["parameters"]["properties"];
+        assert_eq!(props["path"]["enum"], json!(["src/parser.rs"]));
+        assert!(props.get("move_from").is_none());
+        assert!(props.get("copy_from").is_none());
+        hidden.scope_search(&mut defs);
+        assert_eq!(defs[0], writer.schema);
+        for other in ["lifecycle", "run_command", "user_length", "edit_file"] {
+            assert!(hidden.is_operator_hidden(other), "{other}");
+        }
+        assert_eq!(job.0.receipt().unwrap().tools.len(), 1);
+        drop(job);
+        assert!(hidden.is_operator_hidden("write_file"));
     }
 
     #[test]
@@ -1723,4 +1871,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
