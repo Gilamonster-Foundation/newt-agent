@@ -180,7 +180,7 @@ impl Session<'_> {
         // this check fires first and gives a cleaner message when the fd table
         // is already full before reading even starts.
         // #3370: run the members of an approved plan here, in place of reading
-        // input. The run leaves the planner exactly one bounded turn.
+        // input. A stopped step leaves the planner one bounded turn.
         // Carry both the approved worktree base and the approved seat routes
         // through launch. The child checks its destination before inference.
         // #3370: `/flock shepherd on|off` changed what approving the unanswered
@@ -210,6 +210,8 @@ impl Session<'_> {
                 anchor,
                 start: commit,
                 plan: approved_plan,
+                scoped,
+                ..
             } = start.checkout;
             // The host retains landing checks and the last task worktree across
             // attempts. A new plan for this repository uses those same records.
@@ -247,7 +249,9 @@ impl Session<'_> {
             #[cfg(not(feature = "live-spill"))]
             let keep_log = |_: &str| None::<String>;
             let deps = crate::shepherd_run::ShepherdDeps {
+                recording: self.stores.context_recorder.active(),
                 approved_plan,
+                scoped,
                 retain: Some(&keep_log),
                 host: std::sync::Arc::clone(&host),
                 start_commit: Some(commit),
@@ -331,8 +335,8 @@ impl Session<'_> {
                 // approval owed is paid now: the clamp lifts, and `/mode
                 // plan` gives way to dev.
                 None => {
-                    // The main session is then handed one acting turn, so the
-                    // rest of the operator's request is not left waiting.
+                    // With every scoped step done, the main session waits
+                    // for the operator unless more work was approved.
                     self.plans.pending_plan_turn = finish_run(
                         &self.preferences.conversation_mode_states,
                         end.then,
@@ -387,4 +391,4 @@ impl Session<'_> {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
