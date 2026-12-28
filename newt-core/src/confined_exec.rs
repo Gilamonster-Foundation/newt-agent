@@ -760,24 +760,25 @@ use exec_fences::{cargo_home_fetch_write_roots, toolchain_request};
 pub use exec_fences::{dependency_fetch_request, workspace_confined_caveats};
 
 /// Names the build fence can supply, including host-dependent tool homes.
-/// A shell evaluating an unset cannot preserve these pins as literal builds do.
+/// Reset these at the actual spawn, including when the host supplied no value.
+pub(crate) const BUILD_ENV_PINS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "CARGO_TARGET_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SDKROOT",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_NET_OFFLINE",
+];
 pub(crate) fn is_build_env_pin(name: &str) -> bool {
-    [
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "CARGO_TARGET_DIR",
-        "CARGO_HOME",
-        "RUSTUP_HOME",
-        "SDKROOT",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_NET_OFFLINE",
-    ]
-    .iter()
-    .any(|key| name.eq_ignore_ascii_case(key))
+    BUILD_ENV_PINS
+        .iter()
+        .any(|key| name.eq_ignore_ascii_case(key))
 }
 
 /// Prepare a build under the existing calibrated fence. Resolve operator
