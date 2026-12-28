@@ -12,6 +12,9 @@ use std::sync::{
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+// Exercise the external interpreter even when Brush handles bare bash itself.
+const EXTERNAL_BASH: &str = "/bin/bash script.sh";
+
 fn main() {
     if let Some(code) = newt_core::maybe_dispatch() {
         std::process::exit(code);
@@ -37,8 +40,8 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            for program in ["bash", "sh"] {
-                immediate_retry(program).await;
+            for command in [EXTERNAL_BASH, "sh script.sh"] {
+                immediate_retry(command).await;
             }
             for boundary in ["completion", "cancellation", "conversation-switch"] {
                 expiry(boundary).await;
@@ -68,8 +71,7 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Caveats) {
     (dir, root, base)
 }
 
-async fn immediate_retry(program: &str) {
-    let command = format!("{program} script.sh");
+async fn immediate_retry(command: &'static str) {
     let (_dir, root, base) = fixture();
     let marker = root.join("marker");
     let prompts = Arc::new(AtomicUsize::new(0));
@@ -114,7 +116,7 @@ async fn immediate_retry(program: &str) {
                 }
                 _ => panic!("unexpected provider round {n}"),
             }
-            reply((n < 3).then_some(command.as_str()), n)
+            reply((n < 3).then_some(command), n)
         })
         .mount(&server)
         .await;
@@ -160,7 +162,7 @@ async fn expiry(boundary: &str) {
             // An unrelated call must neither spend nor extend the deferred grant.
             reply(
                 match n {
-                    0 => Some("bash script.sh"),
+                    0 => Some(EXTERNAL_BASH),
                     1 if !cancelled => Some("printf unrelated"),
                     _ => None,
                 },
@@ -193,7 +195,7 @@ async fn expiry(boundary: &str) {
     Mock::given(method("POST"))
         .respond_with(move |_: &Request| {
             let n = seen.fetch_add(1, Ordering::SeqCst);
-            reply((n == 0).then_some("bash script.sh"), n)
+            reply((n == 0).then_some(EXTERNAL_BASH), n)
         })
         .mount(&server)
         .await;
