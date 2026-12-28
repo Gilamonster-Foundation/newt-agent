@@ -46,6 +46,9 @@ mod lost;
 pub mod mechanical;
 mod plan_limits;
 pub(super) mod script;
+mod stopped;
+pub(super) use stopped::restore_stopped_return;
+pub use stopped::{return_turn, RETURN_TURN_CAP};
 pub mod verdict_call;
 pub mod verify;
 pub use build_grant::MemberBuildGrant;
@@ -423,56 +426,6 @@ fn step_result(subtask: &Subtask) -> Option<String> {
 #[must_use]
 pub fn kept_earlier_note(path: &str) -> String {
     format!("the earlier worktree at {path} was kept because it has uncommitted changes")
-}
-
-/// Upper bound, in characters, of the turn `main` is handed after a run.
-pub const RETURN_TURN_CAP: usize = 4_000;
-
-/// What `main` is handed when a run stops at a step: one line per landed
-/// step, the full bounded summary of the step that stopped, and what to do
-/// next. `None` for a run that finished: the planner is consulted when a
-/// step is blocked or out of attempts, and not otherwise. It opens with the
-/// plan-approval prefix because it is that approval's outcome, so compaction
-/// treats it as the harness-owned message it is.
-#[must_use]
-pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
-    if run.complete {
-        return None;
-    }
-    let mut text = format!(
-        "{} Your plan was approved, and separate coder and reviewer agents carried it out \
-         until one step stopped. Do not change files. Read what you need, then do one of two \
-         things: revise the remaining steps with update_plan, or tell the operator what has \
-         to be decided.\n",
-        super::PLAN_APPROVAL_PREFIX,
-    );
-    for subtask in plan
-        .subtasks
-        .iter()
-        .filter(|s| s.status == SubtaskStatus::Done)
-    {
-        let landed = subtask
-            .result
-            .as_deref()
-            .and_then(|r| r.lines().next())
-            .unwrap_or_default();
-        text.push_str(&format!(
-            "\n{}: {} {}",
-            subtask.id,
-            clip(subtask.instruction.lines().next().unwrap_or_default(), 100),
-            clip(landed, 120)
-        ));
-    }
-    if let Some(all) = &run.consolidated {
-        text.push_str(&format!("\n\nall steps: {}", clip(all, 200)));
-    }
-    if let Some(stopped) = &run.failed {
-        text.push_str(&format!("\n\nstopped:\n{stopped}"));
-    }
-    if !run.remaining.is_empty() {
-        text.push_str(&format!("\n\nnot started: {}", run.remaining.join(", ")));
-    }
-    Some(clip(&text, RETURN_TURN_CAP))
 }
 
 /// What `main` is handed when every member step completed: the remaining
@@ -3590,4 +3543,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28

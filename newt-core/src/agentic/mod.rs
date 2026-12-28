@@ -5575,8 +5575,8 @@ fn post_compaction_continuation(
 /// session's between-turn growth is first measured there), where "You are
 /// mid-task … do not summarize" would be false and would countermand an
 /// informational ask ("summarize what we changed today") sitting right above
-/// it. At round 0 nothing has been spent or lost, so the whole repair is
-/// skipped. The optional directive is installed only if `admit` accepts the
+/// it. At round 0 only the required stop report is restored if missing.
+/// The optional directive is installed only if `admit` accepts the
 /// candidate under the provider's existing request-budget contract. A rejected
 /// hint leaves the compacted transcript intact; final dispatch preflight still
 /// checks that transcript and refuses an irreducible oversized request.
@@ -5592,12 +5592,15 @@ fn apply_post_compaction_continuation(
     enabled_mid_turn: bool,
     admit: impl FnOnce(&[serde_json::Value]) -> bool,
 ) {
-    if !enabled_mid_turn
-        || !matches!(
-            action,
-            CompressAction::Summarized | CompressAction::StaticFallback
-        )
-    {
+    if !matches!(
+        action,
+        CompressAction::Summarized | CompressAction::StaticFallback
+    ) {
+        return;
+    }
+    // A stopped planner must retain the outcome even on its first round.
+    // It has no mandate to resume work and gets no action nudge.
+    if shepherd::restore_stopped_return(messages, prompt_context) || !enabled_mid_turn {
         return;
     }
     *narration_nudges = 0;
@@ -15124,4 +15127,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:36 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28

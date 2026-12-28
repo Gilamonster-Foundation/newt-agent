@@ -393,6 +393,81 @@ fn post_compaction_continuation_points_to_the_immutable_prompt_without_quoting_i
     assert!(d.contains("silently narrow the task"), "{d}");
 }
 
+/// #3834. A long planner consultation could summarize the stop away, leaving
+/// only the original request to implement the change. Restore the exact
+/// harness message once, even with action nudges off. Keep tool pairs intact.
+#[test]
+fn compaction_keeps_the_current_stopped_step_without_resuming_work() {
+    use serde_json::json;
+    let task = "Fix the parser";
+    let stopped = shepherd::return_turn(
+        &shepherd::plan_from_steps(None, &[]),
+        &PlanRun {
+            failed: Some("operator interrupted the check".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let store = prompt_read::SessionPromptStore::default();
+    let parent = store
+        .begin_prompt(
+            "parser",
+            crate::NewPrompt::operator(task.as_bytes().to_vec(), task.as_bytes().to_vec()),
+        )
+        .unwrap();
+    let turn = store
+        .begin_prompt(
+            "parser",
+            crate::NewPrompt::harness_retry(
+                stopped.as_bytes().to_vec(),
+                stopped.as_bytes().to_vec(),
+                parent.active().id(),
+            ),
+        )
+        .unwrap();
+    let summary = json!({"role":"user","content":format!("{SUMMARY_PREFIX}\n{task}")});
+    let mut history = vec![
+        json!({"role":"system","content":"read only"}),
+        json!({"role":"user","content":task}),
+        summary,
+        json!({"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_file","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"read","content":"parser"}),
+    ];
+    let run = |messages: &mut Vec<serde_json::Value>,
+               context: &crate::TurnPromptContext,
+               action,
+               nudges| {
+        let mut spent = 1;
+        apply_post_compaction_continuation(
+            None,
+            messages,
+            &mut spent,
+            action,
+            None,
+            prompt_read::PromptReadContext::new(Some(context), task, None),
+            &Default::default(),
+            nudges,
+            |_| true,
+        );
+        assert_eq!(spent, 1);
+    };
+    let initial = history.clone();
+    let quoted =
+        crate::TurnPromptContext::ephemeral_operator("parser", stopped.as_str(), stopped.as_str());
+    run(&mut history, &quoted, CompressAction::Summarized, false);
+    run(&mut history, &turn, CompressAction::Pruned, false);
+    assert_eq!(history, initial);
+    let mut expected = initial.clone();
+    expected.insert(3, json!({"role":"user","content":stopped}));
+    for action in [CompressAction::Summarized, CompressAction::StaticFallback] {
+        let mut compacted = initial.clone();
+        for enabled in [false, true] {
+            run(&mut compacted, &turn, action, enabled);
+            assert_eq!(compacted, expected);
+        }
+    }
+}
+
 #[test]
 fn post_compaction_uses_the_current_turn_task_not_the_first_conversation_prompt() {
     // Regression (2026-07-16 Opus transcript): turn A asked Newt to probe
@@ -651,3 +726,5 @@ fn post_compaction_continuation_omits_recovery_recipes_for_operator_hidden_tools
     );
     assert!(d.contains(&turn.active().id().to_string()), "{d}");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28
