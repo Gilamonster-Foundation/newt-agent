@@ -737,14 +737,15 @@ async fn run_pre_push(
             shell_quote_arg(&plan.url),
         );
         return super::shell::dispatch_bridled_build_shell(
-            &source, &cwd, &request, None, None, wall,
+            &source, &cwd, &request, None, None, None, wall,
         )
         .await;
     }
     let broker =
         crate::native_git_broker::NativeGitBroker::pre_push(plan.branch.clone(), plan.oid.clone())
             .map_err(agent_bridle::ToolError::denied)?;
-    super::shell::dispatch_bridled_build_shell(&cmd, &cwd, &request, None, Some(broker), wall).await
+    super::shell::dispatch_bridled_build_shell(&cmd, &cwd, &request, None, None, Some(broker), wall)
+        .await
 }
 
 /// Keep staging unreachable for every hook failure, including missing confinement

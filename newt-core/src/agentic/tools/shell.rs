@@ -1076,7 +1076,11 @@ fn b1_run_command_sandbox_policy() -> agent_bridle::SandboxPolicy {
 #[cfg(feature = "confine")]
 fn bridle_registry(
     engine: crate::ShellEngine,
-    (policy, private_scratch): (agent_bridle::SandboxPolicy, Vec<std::path::PathBuf>),
+    ShellFence {
+        policy,
+        private_scratch,
+        build_profile,
+    }: ShellFence,
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     wall: std::time::Duration,
     held_read_roots: Vec<agent_bridle::HeldReadRoot>,
@@ -1085,7 +1089,7 @@ fn bridle_registry(
 ) -> agent_bridle::Registry {
     use std::sync::Arc;
     #[cfg(test)]
-    let _ = (&command_broker, &private_scratch);
+    let _ = (&command_broker, &private_scratch, &build_profile);
     let shell: Arc<dyn agent_bridle::Tool> = match engine {
         crate::ShellEngine::SafeSubset => {
             // F20: the wall rides on the limits — see `shell_limits`.
@@ -1149,6 +1153,9 @@ fn bridle_registry(
                     .with_held_read_roots(held_read_roots.clone());
                 if let Some(lease) = execution_lease {
                     tool = tool.with_execution_lease(lease);
+                }
+                if let Some(profile) = build_profile {
+                    tool = tool.with_build_profile(profile);
                 }
                 if let Some(broker) = command_broker {
                     tool = tool.with_command_broker(broker);
@@ -1279,6 +1286,50 @@ pub(super) async fn dispatch_bridled_shell(
     .await
 }
 
+#[cfg(feature = "confine")]
+pub(super) struct ShellFence {
+    policy: agent_bridle::SandboxPolicy,
+    private_scratch: Vec<std::path::PathBuf>,
+    build_profile: Option<agent_bridle_tool_shell::BuildProfile>,
+}
+
+#[cfg(feature = "confine")]
+impl ShellFence {
+    fn ordinary() -> Self {
+        Self {
+            policy: b1_run_command_sandbox_policy(),
+            private_scratch: Vec::new(),
+            build_profile: None,
+        }
+    }
+}
+
+#[cfg(feature = "confine")]
+fn spawn_profile(
+    ordinary: &crate::Caveats,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> agent_bridle::ToolResult<agent_bridle_tool_shell::BuildProfile> {
+    use crate::confined_exec::{BUILD_ENV_PINS, BUILD_TOOL_EXEC};
+    let path = environment
+        .get("PATH")
+        .ok_or_else(|| agent_bridle::ToolError::denied("build search path is missing"))?;
+    // Never resolve a relative search entry against the project. Retain
+    // the selected file name as well as its target for rustup shims.
+    let resolve = |prog: &&str| {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(prog))
+            .find(|file| file.is_file())
+    };
+    agent_bridle_tool_shell::BuildProfile::new(
+        dispatch_caveats_for_command(ordinary),
+        BUILD_TOOL_EXEC.iter().filter_map(resolve),
+        environment.clone(),
+        BUILD_ENV_PINS,
+    )?
+    .with_launchers(["nice", "timeout"].iter().filter_map(resolve))
+}
+
 /// A prepared build keeps the native build executor's strength floor while
 /// the same shell engine evaluates the original source and pipelines once.
 #[cfg(feature = "confine")]
@@ -1286,6 +1337,7 @@ pub(super) async fn dispatch_bridled_build_shell(
     source: &str,
     cwd: &std::path::Path,
     request: &crate::confined_exec::ExecRequest,
+    ordinary: Option<&crate::Caveats>,
     sink: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
     wall: std::time::Duration,
@@ -1302,22 +1354,38 @@ pub(super) async fn dispatch_bridled_build_shell(
     let spawn_caveats = request.spawn_caveats(&private_scratch);
     let environment: std::collections::BTreeMap<_, _> =
         request.env_grants().iter().cloned().collect();
+    let build_profile = ordinary
+        .map(|c| spawn_profile(c, &environment))
+        .transpose()?;
     let args = serde_json::json!({"cmd": source, "cwd": cwd, "env": environment});
+    // A build's outer exec axis is unrestricted. Only the ordinary
+    // stages inside this worker have an exec allow-list. Require the
+    // ordinary intercepted exec floor there, keeping kernel filesystem
+    // and network enforcement for every stage. A restricted outer
+    // grant keeps its existing stronger requirement.
+    let floor = if build_profile.is_some()
+        && matches!(spawn_caveats.exec, newt_policy::caveats::Scope::All)
+    {
+        agent_bridle::EnforcementFloor::CONFINED
+    } else {
+        agent_bridle::EnforcementFloor::from_scalar(agent_bridle::AxisEnforcement::Kernel)
+    };
     let mut envelope = dispatch_bridled_shell_with_floor(
         args,
         &spawn_caveats,
         sink,
-        Some(agent_bridle::EnforcementFloor::from_scalar(
-            agent_bridle::AxisEnforcement::Kernel,
-        )),
+        Some(floor),
         Some(std::sync::Arc::new(scratch)),
         command_broker,
         request.build_held_read_roots(),
         wall,
-        Some((
-            crate::confined_exec::sandbox_policy::build_sandbox_policy(&request.caveats().net),
+        Some(ShellFence {
+            policy: crate::confined_exec::sandbox_policy::build_sandbox_policy(
+                &request.caveats().net,
+            ),
             private_scratch,
-        )),
+            build_profile,
+        }),
     )
     .await?;
     envelope["toolchains"] =
@@ -1336,7 +1404,7 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
     held_read_roots: Vec<agent_bridle::HeldReadRoot>,
     wall: std::time::Duration,
-    sandbox_policy: Option<(agent_bridle::SandboxPolicy, Vec<std::path::PathBuf>)>,
+    sandbox_policy: Option<ShellFence>,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
     if let Some(denied) = descendant_exec_denial(
         args.get("cmd")
@@ -1367,19 +1435,12 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
     // blanket Kernel floor would refuse every exec-restricted command even on
     // Landlock. The correct fix is a PER-AXIS floor at the bridle boundary
     // (fs/net = Kernel, exec = Interceptor-OK); tracked as an ACTIVE deviation.
-    let cmd = args.get("cmd").and_then(serde_json::Value::as_str);
-    // dec1-build-grant round 2 (Reviewer FIX-FIRST, PR #2579): the toolchain
-    // read roots for a build-tool command are added ONLY to the caveats used
-    // for THIS dispatch, never folded back into the session's standing
-    // authority (`widen_caveats` deliberately does not touch `fs_read` for an
-    // exec grant — see its doc comment). Call-scoped, exactly like
-    // `build_tool_caveats` for the lifecycle build lane.
-    // A prepared build already calibrated and admitted its exact fence. Do
-    // not re-read operator environment roots after that authority decision.
+    // An ordinary shell never acquires toolchain reads from its source.
+    // Prepared builds have already admitted the calibrated outer fence.
     let dispatch_caveats = if strength_floor.is_some() {
         caveats.clone()
     } else {
-        dispatch_caveats_for_command(cmd.unwrap_or(""), caveats)
+        dispatch_caveats_for_command(caveats)
     };
     let ShellRoute::Bridled(engine) = select_shell_route(
         false,
@@ -1396,7 +1457,17 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
     // A lease also belongs to native Git recovery. Only the explicit build
     // entry point supplies a build network policy; ordinary shell/Git retain
     // their existing floor regardless of resource ownership.
-    let policy = sandbox_policy.unwrap_or_else(|| (b1_run_command_sandbox_policy(), Vec::new()));
+    let policy = sandbox_policy.unwrap_or_else(ShellFence::ordinary);
+    // A compound build needs a per-spawn interceptor. A plain system
+    // shell cannot enforce separate scopes inside the compound source.
+    let engine = if policy.build_profile.is_some() {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return Err(agent_bridle::ToolError::denied("compound builds require a confined Brush worker on this platform. Use a single build_exec call instead."));
+        }
+        crate::ShellEngine::Brush
+    } else {
+        engine
+    };
     let registry = bridle_registry(
         engine,
         policy,
@@ -1914,7 +1985,7 @@ async fn exec_bridled(
             restricted = newt_policy::caveats::Caveats {
                 fs_write: crate::Scope::none(),
                 net: crate::Scope::none(),
-                ..dispatch_caveats_for_command(cmd, caveats)
+                ..dispatch_caveats_for_command(caveats)
             };
             (
                 &restricted,
@@ -3751,9 +3822,8 @@ fn named_program<'a>(envelope: &'a serde_json::Value, marker: &str) -> Option<&'
 /// `rm -rf <common>/objects` becomes possible on a non-default branch — see
 /// `RESULT-dec2-own-gitdir.md`), not an oversight.
 ///
-/// Mirrors the shape a sibling PR's `dispatch_caveats_for_command` (build
-/// tools) uses — a separate function, called at the same call site, so the
-/// two compose without conflict.
+/// Git has its own workspace grant. Ordinary shell dispatch never uses the
+/// command text to add permissions to a grant.
 pub(super) fn dispatch_caveats_for_git_shell(
     cmd: &str,
     workspace: &str,
@@ -3800,46 +3870,20 @@ pub(super) fn leading_program(cmd: &str) -> Option<&str> {
     cmd.split_ascii_whitespace().find(|tok| !tok.contains('='))
 }
 
-/// dec1-build-grant round 2 (Reviewer FIX-FIRST, PR #2579): the caveats for
-/// ONE confined-shell dispatch — `caveats` as-is, unless `cmd`'s leading
-/// program is a build tool (`confined_exec::is_build_tool_exec`), in which
-/// case its toolchain read roots (`confined_exec::toolchain_read_roots`) are
-/// added to `fs_read`. Call-scoped and NEVER returned to the permission
-/// gate: `widen_caveats` deliberately leaves an exec grant's `fs_read`
-/// untouched, because its result feeds `recalled_caveats` — the caveats
-/// checked for every tool the model calls this session, including
-/// `read_file`. Widening the SESSION's `fs_read` from an `exec:cargo` grant
-/// would let `read_file` read `$CARGO_HOME/credentials.toml` for the rest of
-/// the session; widening only this one dispatch's caveats lets the SPAWNED
-/// cargo process resolve its own toolchain and nothing else gains the read.
+/// Normalize existing grants without selecting any authority from source.
 #[cfg(any(test, feature = "confine"))]
-fn dispatch_caveats_for_command(
-    cmd: &str,
-    caveats: &newt_policy::caveats::Caveats,
-) -> newt_policy::caveats::Caveats {
+fn dispatch_caveats_for_command(caveats: &crate::Caveats) -> crate::Caveats {
     let mut widened = caveats.clone();
-    // #2596 round 3: a host-scoped `net` grant (from `[tui.permissions] net =
-    // [...]` or a session-widened net prompt) is `Unknown` to agent-bridle
-    // 0.8's admission on every backend and refuses the WHOLE spawn (L3
-    // BOUND) — not just the network. Narrow it to `net: none`, which the
+    // A child cannot enforce individual host names. Narrow only its copy to
+    // `net:none`. Linux can enforce that grant in combination with the
     // shell's `DenyDirect` sandbox policy (`confined_exec::runtime_sandbox_policy`)
-    // can bind on Linux (measured). On macOS, Seatbelt still refuses a
-    // restricted `net` scope; a separate agent-bridle fix is under way. On
-    // Windows, AppContainer can bind `net:none` but restricted exec can still
-    // refuse; unvalidated here. Fail-closed posture on non-Linux backends is
-    // preserved. See
-    // `caveats::spawn_net_scope` doc comment for why narrowing loses nothing
-    // a spawned shell child could enforce anyway.
+    // and macOS can enforce it with Seatbelt. Other axes can still refuse
+    // admission. Keep the session grant for in-process checks.
     widened.net = newt_policy::caveats::spawn_net_scope(&widened.net);
     if let newt_policy::caveats::Scope::Only(exec) = &mut widened.exec {
         let mut reach = crate::confined_exec::developer_exec_twins(exec.iter());
         reach.extend(crate::confined_exec::exec_grant_companions(exec.iter()));
         exec.extend(reach);
-    }
-    if leading_program(cmd).is_some_and(crate::confined_exec::is_build_tool_exec) {
-        if let newt_policy::caveats::Scope::Only(reads) = &mut widened.fs_read {
-            reads.extend(crate::confined_exec::toolchain_read_roots());
-        }
     }
     widened
 }
@@ -4288,7 +4332,7 @@ mod bridle_registry_tests {
     fn bridle_registry_registers_only_the_shell_tool() {
         let registry = bridle_registry(
             crate::ShellEngine::SafeSubset,
-            (b1_run_command_sandbox_policy(), Vec::new()),
+            ShellFence::ordinary(),
             None,
             std::time::Duration::from_secs(1),
             Vec::new(),
@@ -4302,7 +4346,7 @@ mod bridle_registry_tests {
 #[cfg(test)]
 mod dispatch_caveats_tests {
     use super::*;
-    use newt_policy::caveats::{Caveats, CaveatsExt as _, CountBound, Scope};
+    use newt_policy::caveats::{Caveats, CountBound, Scope};
 
     #[cfg(feature = "confine")]
     #[test]
@@ -4344,42 +4388,18 @@ mod dispatch_caveats_tests {
         }
     }
 
-    /// dec1-build-grant round 2, red test (b): the shell-lane dispatch
-    /// caveats for a build-tool command include its toolchain read root —
-    /// call-scoped, so `read_file` (which checks the SESSION's caveats, not
-    /// this dispatch's) never sees it. Would fail before the fix:
-    /// `dispatch_caveats_for_command` did not exist; `dispatch_bridled_shell`
-    /// passed the raw session `caveats` straight through, unable to read
-    /// `$RUSTUP_HOME`.
+    /// #3778. Ordinary dispatch derives its filesystem limits from the held
+    /// grant alone. Reading the command here used to add toolchain roots.
     #[test]
-    fn a_build_tool_command_gets_its_toolchain_read_root_for_this_dispatch_only() {
-        // Pins the toolchain-home resolution so the
-        // assertion does not depend on the machine running the suite.
-        // Platform-absolute (a POSIX `/fake-home` is not absolute on Windows),
-        // and under the process-env lock like every other env-pinning test.
-        let _env = crate::process_env::lock();
-        let fake = std::env::temp_dir().join("fake-home").join(".rustup");
-        let fake = fake.to_string_lossy().into_owned();
-        let saved = std::env::var_os("RUSTUP_HOME");
-        crate::process_env::set_var("RUSTUP_HOME", &fake);
-        let widened = dispatch_caveats_for_command("cargo --version", &base("/ws"));
-        match saved.and_then(|v| v.into_string().ok()) {
-            Some(v) => crate::process_env::set_var("RUSTUP_HOME", &v),
-            None => crate::process_env::remove_var("RUSTUP_HOME"),
+    fn build_text_does_not_add_toolchain_reads() {
+        let normalize: fn(&Caveats) -> Caveats = dispatch_caveats_for_command;
+        let mut held = base("/ws");
+        for permitted in ["cargo", "make", "just", "ls"] {
+            held.exec = Scope::only([permitted.to_string()]);
+            let ordinary = normalize(&held);
+            assert_eq!(ordinary.fs_read, held.fs_read);
+            assert_eq!(ordinary.fs_write, held.fs_write);
         }
-        assert!(
-            widened.permits_fs_read(&fake),
-            "a build-tool dispatch must be able to read its toolchain home"
-        );
-    }
-
-    /// A non-build-tool command is passed through unchanged — no toolchain
-    /// roots leak into an ordinary `run_command` dispatch.
-    #[test]
-    fn a_non_build_tool_command_is_unchanged() {
-        let base = base("/ws");
-        let widened = dispatch_caveats_for_command("ls -la", &base);
-        assert_eq!(widened.fs_read, base.fs_read);
     }
 
     /// #2596 round 3: a session with a host-scoped `net` grant (e.g.
@@ -4392,7 +4412,7 @@ mod dispatch_caveats_tests {
     fn a_host_scoped_net_grant_is_narrowed_to_none_for_the_dispatch() {
         let mut caveats = base("/ws");
         caveats.net = newt_policy::caveats::Scope::only(["api.example.com".to_string()]);
-        let widened = dispatch_caveats_for_command("cargo --version", &caveats);
+        let widened = dispatch_caveats_for_command(&caveats);
         assert_eq!(
             widened.net,
             newt_policy::caveats::Scope::none(),
@@ -4408,7 +4428,7 @@ mod dispatch_caveats_tests {
         let mut original = base("/ws");
         original.net = newt_policy::caveats::Scope::only(["api.example.com".to_string()]);
         let original_net = original.net.clone();
-        let _ = dispatch_caveats_for_command("cargo --version", &original);
+        let _ = dispatch_caveats_for_command(&original);
         assert_eq!(
             original.net, original_net,
             "session caveats must not be mutated by dispatch"
@@ -4422,12 +4442,12 @@ mod dispatch_caveats_tests {
     fn all_and_none_net_scopes_pass_through_the_dispatch_unchanged() {
         let mut all_caveats = base("/ws");
         all_caveats.net = newt_policy::caveats::Scope::All;
-        let widened = dispatch_caveats_for_command("cargo --version", &all_caveats);
+        let widened = dispatch_caveats_for_command(&all_caveats);
         assert_eq!(widened.net, newt_policy::caveats::Scope::All);
 
         let mut none_caveats = base("/ws");
         none_caveats.net = newt_policy::caveats::Scope::none();
-        let widened = dispatch_caveats_for_command("cargo --version", &none_caveats);
+        let widened = dispatch_caveats_for_command(&none_caveats);
         assert_eq!(widened.net, newt_policy::caveats::Scope::none());
     }
 }
@@ -4847,4 +4867,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:33 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:45 EST | Date: 2026-12-27

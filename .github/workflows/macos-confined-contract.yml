@@ -55,7 +55,13 @@ jobs:
           nice -n 10 cargo test --locked -p newt-core --test linked_worktree_build_git \
             -- --nocapture 2>&1 | tee macos-linked-build-reads.log
           nice -n 10 cargo test --locked -p newt-core --test brush_build_pipeline \
-            -- --ignored linked_worktree_build_reads 2>&1 | tee macos-linked-build-brush.log
+            -- --ignored linked_worktree_build_reads macos_build_child_grant_parity \
+            build_tests_refuse_host_ptys cached_build_runs_the_original_pipeline_once \
+            2>&1 | tee macos-linked-build-brush.log
+          grep -Fxq 'LINKED_BUILD_BRUSH_READS_PASSED' macos-linked-build-brush.log
+          grep -Fxq 'test macos_build_child_grant_parity ... ok' macos-linked-build-brush.log
+          grep -Fxq 'test build_tests_refuse_host_ptys ... ok' macos-linked-build-brush.log
+          grep -Fxq 'test cached_build_runs_the_original_pipeline_once ... ok' macos-linked-build-brush.log
       - name: Run production Brush creation, adoption and raw-ref security contract
         shell: bash
         run: |
@@ -122,4 +128,4 @@ jobs:
             macos-linked-build-brush.log
             macos-native-git-commit.log
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27

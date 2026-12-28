@@ -28,6 +28,20 @@ pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
     #[cfg(target_os = "macos")]
     {
         let mut policy = policy;
+        // A runtime read grant on the entire device tree also covers unrelated
+        // terminal pairs. Keep the worker's own descriptors for Brush and Git hook input.
+        // Allow individual devices for loading tools and generating randomness.
+        policy.base_read_paths.base.retain(|path| path != "/dev");
+        policy.base_read_paths.extra.extend(
+            [
+                "/dev/null",
+                "/dev/zero",
+                "/dev/urandom",
+                "/dev/fd",
+                "/dev/random",
+            ]
+            .map(str::to_owned),
+        );
         if let Some(developer) = selected_developer_directory() {
             policy.base_read_paths.extra.push(developer.to_owned());
             // Xcode's launchers load libraries beside Contents/Developer.
@@ -115,3 +129,5 @@ mod tests {
         assert_eq!(runtime_sandbox_policy().child_network, DenyDirect);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27
