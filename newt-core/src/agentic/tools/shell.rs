@@ -2282,9 +2282,9 @@ pub(super) fn dispatch_error_result(error: agent_bridle::ToolError) -> (String, 
         if let Some(cause) = reason.strip_prefix("worker executable is invalid: ") {
             return (
                 format!(
-                    "error: Newt cannot start the shell worker. No command ran. \
-                    Do not retry or request access. Use file tools and ask the operator \
-                    to restart Newt. Newt executable — {cause}"
+                    "error: Shell worker unavailable. The Newt executable may have been updated. \
+                    No command ran. Do not retry or request access. Use file tools and \
+                    ask the operator to restart Newt. {cause}"
                 ),
                 ExecOutcome::Unavailable,
             );
@@ -4819,4 +4819,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:18 EST | Date: 2026-12-27

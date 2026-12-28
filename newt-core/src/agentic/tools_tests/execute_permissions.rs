@@ -96,6 +96,8 @@ async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call()
     assert_eq!(gate.take_refusal_cause(), None);
 }
 
+/// #3780: the worker may be unavailable after an update. Name the
+/// likely cause before the OS diagnostic can push it out of view.
 #[test]
 #[cfg(feature = "confine")]
 fn active_worker_launch_failure_is_unavailable_and_explains_recovery() {
@@ -107,6 +109,7 @@ fn active_worker_launch_failure_is_unavailable_and_explains_recovery() {
     let memo = crate::agentic::first_line(&message);
     for text in [
         "Newt executable",
+        "updated",
         "restart Newt",
         "Do not retry",
         "No command ran",
@@ -6338,4 +6341,4 @@ async fn member_build_approved_coder_admits_acceptance_command() {
     assert_eq!(member.fs_write, session.fs_write);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:03 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27
