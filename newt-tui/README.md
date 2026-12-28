@@ -145,8 +145,11 @@ timer during pauses. The timer disappears when the turn ends.
 
 ### Scroll back and open older prompts
 
-In a Rich session with mouse support and live spills, wheel up to read
-recent output. **▸ more...** still opens the prompt under your pointer.
+In a Rich session with mouse support and live spills, each wheel event
+moves one row. Up reads older rows and down reads newer ones. Click
+**▶** to open a result in place. Other results can stay open. **F6**
+visits the keyboard history reader. Opening a result leaves the pinned
+banner at its current size. **▸ more...** opens a longer prompt.
 The scrollbar appears while you read. With a pinned header it also appears
 as soon as the transcript overflows. Click either arrow or the track, or
 drag the thumb. The plan, draft and footer stay in place.
@@ -178,8 +181,8 @@ mouse with the terminal throughout the session.
 The default preview of a four-line prompt looks like this
 
 ```text
-| one
-| two
+❯ one
+  two
 ▸ more...
 ```
 
@@ -188,6 +191,11 @@ last visible line to fold it. The wheel scrolls a long open prompt.
 Use **F6** to revisit earlier entries. **Right** opens the selected
 prompt and **Left** folds it. Set `prompt_preview_rows` under `[tui]`
 to change the preview height, including the control. Zero shows all lines.
+
+The subdued chevron marks a previous prompt. Expanded tool output uses
+a separate background. Drag across the text to copy it. Newt leaves out
+the chevron, padding and visual line breaks, while keeping original line
+breaks, indentation and literal characters such as `|` and `+`.
 
 ## Backend failover in interactive chat
 
@@ -579,7 +587,26 @@ binding survives conversation and persona changes within the session.
 See [personality and named personas](../docs/guide/personality.md) for tab-local
 overrides, save/reload behavior, and the meaning of each preference.
 
-## Reviewing a script or a Git loop
+## Reviewing a decision
+
+When a shell call needs permission, **Command** starts open. Press **F2**
+or click its header to fold it. If that call produced output, **F3** opens
+**Previous output** in the same dialog. Reading these sections leaves the
+response selection alone. The warning and scope belong to the decision.
+
+For a proposed plan, **F2** folds or opens the checklist in the decision.
+Scroll inside the decision to read the steps. With history visible, scroll
+above it or use **Shift+Page Up** and **Shift+Page Down** to review the
+explanation. Approval moves the checklist to the progress panel. Abandoning
+the plan clears it.
+
+The host binds these sections as [data](src/interaction_view/terminal/details.rs).
+The [shared reading adapter](src/reading/sections.rs) projects NewtUI's
+accordion into the [dialog layout](assets/window.yaml). The
+[interaction laws](../formal/README.md#terminal-interaction) and their
+Rust tests cover folding, scrolling, selection and approval.
+
+### Reviewing a script or a Git loop
 
 In the rich cockpit, short reviews open just tall enough to show the
 request. Long reviews leave room for the conversation. Drag the top border
@@ -595,7 +622,7 @@ Home returns to the top left. Esc returns to the pending decision.
 For a direct invocation such as `bash ./inventory.sh`, the interpreter prompt
 shows a source preview. F4 opens the numbered file and Tab switches between
 the source and the exact invocation, keeping your place in each view.
-On macOS and Linux, F2 browses related files under the script directory
+In the source inspector on macOS and Linux, F2 browses files under the script directory
 when the current read grant covers it. Enter opens a file or folder,
 Backspace goes up, and Esc backs out one level.
 Previews require a literal script path and a readable UTF-8 file up to 256 KiB.

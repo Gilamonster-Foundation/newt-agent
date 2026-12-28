@@ -10,6 +10,7 @@ use std::sync::mpsc::sync_channel;
 /// #3806. Scrolling back must keep the earlier disclosure clickable,
 /// even when more recent prompts have the same two preview lines.
 /// #3781. Ground the activity-row transitions against a mounted editor.
+/// Ground the two-screen prompt fit test in a real PTY resize while waiting.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_prompts_plan_and_draft_keep_separate_focus() {
@@ -162,7 +163,7 @@ pub(crate) fn rich_dialog_case() {
     // it: type the keys or give the terminal a new height, wait for the
     // next complete draw, then keep that screen. Esc cancels the request.
     type Step<'a> = (&'a [u8], u16, &'a [&'a str]);
-    let ask = |p: &mut Presenter, request, steps: &[Step]| {
+    let answer_with = |p: &mut Presenter, request, steps: &[Step], answer: &[u8]| {
         let mut height = p.screen.rows;
         let mut at = tty.settled().len();
         let (reached, shots) = std::thread::scope(|scope| {
@@ -204,18 +205,23 @@ pub(crate) fn rich_dialog_case() {
                     }
                     (at, height) = (end, rows);
                 }
-                tty.type_bytes(b"\x1b");
+                tty.type_bytes(if reached { answer } else { b"\x1b" });
                 (reached, shots)
             });
             p.handle_request(request).unwrap();
             watcher.join().unwrap()
         });
-        assert!(reached, "{shots:#?}");
+        assert!(
+            reached,
+            "waiting for {:?} in {shots:#?}",
+            steps[shots.len() - 1].2
+        );
         assert_eq!((p.hosted_rows(), p.chat_inactive), (0, false));
         assert_eq!(p.editor.draft(), "kept draft");
         assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
         shots
     };
+    let ask = |p: &mut Presenter, request, steps: &[Step]| answer_with(p, request, steps, b"\x1b");
     // Header, dialog and draft in that order, all on screen, and no working
     // row: the turn waits on the operator.
     let framed = |grid: &[String], title| {
@@ -580,9 +586,86 @@ pub(crate) fn rich_dialog_case() {
     until(&mut p, (drag + &mouse(64, header + 2)).as_bytes(), &reading);
     p.draw().unwrap();
     let (_, foot, ..) = p.screen.scrollback.page.last().unwrap();
-    assert_eq!(String::from_utf8_lossy(foot), "history 37");
+    assert_eq!(String::from_utf8_lossy(foot), "history 39");
     until(&mut p, b"\x1b", &|p| !reading(p));
     turn(&mut p);
+
+    // An approval owns the proposed steps. Its fixed choices must
+    // survive both a scroll through the steps and one through the prose.
+    let mut steps: Vec<_> = (1..20).map(|n| format!("review step {n:02}")).collect();
+    steps.push("FINAL VALIDATION".into());
+    ledger.set_plan(&steps);
+    resize(&mut p, 80, 42);
+    let mount = ledger.display_plan().0;
+    p.handle_request(SurfaceRequest::Startup(Signal::ProposedPlan(mount)))
+        .unwrap();
+    let proposal = || {
+        interact(crate::permissions::choice_form(
+            "Approve the proposed work?",
+            newt_core::agentic::PLAN_APPROVAL_CHOICES,
+        ))
+    };
+    // Cursor movement can split a phrase in the PTY byte stream. Wait
+    // for a word and the frame edge, then check the full text on the grid.
+    let (request, answer) = proposal();
+    let shots = ask(
+        &mut p,
+        request,
+        &[
+            (b"", 42, &["work?", "╯"]),
+            (b"\x1b[<64;14;10M", 42, &["history 39"]),
+            (b"\x1b[6;2~", 42, &["history 40"]),
+            (b"\x1b[6~\x1b[6~\x1b[6~\x1b[6~", 42, &["FINAL"]),
+        ],
+    );
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    let shot = &shots[0];
+    for frame in &shots {
+        framed(frame, "Pending request");
+        assert!(frame.join("\n").contains("> [y]es"), "{frame:#?}");
+    }
+    assert!(!shots[1].join("\n").contains("history 40"), "{shots:#?}");
+    assert!(row(&shots[1], "history 39") < row(&shots[1], "Pending request"));
+    assert!(row(&shots[3], "FINAL VALIDATION") < row(&shots[3], "╯"));
+    assert!(row(shot, "Approve the proposed work?") < row(shot, "review step 01"));
+    assert!(row(shot, "review step 01") < row(shot, "╯"), "{shot:#?}");
+    assert!(shot.join("\n").contains("Shift+PgUp/PgDn"), "{shot:#?}");
+    assert!(!shot.join("\n").contains("Plan 0/20"), "{shot:#?}");
+    paint(&mut p);
+    assert!(
+        !grid(0, 42).join("\n").contains("review step"),
+        "a cancellation released the plan"
+    );
+    let (request, answer) = proposal();
+    let reopened = answer_with(
+        &mut p,
+        request,
+        &[
+            (b"", 42, &["review", "╯"]),
+            (f6, 42, &["F6 expand"]),
+            (f6, 42, &["review", "╯"]),
+        ],
+        b"\r",
+    );
+    for frame in [&reopened[0], &reopened[2]] {
+        assert!(row(frame, "review step 01") < row(frame, "╯"));
+    }
+    assert_eq!(
+        answer.recv().unwrap(),
+        newt_policy::HumanQuestionOutcome::Answer("yes".into())
+    );
+    assert!(!transcript(&p)
+        .iter()
+        .any(|row| String::from_utf8_lossy(row).contains("review step")));
+    p.handle_request(SurfaceRequest::Startup(Signal::ApprovedPlan(mount)))
+        .unwrap();
+    p.draw().unwrap();
+    tty.settled();
+    assert!(grid(0, 42).join("\n").contains("Plan 0/20"));
+    resize(&mut p, 80, 24);
+    ledger.clear();
+    p.draw().unwrap();
+
     paint(&mut p);
     let question: &[&str] = &["Typed request?", "╯"];
     let form = SurfaceInteraction::blocking(crate::permissions::free_text_form("Typed request?"));
@@ -715,8 +798,14 @@ pub(crate) fn rich_prompts_case() {
     assert!(paint(&mut p).contains("working…"));
     p.show(b"warning: using a summarizer override\r\n\x1b[0m")
         .unwrap();
+    // The host reclaims its scrollbar column after the first submission.
+    // A short conversation must stay on the primary screen across ticks.
+    assert_eq!(p.screen.scrollback.documents[0].original_width, 79);
+    resize(&mut p, 79, 24);
     let preparing = paint(&mut p);
+    assert!(p.screen.inspection.is_none(), "reopened the reader");
     assert!(preparing.contains("working…"), "{preparing}");
+    resize(&mut p, 80, 24);
     for (bytes, visible) in [
         ("\r\x1b[2Kwaiting for fixture", "waiting for fixture"),
         ("\r\x1b[Kfirst token", "first token"),
@@ -779,7 +868,8 @@ pub(crate) fn rich_prompts_case() {
         first.contains("paste 001") && first.contains("paste 006"),
         "{first}"
     );
-    for _ in 0..14 {
+    // The full pinned header leaves 13 rows per page on this terminal.
+    for _ in 0..15 {
         keys(&mut p, b"\x1b[6~");
     }
     let last = paint(&mut p);
@@ -931,7 +1021,7 @@ pub(crate) fn rich_prompts_case() {
             let page = &p.screen.scrollback.page;
             return (
                 page.iter()
-                    .map(|(_, row, _, _)| String::from_utf8_lossy(row))
+                    .map(|(_, row, ..)| String::from_utf8_lossy(row))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 page.iter().map(|p| p.0).collect::<Vec<_>>(),
@@ -949,7 +1039,7 @@ pub(crate) fn rich_prompts_case() {
     };
     let (preview, ys) = visible(&mut p);
     assert!(p.screen.inspection.is_none());
-    assert!(preview.contains("| one\n| two\n▸ more..."), "{preview}");
+    assert!(preview.contains("❯ one\n  two\n▸ more..."), "{preview}");
     let click_at = |p: &mut Presenter, text: &str, ys: &[u16], label: &str| {
         let i = text
             .lines()
@@ -969,7 +1059,7 @@ pub(crate) fn rich_prompts_case() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        quote.contains("| one\n| two\n| three\n| four\n▾ less..."),
+        quote.contains("❯ one\n  two\n  three\n  four\n▾ less..."),
         "{quote}"
     );
     let less = expanded
@@ -985,7 +1075,7 @@ pub(crate) fn rich_prompts_case() {
         "folding left rows below the footer"
     );
     assert!(
-        folded.contains("▸ more...") && !folded.contains("| four"),
+        folded.contains("▸ more...") && !folded.contains("  four"),
         "{folded}"
     );
     assert_eq!(folded.matches("reply underneath").count(), 1);
@@ -999,12 +1089,23 @@ pub(crate) fn rich_prompts_case() {
     let (preview, ys) = visible(&mut p);
     let (expanded, ys) = click_at(&mut p, &preview, &ys, "▸ more...");
     assert!(
-        expanded.contains("| three\n| four\n▾ less..."),
+        expanded.contains("  three\n  four\n▾ less..."),
         "{expanded}"
+    );
+    // Ground the prompt drag test in the real reader, across a disclosure.
+    let first = expanded
+        .lines()
+        .position(|row| row.starts_with("❯ one"))
+        .unwrap();
+    p.screen.pointer_down(6, ys[first + 3]).unwrap();
+    p.screen.pointer_drag(0, ys[first]).unwrap();
+    assert_eq!(
+        p.screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy("one\ntwo\nthree\nfour".into())
     );
     let (folded, _) = click_at(&mut p, &expanded, &ys, "▾ less");
     assert!(
-        folded.contains("reply underneath") && !folded.contains("| four"),
+        folded.contains("reply underneath") && !folded.contains("  four"),
         "{folded}"
     );
     assert!(
@@ -1105,11 +1206,12 @@ pub(crate) fn rich_prompts_case() {
     paint(&mut p);
     let tail = p.screen.tail.clone();
     let mut seen = false;
-    for _ in 0..26 {
+    // One wheel report per history row, plus the two replies.
+    for _ in 0..history.lines().count() + 2 {
         keys(&mut p, b"\x1b[<64;15;11M");
         let (text, ys) = visible(&mut p);
         assert!(!p.mouse_handed_back, "Docked sent the wheel to the host");
-        if text.matches("| same\n| same\n> more...").count() != 2 {
+        if text.matches("> same\n  same\n> more...").count() != 2 {
             continue;
         }
         let row = text
@@ -1123,10 +1225,10 @@ pub(crate) fn rich_prompts_case() {
         assert!(tty.painted()[start..].contains("48;5;237"));
         keys(&mut p, format!("\x1b[<0;4;{y}M\x1b[<0;4;{y}m").as_bytes());
         let (open, ys) = visible(&mut p);
-        assert!(open.contains("| earlier\nv less..."), "{open}");
-        assert!(!open.contains("| later"), "{open}");
+        assert!(open.contains("  earlier\nv less..."), "{open}");
+        assert!(!open.contains("  later"), "{open}");
         let (closed, _) = click_at(&mut p, &open, &ys, "v less...");
-        assert!(!closed.contains("| earlier"), "{closed}");
+        assert!(!closed.contains("  earlier"), "{closed}");
         seen = true;
         break;
     }

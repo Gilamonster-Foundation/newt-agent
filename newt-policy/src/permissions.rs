@@ -237,6 +237,16 @@ pub struct ScriptReview {
     pub source: Result<String, String>,
 }
 
+/// Borrowed local display context for the invocation that asked. The
+/// activity is a terminal occurrence, never a capability or a retry key.
+#[derive(Clone, Copy)]
+pub struct ShellReview<'a> {
+    pub command: &'a str,
+    pub cwd: &'a str,
+    pub activity: Option<&'a str>,
+    pub script: Option<&'a ScriptReview>,
+}
+
 /// One denied capability surfaced for a human decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRequest {
@@ -522,12 +532,12 @@ pub trait PermissionGate {
         }
     }
 
-    /// Present local script evidence through the same permission and delegation checks.
-    fn ask_with_script_review(
+    /// Present local command evidence through the same permission and delegation checks.
+    fn ask_with_command_review(
         &mut self,
         baseline: &Caveats,
         requests: &[PermissionRequest],
-        _review: Option<&ScriptReview>,
+        _review: Option<ShellReview<'_>>,
     ) -> PermissionDecision {
         self.ask_with_caveats(baseline, requests)
     }

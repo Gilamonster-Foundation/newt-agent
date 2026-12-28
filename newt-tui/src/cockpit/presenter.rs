@@ -427,6 +427,27 @@ struct ModalRows {
     alternate: Option<crate::transcript_pager::AltScreenGuard>,
 }
 
+struct DecisionHost<'a> {
+    presenter: &'a mut Presenter,
+    rows: &'a mut ModalRows,
+}
+
+impl crate::interaction_view::DialogHost for DecisionHost<'_> {
+    fn refit(&mut self, height: u16) -> io::Result<crate::inline_viewport::InlineTerm> {
+        self.presenter.resized_window(self.rows, height)
+    }
+
+    #[cfg(feature = "live-spill")]
+    fn has_history(&self) -> bool {
+        self.presenter.screen.scrollback.review_bar().is_some()
+    }
+
+    #[cfg(feature = "live-spill")]
+    fn scroll_history(&mut self, event: &Event) -> io::Result<bool> {
+        self.presenter.screen.review_scroll(event)
+    }
+}
+
 /// Plan a bottom-anchored reservation of `requested` rows. `transcript_end` is the first row
 /// below the transcript before the reservation (the block's top when a panel opens).
 fn plan_modal_reservation(
@@ -626,7 +647,7 @@ impl<W: Write> Screen<W> {
             older.drain(..older.len().saturating_sub(limit));
             let base = self.tail_base - older.len() as u64;
             self.disclosures.retain(|(at, _)| *at >= base);
-            self.scrollback.documents.retain(|doc| doc.start >= base);
+            self.scrollback.trim(base);
         }
     }
 
@@ -961,7 +982,9 @@ impl<W: Write> Screen<W> {
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
             if self.anchor_footer {
-                self.padding = gap.min(self.top);
+                // Detaching the banner preserved the old spacer. The
+                // shorter draft adds rows to it on this same resize.
+                self.padding = self.padding.saturating_add(gap).min(self.top);
             }
             self.clip_visible(old_top);
             if !self.anchor_footer {
@@ -1381,7 +1404,7 @@ fn plan_insert(top: u16, block_h: u16, rows: u16, k: u16) -> InsertPlan {
 
 /// A ratatui line as raw ANSI: the echoed `[stamp]` / `› body` / note rows
 /// the editor commits. Foreground colour, bold and dim are all these use.
-fn line_to_ansi(line: &Line<'_>) -> io::Result<Row> {
+pub(super) fn line_to_ansi(line: &Line<'_>) -> io::Result<Row> {
     let mut out = Vec::new();
     for span in &line.spans {
         if let Some(fg) = span.style.fg {
@@ -2011,6 +2034,17 @@ impl Presenter {
                 // this rare allocation fails, the request's reply sender drops
                 // cleanly and chat never gets stranded in its inactive style.
                 let prompt_output = self.screen.tty.try_clone()?;
+                #[cfg(feature = "live-spill")]
+                let interaction = {
+                    let mut interaction = interaction;
+                    if let (Some(session), Some(command)) =
+                        (&mut self.session, &mut interaction.pending_command)
+                    {
+                        session.review_command(command);
+                        self.dirty = true;
+                    }
+                    interaction
+                };
                 // What the session printed before it asked comes first: the
                 // tool-call line belongs above the dialog and above the
                 // question this arm commits when it closes.
@@ -2023,8 +2057,16 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
+                // The question alone is archived. The steps already have
+                // their own transcript and live progress projection.
+                let review = self
+                    .session
+                    .as_ref()
+                    .and_then(Session::pending_plan)
+                    .and_then(|steps| crate::interaction_view::plan_review(&interaction, steps));
+                let display = review.as_ref().unwrap_or(&interaction);
                 let requested_rows = crate::interaction_view::requested_rows(
-                    &interaction,
+                    display,
                     (self.screen.cols, self.screen.rows),
                 );
                 let mut rows = self.take_modal_rows(requested_rows, true)?;
@@ -2054,9 +2096,14 @@ impl Presenter {
                         crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
                         self.dialog_mouse(),
                     );
-                    crate::interaction_view::present_in(terminal, &interaction, |height| {
-                        self.resized_window(&mut rows, height)
-                    })
+                    crate::interaction_view::present_in(
+                        terminal,
+                        display,
+                        DecisionHost {
+                            presenter: self,
+                            rows: &mut rows,
+                        },
+                    )
                 });
                 // A question the dialog showed leaves with it, so it is
                 // committed here: the tool-call line above names the tool and
@@ -4958,7 +5005,7 @@ pub(crate) use reader::tests::rich_scrollback_case;
 #[path = "presenter_actions.rs"]
 mod action_acceptance;
 #[cfg(all(test, feature = "live-spill"))]
-pub(crate) use action_acceptance::rich_actions_case;
+pub(crate) use action_acceptance::{inline_history_case, rich_actions_case};
 
 #[cfg(test)]
 #[path = "presenter_startup.rs"]

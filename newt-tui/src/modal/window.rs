@@ -577,10 +577,9 @@ impl Window<'_> {
             ScrollUp | ScrollDown | ScrollLeft | ScrollRight if hit.is_some() => {
                 self.cancel_press();
                 let (rows, cols) = match event.kind {
-                    ScrollUp => (-3, 0),
-                    ScrollDown => (3, 0),
                     ScrollLeft => (0, -4),
-                    _ => (0, 4),
+                    ScrollRight => (0, 4),
+                    kind => (crate::reading::wheel(kind).unwrap_or_default(), 0),
                 };
                 if self
                     .dialog

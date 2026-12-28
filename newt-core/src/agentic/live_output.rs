@@ -19,6 +19,12 @@ pub enum LiveOutputStream {
 /// the queue is full, a producer can drop live updates and keep running.
 /// The separately captured result remains authoritative and complete.
 pub trait LiveOutput: Send + Sync {
+    /// Local terminal occurrence to associate a permission dialog with its
+    /// own running output. Other observers have no mounted occurrence.
+    fn activity_id(&self) -> Option<&str> {
+        None
+    }
+
     /// Begin a new active frame. No terminal output is required until the
     /// first chunk arrives. This runs on the bounded presentation worker, not
     /// on the producer task. An implementation must ignore a generation

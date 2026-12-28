@@ -11,6 +11,7 @@ use repo::Repo;
 use std::time::{Duration, Instant};
 use tests_pty::Pty;
 
+const APPROVAL: &str = "Approve this plan and hand its steps to members?";
 const CHECK: &str = "sh tests/check.sh";
 const TASK: &str = concat!(
     "Fix the failing Rust parser test. Trim whitespace in src/parser.rs without editing tests. ",
@@ -70,16 +71,15 @@ fn inspect_approval(pty: &Pty, budget: Duration) {
     expect(pty, "Context recording is on", BUDGET);
     pty.screen();
     submit(pty, TASK);
-    expect(pty, "F4 inspect", budget);
-    expect(pty, "Plan 0/1 done", BUDGET);
-    expect(
-        pty,
-        "Approve this plan and hand its steps to members?",
-        BUDGET,
-    );
+    // Proposed steps belong inside the decision. The progress panel
+    // appears only after the operator approves this plan.
+    expect(pty, APPROVAL, budget);
+    expect(pty, "Plan · 1 step", BUDGET);
+    expect(pty, "F2", BUDGET);
     expect(pty, r#"Edit only ["src/parser.rs"]"#, BUDGET);
     expect(pty, r#"Step 1 · "sh tests/check.sh""#, BUDGET);
     let screen = pty.screen();
+    assert!(!screen.contains("Plan 0/1 done"), "unapproved progress");
     assert!(
         !screen.contains("Step 2 ·"),
         "do not approve additional work"
@@ -87,7 +87,7 @@ fn inspect_approval(pty: &Pty, budget: Duration) {
     pty.type_in("\x1bOS"); // F4
     expect(pty, "no decision submitted", BUDGET);
     pty.type_in("\x1b");
-    after(pty, "no decision submitted", "F4 inspect");
+    after(pty, "no decision submitted", APPROVAL);
     // The renderer reuses the existing F6 prefix on both transitions.
     pty.screen();
     pty.type_in("\x1b[17~"); // F6
@@ -233,7 +233,7 @@ async fn draft_during_check(
     // #3834. Exercise the case where the next decision has already
     // taken input by the time the test driver sees the stop.
     if case == Case::Cancel && scripted {
-        expect(pty, "F4 inspect", budget);
+        expect(pty, APPROVAL, budget);
     }
     // A fast planner may already have opened the next decision over
     // this draft. Do not send editor keys while the dialog owns input.
@@ -241,7 +241,7 @@ async fn draft_during_check(
     // omit token counts, and the report itself may be folded.
     if case != Case::Approve
         && !pty.wait_for_output(budget, |text| {
-            text.contains("F4 inspect")
+            text.contains(APPROVAL)
                 || text.contains("tokens unavailable")
                 || (text.contains(" in / ") && text.contains(" out"))
         })
@@ -253,7 +253,7 @@ async fn draft_during_check(
     // #3834. A planner can propose the stopped step again. The first
     // approval has expired. Refuse the new request and require the trial
     // log to contain exactly one dispatch.
-    let proposed_again = transcript.contains("F4 inspect");
+    let proposed_again = transcript.contains(APPROVAL);
     if case == Case::Cancel && scripted {
         assert!(proposed_again, "missing scripted repeat proposal");
     }
@@ -459,4 +459,4 @@ async fn local_model_matches_scripted_parser() {
     assert_eq!(scripted, actual);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:08 EST | Date: 2026-12-28

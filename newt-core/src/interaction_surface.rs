@@ -130,6 +130,12 @@ pub struct SurfaceInteraction {
     /// Local terminal evidence. File contents must never enter a serialized offer.
     #[serde(skip)]
     pub command_review: Option<CommandReview>,
+    /// An invocation and its latest local attempt, for the lifetime of the dialog.
+    #[serde(skip)]
+    pub pending_command: Option<Box<PendingCommand>>,
+    /// A snapshot of the current proposal, never part of the choice definition.
+    #[serde(skip)]
+    pub pending_plan: Option<std::sync::Arc<[String]>>,
     /// Whether the asker is parked on the answer.
     pub disposition: Disposition,
     /// Whether answering should interrupt the operator.
@@ -138,6 +144,16 @@ pub struct SurfaceInteraction {
     /// Only an option offered by the sole choice control can be a default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_option: Option<newt_interaction::OptionId>,
+}
+
+/// Display-only context. Only the terminal owning this activity may supply
+/// the previous output. Neither command text nor output can define choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCommand {
+    pub command: String,
+    pub cwd: String,
+    pub activity: Option<String>,
+    pub output: std::sync::Arc<[String]>,
 }
 
 /// Local evidence for inspecting a pending decision. The operator may look
@@ -163,12 +179,35 @@ pub fn read_review_text(file: std::fs::File) -> Result<String, String> {
 }
 
 impl SurfaceInteraction {
+    /// Bind evidence independently of the definition published to other surfaces.
+    pub fn attach_shell_review(
+        &mut self,
+        review: Option<newt_policy::permissions::ShellReview<'_>>,
+    ) {
+        self.command_review = review
+            .and_then(|r| r.script.cloned())
+            .map(CommandReview::Script);
+        self.pending_command = review.map(|r| {
+            Box::new(PendingCommand {
+                command: crate::notes_scan::neutralize_for_display(&crate::redact_secrets(
+                    r.command,
+                ))
+                .into_owned(),
+                cwd: crate::notes_scan::display_field(&crate::redact_secrets(r.cwd)).into_owned(),
+                activity: r.activity.map(str::to_owned),
+                output: Default::default(),
+            })
+        });
+    }
+
     /// The common case: the asker is parked and needs the operator now.
     #[must_use]
     pub fn blocking(definition: InteractionDefinition) -> Self {
         Self {
             definition,
             command_review: None,
+            pending_command: None,
+            pending_plan: None,
             disposition: Disposition::Blocking,
             attention: Attention::Requested,
             default_option: None,
@@ -247,6 +286,26 @@ mod c1 {
         assert_eq!(back, interaction);
         assert!(back.is_blocking());
         assert!(back.wants_attention());
+    }
+
+    #[test]
+    fn command_and_attempt_remain_local_to_the_reviewing_terminal() {
+        let mut interaction = SurfaceInteraction::blocking(definition());
+        let original = serde_json::to_vec(&interaction).unwrap();
+        interaction.attach_shell_review(Some(newt_policy::permissions::ShellReview {
+            command: "printf one\nprintf two\x1b[2J",
+            cwd: "folder\nchoice",
+            activity: Some("temporary"),
+            script: None,
+        }));
+        let pending = interaction.pending_command.as_mut().unwrap();
+        pending.output = vec!["private output".into()].into();
+        assert!(!pending.command.contains('\x1b'));
+        assert!(pending.command.contains("one\nprintf"));
+        assert!(!pending.cwd.contains('\n'));
+        assert_eq!(serde_json::to_vec(&interaction).unwrap(), original);
+        let remote: SurfaceInteraction = serde_json::from_slice(&original).unwrap();
+        assert!(remote.pending_command.is_none());
     }
 
     #[test]
@@ -350,6 +409,8 @@ mod c1 {
     fn disposition_and_attention_are_independent() {
         let quiet_block = SurfaceInteraction {
             command_review: None,
+            pending_command: None,
+            pending_plan: None,
             definition: definition(),
             disposition: Disposition::Blocking,
             attention: Attention::Passive,
@@ -360,6 +421,8 @@ mod c1 {
 
         let loud_nonblock = SurfaceInteraction {
             command_review: None,
+            pending_command: None,
+            pending_plan: None,
             definition: definition(),
             disposition: Disposition::NonBlocking,
             attention: Attention::Requested,

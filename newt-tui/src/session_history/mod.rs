@@ -87,6 +87,12 @@ pub(crate) struct Row {
     pub(crate) omitted: usize,
 }
 
+impl Row {
+    pub(crate) fn has_detail(&self) -> bool {
+        self.active || !self.lines.is_empty() || self.command.is_some()
+    }
+}
+
 impl Log {
     /// Only the settled prefix can leave the viewport. In particular, a
     /// finished document cannot overtake the command that preceded it.
@@ -170,12 +176,7 @@ impl History {
             format!("{seconds}s")
         };
         self.lock()
-            .insert(
-                None,
-                format!("+ Thought for {duration}"),
-                None,
-                Detail::Empty,
-            )
+            .insert(None, format!("Thought for {duration}"), None, Detail::Empty)
             .is_some()
     }
 
@@ -192,6 +193,15 @@ impl History {
             item.summary = summary;
             item.detail = detail;
         }
+    }
+
+    pub(crate) fn entry(&self, id: &str) -> Option<Row> {
+        let archive = self.archive.upgrade();
+        self.lock()
+            .items
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.row(archive.as_deref()))
     }
 
     pub(crate) fn entries(&self) -> Vec<Row> {

@@ -136,7 +136,7 @@ impl Session {
         let index = skipped + usize::from(mouse.row - area.y);
         let list = self.ui.list(target)?;
         let item = match *list.layout().get(index)? {
-            FoldRow::Header { item, .. } => item,
+            FoldRow::Header { item, .. } if list.can_toggle(&list.items()[item].id) => item,
             FoldRow::Body { item, line, .. }
                 if list
                     .entry_window(&list.items()[item].id)
@@ -157,6 +157,87 @@ impl Session {
         Some((list.items().get(item)?.id.clone(), y))
     }
 
+    /// Use the same visible source rows as paint. Never copy a clipped
+    /// header, a disclosure control, or any of the draft underneath.
+    #[cfg(feature = "live-spill")]
+    pub(in crate::cockpit) fn inspection_rows(
+        &self,
+        view: ratatui::layout::Rect,
+        mut emit: impl FnMut(u16, crate::cockpit::prompt::PromptRow, bool),
+    ) {
+        use crate::cockpit::{ansi::Join, prompt::PromptRow};
+        let inline = self.inline(view);
+        let list = self.ui.list(HISTORY).expect("bound history");
+        for (y, row) in (inline.history.y..inline.history.bottom())
+            .zip(list.layout().into_iter().skip(inline.skipped))
+        {
+            let FoldRow::Body { item, line, .. } = row else {
+                continue;
+            };
+            if item == 0 {
+                let Some((start, text)) = self.preamble.rows.get(line) else {
+                    continue;
+                };
+                let adjacent = line > 0 && {
+                    let (prev, part) = &self.preamble.rows[line - 1];
+                    prev + part.len() == *start
+                };
+                emit(
+                    y,
+                    PromptRow {
+                        first: false,
+                        color: self.color,
+                        text: text.clone(),
+                        join: if adjacent {
+                            Join::Adjacent
+                        } else {
+                            Join::Newline
+                        },
+                    },
+                    false,
+                );
+            } else if let Some((block, voice, false)) =
+                self.actions.block(item, line, list, self.color)
+            {
+                emit(
+                    y,
+                    block,
+                    voice == Some(crate::session_history::Voice::Human),
+                );
+            }
+        }
+    }
+
+    /// Keyboard navigation may move to the next header at a boundary.
+    /// Wheel ticks over a scrollable body stay with that occurrence.
+    #[cfg(feature = "live-spill")]
+    fn wheel(&mut self, mouse: MouseEvent, view: ratatui::layout::Rect) {
+        use newtui::components::accordion::Command;
+        let up = crate::reading::wheel(mouse.kind) == Some(-1);
+        let inline = self.inline(view);
+        if self.reading_history() && inline.history.contains((mouse.column, mouse.row).into()) {
+            let row = inline.skipped + usize::from(mouse.row - inline.history.y);
+            let list = self.ui.list(HISTORY).expect("bound history");
+            if let Some(&FoldRow::Body { item, .. }) = list.layout().get(row) {
+                let id = &list.items()[item].id;
+                if let Some(window) = list.entry_window(id) {
+                    if window.hidden_before() + window.hidden_after() > 0 {
+                        if (up && window.hidden_before() == 0)
+                            || (!up && window.hidden_after() == 0)
+                            || window.disclosure(0, 0, |_| 0).is_some()
+                        {
+                            return;
+                        }
+                        if list.selected_id() != Some(id) {
+                            self.ui.list_command(Command::Select(item));
+                        }
+                    }
+                }
+            }
+        }
+        self.inspect(if up { Key::Up } else { Key::Down });
+    }
+
     /// A press that turns into a drag, or whose item moves during a
     /// refresh, cannot toggle the action that subsequently takes its place.
     #[cfg(feature = "live-spill")]
@@ -168,12 +249,8 @@ impl Session {
         match mouse.kind {
             // The focused accordion owns navigation. Falling through here
             // would release mouse reporting on the first upward tick.
-            MouseEventKind::ScrollUp if self.inspecting() => {
-                self.inspect(Key::Up);
-                true
-            }
-            MouseEventKind::ScrollDown if self.inspecting() => {
-                self.inspect(Key::Down);
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.inspecting() => {
+                self.wheel(mouse, view);
                 true
             }
             MouseEventKind::Down(MouseButton::Left) => {

@@ -1,16 +1,18 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
 use super::{paint, Address, ColorMode, Entry, Item, Runtime, HISTORY};
-use crate::cockpit::ansi::{clip_to_width, wrap_row};
+use crate::cockpit::ansi::{clip_to_width, Join};
 use crate::cockpit::documents::Published;
+use crate::cockpit::prompt::{PromptRow, GUTTER};
 use crate::session_history::{History, Row, Voice};
-use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
+use newtui::components::accordion::{Accordion, AccordionSpec, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Actions {
     pub(super) log: Option<Arc<History>>,
     visible: Vec<Body>,
+    reviewing: Option<String>,
     anchors: BTreeMap<String, Position>,
     pub(super) disclosures: Vec<(usize, Disclosure)>,
     pub(super) documents: Vec<Published>,
@@ -20,17 +22,81 @@ pub(super) struct Actions {
 #[derive(Clone)]
 pub(in crate::cockpit) enum Disclosure {
     Initialization,
-    Decision(String),
+    Activity(String),
     Prompt(PromptTail),
 }
 
 impl Disclosure {
-    pub(super) fn occurrence(&self) -> &str {
+    pub(in crate::cockpit) fn occurrence(&self) -> &str {
         match self {
             Self::Initialization => super::START,
-            Self::Decision(id) => id,
+            Self::Activity(id) => id,
             Self::Prompt(tail) => &tail.id,
         }
+    }
+}
+
+/// Only the open occurrence holds a snapshot. Its title and retained
+/// output are display data, never parsed back out of terminal cells.
+pub(in crate::cockpit) struct Detail {
+    pub title: String,
+    pub color: ColorMode,
+    command: Option<String>,
+    lines: Arc<[String]>,
+}
+
+impl Detail {
+    pub(in crate::cockpit) fn rows(&self, width: usize) -> impl Iterator<Item = PromptRow> + '_ {
+        self.command
+            .iter()
+            .flat_map(|cmd| cmd.split('\n'))
+            .chain(self.lines.iter().map(String::as_str))
+            .flat_map(move |line| PromptRow::wrap(line, width, self.color, false, Join::Newline))
+    }
+}
+
+impl super::Session {
+    /// A decision temporarily owns the matching activity. The session's
+    /// other live tools and completed history remain independently visible.
+    pub(in crate::cockpit) fn review_command(
+        &mut self,
+        pending: &mut newt_core::interaction_surface::PendingCommand,
+    ) {
+        let row = pending
+            .activity
+            .as_deref()
+            .and_then(|id| self.actions.log.as_ref()?.entry(id))
+            .filter(|r| r.active);
+        if let Some(row) = row {
+            pending.output = row.lines;
+            self.actions.reviewing = Some(row.id);
+        }
+    }
+
+    pub(super) fn return_command(&mut self) {
+        self.actions.reviewing = None;
+    }
+
+    pub(in crate::cockpit) fn detail(&self, entry: &Disclosure) -> Option<Detail> {
+        let color = self.color;
+        let (title, command, lines) = match entry {
+            Disclosure::Prompt(_) => return None,
+            Disclosure::Initialization => (
+                self.phase.label(color).to_owned(),
+                None,
+                self.preamble.lines.iter().cloned().collect(),
+            ),
+            Disclosure::Activity(id) => {
+                let row = self.actions.log.as_ref()?.entry(id)?;
+                (row.summary, row.command, row.lines)
+            }
+        };
+        Some(Detail {
+            title,
+            color,
+            command,
+            lines,
+        })
     }
 }
 
@@ -48,15 +114,28 @@ pub(in crate::cockpit) struct PromptTail {
 }
 
 impl PromptTail {
-    pub(in crate::cockpit) fn remaining(&self, width: usize) -> Option<Arc<[String]>> {
+    pub(in crate::cockpit) fn rows(&self, width: usize) -> Vec<PromptRow> {
+        self.remaining(width).unwrap_or_else(|| {
+            PromptRow::wrap("[prompt expired]", width, self.color, false, Join::Newline).collect()
+        })
+    }
+
+    pub(in crate::cockpit) fn remaining(&self, width: usize) -> Option<Vec<PromptRow>> {
         let lines = self.lines.upgrade()?;
         let mut rest = lines.get(self.line..)?.iter();
         let first = rest.next()?.get(self.byte..)?;
         Some(
             std::iter::once(first)
                 .chain(rest.map(String::as_str))
-                .flat_map(|line| wrap_row(line.as_bytes(), width))
-                .map(|row| String::from_utf8_lossy(&row).into_owned())
+                .enumerate()
+                .flat_map(|(i, line)| {
+                    let join = if i == 0 && self.byte != 0 {
+                        Join::Adjacent
+                    } else {
+                        Join::Newline
+                    };
+                    PromptRow::wrap(line, width, self.color, false, join)
+                })
                 .collect(),
         )
     }
@@ -99,25 +178,35 @@ impl Body {
             .get(index + 1)
             .filter(|p| p.0 == n)
             .map_or(line.len(), |p| p.1);
-        let mark = match (self.row.voice, index) {
-            (Some(Voice::Human), _) if self.starts.len() > 1 => "| ",
-            (Some(Voice::Human), 0) => ">  ",
-            (Some(Voice::Assistant), 0) => "*  ",
-            (None, _) if n == 0 && start == 0 => " $ ",
-            _ => " | ",
-        };
         let truncated = if index == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
             "[truncated] "
         } else {
             ""
         };
-        Some(format!("{mark}{truncated}{}", line.get(start..end)?))
+        let text = line.get(start..end)?.trim_end_matches('\n');
+        Some(format!("{truncated}{text}"))
+    }
+
+    fn block(&self, index: usize, color: ColorMode) -> Option<PromptRow> {
+        let Position(n, byte) = *self.starts.get(index)?;
+        let hard_break = byte == 0
+            || (n == 0 && self.row.command.as_ref()?.as_bytes().get(byte - 1) == Some(&b'\n'));
+        Some(PromptRow {
+            text: self.text(index)?,
+            join: if hard_break {
+                Join::Newline
+            } else {
+                Join::Adjacent
+            },
+            first: self.row.voice == Some(Voice::Human) && index == 0,
+            color,
+        })
     }
 
     fn item(&self) -> Entry {
         let row = &self.row;
         let mut item = Item::new(&row.id, &row.summary, "").active(row.active);
-        if row.active || !row.lines.is_empty() || row.command.is_some() {
+        if row.has_detail() {
             // A folded item only needs to advertise its disclosure. Measure
             // the full retained body on expansion, before the next paint.
             item = item.detail(&row.id, self.starts.len().max(1));
@@ -129,20 +218,14 @@ impl Body {
         }
     }
 
-    fn display(&self, line: usize, window: &EntryWindow, color: ColorMode) -> Option<String> {
-        if window
-            .disclosure(0, 0, |_| 0)
-            .is_some_and(|d| d.row == line)
-        {
-            let more = if color.is_mono() {
-                "> more..."
-            } else {
-                "▸ more..."
-            };
-            let bytes = clip_to_width(more.as_bytes(), self.width + 3);
-            return Some(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        self.text(line)
+    fn more(&self, color: ColorMode) -> String {
+        let more = if color.is_mono() {
+            "> more..."
+        } else {
+            "▸ more..."
+        };
+        let bytes = clip_to_width(more.as_bytes(), self.width + GUTTER);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     // Native scrollback receives the original preview exactly once. A
@@ -152,7 +235,7 @@ impl Body {
         preview_rows: u16,
         color: ColorMode,
         out: &mut Vec<String>,
-        handles: &mut Vec<(usize, Disclosure)>,
+        actions: &mut Actions,
     ) {
         let Entry::Authored(item) = self.item() else {
             return;
@@ -166,10 +249,22 @@ impl Body {
         list.refresh_entries([(item, Presentation::Authored { preview_rows })])
             .expect("one prompt");
         if let Some(window) = list.entry_window(&self.row.id) {
-            if let Some(d) = window.disclosure(0, 0, |_| 0) {
+            let disclosure = window.disclosure(0, 0, |_| 0);
+            let rows: Vec<_> = window
+                .rows
+                .clone()
+                .take_while(|i| disclosure.as_ref().is_none_or(|d| d.row != *i))
+                .filter_map(|i| self.block(i, color))
+                .collect();
+            if !rows.is_empty() {
+                actions
+                    .documents
+                    .push(Published::prompt(rows, self.width + GUTTER, out));
+            }
+            if let Some(d) = disclosure {
                 let Position(line, byte) = self.starts[d.row];
-                handles.push((
-                    out.len() + d.row,
+                actions.disclosures.push((
+                    out.len(),
                     Disclosure::Prompt(PromptTail {
                         color,
                         id: self.row.id.clone(),
@@ -178,27 +273,20 @@ impl Body {
                         byte,
                     }),
                 ));
+                out.push(self.more(color));
             }
-            out.extend(
-                window
-                    .rows
-                    .clone()
-                    .filter_map(|i| self.display(i, &window, color)),
-            );
         }
     }
 }
 
 fn wrap(out: &mut Vec<Position>, n: usize, line: &str, width: usize) {
-    out.push(Position(n, 0));
-    let mut cols = 0;
-    for (i, c) in line.char_indices() {
-        let w = newt_core::tty::ch_width(c);
-        if cols > 0 && cols + w > width {
-            out.push(Position(n, i));
-            cols = 0;
+    let mut byte = 0;
+    for logical in line.split('\n') {
+        for (_, part) in crate::rich_input::geometry::wrap_segments(logical, width, width) {
+            out.push(Position(n, byte));
+            byte += part.len();
         }
-        cols += w;
+        byte += 1;
     }
 }
 
@@ -228,6 +316,9 @@ impl Actions {
         self.anchors
             .retain(|id, _| history.iter().any(|r| &r.id == id));
         for row in history {
+            if row.active && self.reviewing.as_ref() == Some(&row.id) {
+                continue;
+            }
             let reading = list.and_then(|l| l.reading(&row.id));
             let open = row.voice.is_some()
                 || reading.is_some_and(|r| r.expanded)
@@ -263,16 +354,23 @@ impl Actions {
             .any(|body| body.row.id == id && body.row.decision)
     }
 
-    pub(super) fn text(
+    pub(super) fn block(
         &self,
         index: usize,
         line: usize,
         list: &Accordion,
         color: ColorMode,
-    ) -> Option<(String, Option<Voice>)> {
+    ) -> Option<(PromptRow, Option<Voice>, bool)> {
         let body = self.visible.get(index.checked_sub(1)?)?;
-        let text = body.display(line, &list.entry_window(&body.row.id)?, color)?;
-        Some((text, body.row.voice))
+        let window = list.entry_window(&body.row.id)?;
+        let more = window
+            .disclosure(0, 0, |_| 0)
+            .is_some_and(|d| d.row == line);
+        let mut row = body.block(line, color)?;
+        if more {
+            row.text = body.more(color);
+        }
+        Some((row, body.row.voice, more))
     }
 
     pub(super) fn publish(
@@ -299,10 +397,10 @@ impl Actions {
                 }
             }
             if row.voice == Some(Voice::Human) {
-                Body::measure(row, width, true).publish(preview, color, out, &mut self.disclosures);
-            } else if row.decision {
+                Body::measure(row, width, true).publish(preview, color, out, self);
+            } else if row.voice.is_none() && row.has_detail() {
                 self.disclosures
-                    .push((out.len(), Disclosure::Decision(row.id)));
+                    .push((out.len(), Disclosure::Activity(row.id)));
                 out.push(format!("{} {}", paint::collapsed(color), row.summary));
             } else {
                 out.push(row.summary);

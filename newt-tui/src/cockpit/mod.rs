@@ -42,6 +42,8 @@ pub(crate) mod ansi;
 mod documents;
 #[cfg(all(unix, feature = "live-spill"))]
 mod folds;
+#[cfg(all(unix, feature = "live-spill"))]
+mod prompt;
 // The lines the operator submitted that the session has not read yet.
 #[cfg(unix)]
 mod backlog;
