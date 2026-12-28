@@ -112,6 +112,13 @@ net = []
             ),
         )
         .unwrap();
+        // Same model and peer, separate local route. The harness can tell
+        // compaction from a member call even if both quote the same plan.
+        fs::write(
+            config.with_file_name("summarizer.toml"),
+            format!("endpoint = \"{endpoint}/summary\"\n"),
+        )
+        .unwrap();
         preexisting_grant(&config, &sibling);
         let path = format!("{}/bin:/usr/bin:/bin", toolchain.display());
         let mut repo = Self {
@@ -281,4 +288,4 @@ net = []
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28

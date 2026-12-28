@@ -6,8 +6,11 @@ use content_addressable::RawContentId;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const CHAT_PATH: &str = "/v1/chat/completions";
+pub(super) const SUMMARY_PATH: &str = "/summary/v1/chat/completions";
 
 const STEP: &str = "Trim whitespace in src/parser.rs without changing tests";
 const FIXED: &str = "pub fn parse(s: &str) -> &str { s.trim() }\n";
@@ -76,9 +79,9 @@ impl Provider {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let capture = calls.clone();
         Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
+            .and(|r: &Request| matches!(r.url.path(), CHAT_PATH | SUMMARY_PATH))
             .respond_with(move |request: &Request| {
-                let phase = capture.lock().unwrap().record(&request.body);
+                let phase = capture.lock().unwrap().record(request);
                 let input = request.body_json().unwrap();
                 let result = match &target {
                     Some(url) => forward(request, url.clone()),
@@ -89,7 +92,9 @@ impl Provider {
                 };
                 // Requests can replay a previous call, trim it or omit the last
                 // one entirely. Observe each original reply before forwarding it.
-                if (200..300).contains(&status) && matches!(phase, Phase::Coder | Phase::Report) {
+                if (200..300).contains(&status)
+                    && matches!(phase, Phase::Coder | Phase::Report | Phase::Summary)
+                {
                     let observed = phase.response_writes(&bytes);
                     capture.lock().unwrap().writes.push(observed);
                 }
@@ -190,7 +195,9 @@ pub(super) fn reply(body: &Value, case: Case, phase: Phase) -> (u16, &'static st
             json!({"target_paths":["src/parser.rs"], "plan":[step]}),
         ))
     };
-    let call = if resubmit {
+    let call = if phase == Phase::Summary {
+        None
+    } else if resubmit {
         plan()
     } else if prior == Some("update_plan") {
         Some(("exit_plan_mode", json!({})))
@@ -298,8 +305,9 @@ pub(super) async fn inputs(peer: &Peer, model: &str) -> Inputs {
     };
     let mut calls = observed.order.iter().copied();
     let mut saw_original = false;
+    let mut saw_report = false;
     for request in requests {
-        if request.url.path() != "/v1/chat/completions" {
+        if !matches!(request.url.path(), CHAT_PATH | SUMMARY_PATH) {
             continue;
         }
         let body: Value = request.body_json().unwrap();
@@ -311,12 +319,20 @@ pub(super) async fn inputs(peer: &Peer, model: &str) -> Inputs {
         }
         let (id, phase) = calls.next().expect("unobserved chat request");
         assert_eq!(id, RawContentId::from_content(&request.body));
+        if phase == Phase::Summary {
+            assert!(body.get("tools").is_none());
+            assert!(
+                matches!(body["messages"].as_array().map(Vec::as_slice), Some([m]) if m["role"] == "user")
+            );
+            continue;
+        }
         if phase == Phase::Plan {
             assert!(!brief.contains("You are the reviewer.") && !brief.contains("Change only:"));
         }
         if matches!(phase, Phase::Plan | Phase::Report) {
             if phase == Phase::Report {
-                super::phase::check_report(&body, &brief);
+                super::phase::check_report(&body);
+                saw_report = true;
             }
             assert!(
                 seen.reviewer.is_none(),
@@ -416,6 +432,10 @@ pub(super) async fn inputs(peer: &Peer, model: &str) -> Inputs {
         }
     }
     assert!(calls.next().is_none(), "missing chat request");
+    assert!(
+        observed.phase != Phase::Report || saw_report,
+        "missing planner return"
+    );
     if model == "scripted-parser" && seen.coder.is_some() {
         assert_eq!(seen.writes, 1);
         assert!(saw_original, "the coder never received the parser it read");
@@ -491,4 +511,4 @@ async fn writes_without_a_following_request_are_counted() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:21 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28

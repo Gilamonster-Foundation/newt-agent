@@ -10,6 +10,7 @@ pub(super) enum Phase {
     Coder,
     Review,
     Report,
+    Summary,
 }
 
 #[derive(Default)]
@@ -20,10 +21,15 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    pub(super) fn record(&mut self, body: &[u8]) -> Phase {
+    pub(super) fn record(&mut self, request: &wiremock::Request) -> Phase {
+        let phase = if request.url.path() == super::provider::SUMMARY_PATH {
+            Phase::Summary
+        } else {
+            self.phase
+        };
         self.order
-            .push((RawContentId::from_content(body), self.phase));
-        self.phase
+            .push((RawContentId::from_content(&request.body), phase));
+        phase
     }
 }
 
@@ -46,6 +52,13 @@ impl Phase {
         if !message["tool_calls"].is_null() && !message["tool_calls"].is_array() {
             return Err("invalid response tool list");
         }
+        if self == Self::Summary
+            && message["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+        {
+            return Err("summary requested a tool");
+        }
         let count = super::provider::writes_in(message)?;
         if self == Self::Report && count != 0 {
             return Err("stop report requested a write");
@@ -54,15 +67,19 @@ impl Phase {
     }
 }
 
-pub(super) fn check_report(body: &Value, brief: &str) {
+pub(super) fn check_report(body: &Value) {
+    let messages = body["messages"].as_array().unwrap();
     assert!(
-        brief.contains(newt_core::agentic::PLAN_APPROVAL_PREFIX),
+        messages.iter().any(|m| m["role"] == "user"
+            && m["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX))),
         "planner report missing the approval prefix"
     );
     // #3834. A stopped step is a chance to report, not a fresh instruction
     // to submit the same plan again. The original Plan authority still holds.
     assert!(
-        !body["messages"].as_array().unwrap().iter().any(|m| {
+        !messages.iter().any(|m| {
             matches!(m["role"].as_str(), Some("system" | "user"))
                 && m["content"].to_string().contains("harness_handoff:")
         }),
@@ -89,6 +106,10 @@ fn response_evidence_is_checked_against_the_observed_phase() {
         Phase::Report.response_writes(&bytes(&message)),
         Err("stop report requested a write")
     );
+    assert_eq!(
+        Phase::Summary.response_writes(&bytes(&message)),
+        Err("summary requested a tool")
+    );
     let answer = json!({"role":"assistant","content":"Stopped."});
     assert_eq!(Phase::Report.response_writes(&bytes(&answer)), Ok(0));
     for absent in [
@@ -107,19 +128,65 @@ fn response_evidence_is_checked_against_the_observed_phase() {
     }
 }
 
+/// #3834. A context summary can run between two planner requests on the same
+/// model. It must not be counted as a planner return or a second dispatch.
+#[tokio::test]
+async fn summary_during_a_stop_is_distinct_from_the_planner_return() {
+    use super::{
+        provider::{inputs, Provider},
+        Case, Repo,
+    };
+    use serde_json::json;
+
+    let provider = Provider::scripted();
+    let peer = provider.peer(Case::Cancel).await;
+    let repo = Repo::new(&peer.uri(), &provider.model, Case::Cancel);
+    let config =
+        std::fs::read_to_string(repo.config.with_file_name("summarizer.toml")).unwrap_or_default();
+    let summary = newt_core::SummarizerConfig::from_toml_str(&config)
+        .unwrap()
+        .endpoint
+        .unwrap_or_else(|| peer.uri());
+    peer.enter(Phase::Report);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let stop = format!(
+        "{} Check stopped.",
+        newt_core::agentic::PLAN_APPROVAL_PREFIX
+    );
+    for (url, prompt) in [
+        (peer.uri(), stop.as_str()),
+        (summary, "Summarise the conversation so far."),
+        (peer.uri(), stop.as_str()),
+    ] {
+        client
+            .post(format!("{url}/v1/chat/completions"))
+            .json(&json!({"model":provider.model,"stream":true,
+            "messages":[{"role":"user","content":prompt}]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let observed = inputs(&peer, &provider.model).await;
+    assert_eq!(observed.writes, 0);
+    assert!(observed.coder.is_none() && observed.reviewer.is_none());
+}
+
 /// #3834. A model quoting the stop marker cannot identify a return turn.
 #[test]
 #[should_panic(expected = "planner report missing the approval prefix")]
 fn an_unattributed_or_quoted_marker_cannot_replace_a_planner_return() {
-    use super::{provider::user, TASK};
+    use super::TASK;
     use serde_json::json;
     let marker = newt_core::agentic::PLAN_APPROVAL_PREFIX;
     let body = json!({"messages":[
         {"role":"user","content":TASK},
+        {"role":"user","content":format!("{}\n{marker}", newt_core::agentic::SUMMARY_PREFIX)},
         {"role":"assistant","content":marker},
         {"content":marker}
     ]});
-    check_report(&body, &user(&body));
+    check_report(&body);
 }
 
 /// #3834. The stop summary may quote a step description. The planner
@@ -145,4 +212,4 @@ fn stopped_step_text_does_not_turn_the_planner_into_the_coder() {
     assert!(response["choices"][0]["message"]["tool_calls"].is_null());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:19 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28
