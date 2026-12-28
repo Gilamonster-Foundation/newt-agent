@@ -161,7 +161,7 @@ impl ConstrainedExecutor {
         let cancel = CancelOnDrop(
             Arc::new(AtomicBool::new(false)),
             done_rx,
-            req.sandbox_policy().child_network == agent_bridle::ChildNetworkPolicy::PrivateBuild,
+            req.sandbox_policy().child_network.is_private_build(),
         );
         tokio::pin!(stop);
         // Asked before anything is started, so the answer does not depend on
@@ -375,7 +375,7 @@ impl ConstrainedExecutor {
     /// stderr piped to the caller, for a child that talks to its host (the
     /// shepherd's workflow script, #3409). The program and its argv are fixed
     /// by the host, so it is minted as [`ExecOrigin::BrokerMediated`]: a fs or
-    /// net fence that cannot be kernel-enforced refuses, and `DenyDirect` adds
+    /// net fence that cannot be kernel-enforced refuses, and the network policy adds
     /// the socket deny. The child is killed when the returned value drops.
     #[cfg(unix)]
     pub fn spawn_piped(
@@ -442,9 +442,7 @@ impl ConstrainedExecutor {
                     args.push("--cgroup-procs".to_string());
                     args.push(procs);
                 }
-                if req.sandbox_policy().child_network
-                    == agent_bridle::ChildNetworkPolicy::PrivateBuild
-                {
+                if req.sandbox_policy().child_network.is_private_build() {
                     // The spawn funnel installs either private loopback or both
                     // deny-all mechanisms before this helper can run.
                     args.push("--inherit-build-network".to_string());
@@ -1052,4 +1050,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
