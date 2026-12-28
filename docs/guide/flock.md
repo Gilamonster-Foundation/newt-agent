@@ -124,13 +124,59 @@ formatting.
 
 - `/flock` lists members. Use `/flock new [name]` or `/flock stop <name>`
   to start or stop one.
-- `/flock shepherd on` hands approved multi-step chat plans to a coder and
-  reviewer. `/flock shepherd off` keeps implementation with the planner.
-  This preference affects chat only. CLI plan execution always uses shepherd.
+- Use `/flock shepherd on` before planning a task with an explicit file list,
+  even for one step. If no flock is available, Newt stays in plan mode and
+  starts no work. Turn shepherd on and review the plan again.
+- With shepherd on, a coder and reviewer also handle approved multi-step
+  plans. With `/flock shepherd off` (the default), the planner can implement
+  plans without a file list. CLI plan execution always uses shepherd.
 - `/settings shepherd-coder` and `/settings shepherd-reviewer` select member
   routes. To save a choice, set `shepherd_coder` or `shepherd_reviewer`
   under `[tui]` with a configured backend and optional model. See the
   [interactive controls](../../newt-tui/README.md#shepherd-mode-and-the-sub-agent-list).
+- For a plan with an explicit file list, compare the listed paths and host
+  checks with your task before approving it. For an ordinary coding step
+  with no `verify`, the dialog shows `shepherd_check` from `[tui]`. If neither
+  command is set, ask the planner to add a check before work can start.
+  Turn on `/context record on`
+  before the planning turn to [inspect a member result](context-browser.md#reopen-a-member-result)
+  with `/context result`.
+
+## Rehearse one scoped parser repair
+
+On Linux with the Rust toolchain installed, run the same deterministic
+test that the workspace CI job runs.
+
+```sh
+cargo test -p newt-agent --test terminal_exit_pty scoped:: -- --nocapture
+```
+
+Each scenario starts in a disposable Git checkout with one failing Rust
+test. The operator denies one plan, cancels a running check, then approves
+a repair. A separate case makes a partial repair and verifies that a
+failing check prevents a landing.
+
+For a release, choose one installed model on a trusted local,
+OpenAI-compatible server. Set `NEWT_REHEARSAL_ENDPOINT` to the server
+origin without a path or credentials. Set `NEWT_REHEARSAL_MODEL` to the
+exact model name. Capture the comparison in a private log.
+
+```bash
+set -o pipefail
+umask 077
+log=$(mktemp)
+echo "$log"
+cargo test -p newt-agent --test terminal_exit_pty -- --ignored --exact \
+    scoped::local_model_matches_scripted_parser --nocapture 2>&1 | tee "$log"
+```
+
+The release test runs the same three operator decisions with scripted and
+local replies. It compares the members, edited paths, check results,
+verdict and landing. Each run also verifies the retained draft, model
+inputs, original checkout and sibling workspace. The log identifies
+the model and each trial by its journal head. A failed comparison blocks
+the release. Review the log before sharing it. A failed test can include
+terminal output and local paths.
 
 A member’s writes are limited to its worktree and any approved build
 scratch space. Your saved write approvals stay with your own session.
@@ -248,4 +294,4 @@ lets a shepherd request a read-only Python specialist.
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
