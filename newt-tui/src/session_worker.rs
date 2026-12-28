@@ -106,24 +106,19 @@ pub(crate) enum SurfaceRequest {
     },
     AddHistory(String),
     SaveHistory,
-    SetRuntimeContext {
-        model: String,
-        endpoint: String,
-        gauge: Option<(u32, Option<u32>)>,
-        session: String,
-    },
+    SetRuntimeContext(crate::session_view::SessionView),
     #[cfg(all(unix, feature = "rich-tui"))]
     Startup(crate::cockpit::session::Signal),
     #[cfg(all(unix, feature = "rich-tui"))]
     Resume(crate::resume_preview::Notice),
     SetWaker(crate::flock_intake::Wake),
     SetBackgroundJobs(Vec<BackgroundJob>),
-    /// #3334: the roster the sub-agent list under the prompt reads. Sent
-    /// once; the surface snapshots it each frame and never writes to it,
-    /// except to ask a member to stop.
-    SetAgents(std::sync::Arc<newt_core::agentic::roster::Roster>),
-    /// #3569: the durable sub-agents the surface may give the keys to.
-    SetFlock(std::sync::Arc<newt_core::agentic::flock::Flock>),
+    /// #3334. A view of the current roster with operator controls.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    SetAgents(crate::session_view::SessionMembers),
+    /// #3569. The inbox for the member the operator selected.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    SetFlock(std::sync::Arc<dyn crate::session_view::MemberInbox>),
     /// #3772: the inbox the session's agent loop drains each round. A surface
     /// that reads the keyboard during a turn offers what is typed to it.
     SetSteering(std::sync::Arc<newt_core::agentic::SessionSteeringInbox>),
@@ -512,19 +507,8 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SaveHistory);
     }
 
-    fn set_runtime_context(
-        &mut self,
-        model: &str,
-        endpoint: &str,
-        gauge: Option<(u32, Option<u32>)>,
-        session: &str,
-    ) {
-        self.notify(SurfaceRequest::SetRuntimeContext {
-            model: model.to_string(),
-            endpoint: endpoint.to_string(),
-            gauge,
-            session: session.to_string(),
-        });
+    fn set_runtime_context(&mut self, view: crate::session_view::SessionView) {
+        self.notify(SurfaceRequest::SetRuntimeContext(view));
     }
 
     fn set_waker(&mut self, wake: crate::flock_intake::Wake) {
@@ -535,12 +519,14 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SetBackgroundJobs(jobs));
     }
 
-    fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
-        self.notify(SurfaceRequest::SetAgents(roster));
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_agents(&mut self, members: crate::session_view::SessionMembers) {
+        self.notify(SurfaceRequest::SetAgents(members));
     }
 
-    fn set_flock(&mut self, flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {
-        self.notify(SurfaceRequest::SetFlock(flock));
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn set_flock(&mut self, inbox: std::sync::Arc<dyn crate::session_view::MemberInbox>) {
+        self.notify(SurfaceRequest::SetFlock(inbox));
     }
 
     fn set_steering(&mut self, inbox: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>) {
@@ -675,17 +661,14 @@ pub(crate) fn pump_surface(
             }
             SurfaceRequest::AddHistory(entry) => surface.add_history(&entry),
             SurfaceRequest::SaveHistory => surface.save_history(),
-            SurfaceRequest::SetRuntimeContext {
-                model,
-                endpoint,
-                gauge,
-                session,
-            } => surface.set_runtime_context(&model, &endpoint, gauge, &session),
+            SurfaceRequest::SetRuntimeContext(view) => surface.set_runtime_context(view),
             #[cfg(all(unix, feature = "rich-tui"))]
             SurfaceRequest::Startup(_) | SurfaceRequest::Resume(_) => {}
             SurfaceRequest::SetWaker(wake) => surface.set_waker(wake),
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
+            #[cfg(all(unix, feature = "rich-tui"))]
             SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),
+            #[cfg(all(unix, feature = "rich-tui"))]
             SurfaceRequest::SetFlock(flock) => surface.set_flock(flock),
             SurfaceRequest::SetSteering(inbox) => surface.set_steering(inbox),
             SurfaceRequest::SetToolPolicy(label) => surface.set_tool_policy(label),
@@ -838,7 +821,12 @@ mod tests {
                 let mut surface = RemoteSurface::new(to_ui);
                 in_flight.store(true, Ordering::Release);
                 // Stand in for a turn: publish status, then park for input.
-                surface.set_runtime_context("m", "http://h", Some((1, Some(2))), "s");
+                surface.set_runtime_context(crate::session_view::SessionView::new(
+                    "m",
+                    "http://h",
+                    Some((1, Some(2))),
+                    "s",
+                ));
                 let outcome = surface.read_line("› ");
                 release.store(true, Ordering::Release);
                 outcome
@@ -848,7 +836,7 @@ mod tests {
         // Drain the status notification the "turn" published.
         let status = from_session.recv().expect("status");
         assert!(
-            matches!(status, SurfaceRequest::SetRuntimeContext { .. }),
+            matches!(status, SurfaceRequest::SetRuntimeContext(_)),
             "the worker published state without touching the terminal"
         );
         assert!(
@@ -1061,7 +1049,12 @@ mod tests {
 
         {
             let mut surface = RemoteSurface::new(to_ui);
-            surface.set_runtime_context("m", "http://h", Some((1, Some(2))), "s");
+            surface.set_runtime_context(crate::session_view::SessionView::new(
+                "m",
+                "http://h",
+                Some((1, Some(2))),
+                "s",
+            ));
             surface.set_background_jobs(Vec::new());
             surface.set_tool_policy(Some("pi".to_string()));
             surface.set_tabs(vec![a_cell(1, true)]);
@@ -1364,13 +1357,7 @@ mod tests {
             self.reload += 1;
             Ok(())
         }
-        fn set_runtime_context(
-            &mut self,
-            _m: &str,
-            _e: &str,
-            _g: Option<(u32, Option<u32>)>,
-            _s: &str,
-        ) {
+        fn set_runtime_context(&mut self, _view: crate::session_view::SessionView) {
             self.runtime_context += 1;
         }
         fn set_background_jobs(&mut self, _jobs: Vec<BackgroundJob>) {
@@ -1456,7 +1443,9 @@ mod tests {
                     // (2) turn 1 — bound, then blocked mid-flight.
                     {
                         let _turn = bind_turn(&a);
-                        surface.set_runtime_context("m1", "http://h", None, "s");
+                        surface.set_runtime_context(crate::session_view::SessionView::new(
+                            "m1", "http://h", None, "s",
+                        ));
                         seen.lock().unwrap().push((
                             newt_core::lifecycle::active_session(),
                             effective_initiative(),
@@ -1483,8 +1472,8 @@ mod tests {
             // ── the TERMINAL: services the session on this thread.
             // (3) serve turn 1's status update while the turn is still parked.
             match from_session.recv().expect("turn 1 published status") {
-                SurfaceRequest::SetRuntimeContext { model, .. } => {
-                    assert_eq!(model, "m1");
+                SurfaceRequest::SetRuntimeContext(view) => {
+                    assert_eq!(view.model, "m1");
                     assert!(
                         !turn_one_done.load(Ordering::Acquire),
                         "the terminal served while turn 1 was still running —                          which is the entire point of the split"
@@ -1740,8 +1729,6 @@ mod tests {
         );
     }
 }
-
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 13:29 EDT | Date: 2026-09-15
 
 /// #2571: the window's half of the resize contract, against a fake parked
 /// presenter. The presenter's half runs on a real tty in
