@@ -68,6 +68,11 @@ const FORBIDDEN: &[(&str, &[&[u8]])] = &[
             b"\x1b[A", b"\x1b[B", b"\x1b[H", b"\x1b[s", b"\x1b[u", b"\x1b7", b"\x1b8",
         ],
     ),
+    // #1408. A prompt or activity cue must never erase a piped line.
+    (
+        "erase line",
+        &[b"\x1b[K", b"\x1b[0K", b"\x1b[1K", b"\x1b[2K"],
+    ),
     ("scroll region", &[b"\x1b[r", b"\x1bM", b"\x1bD"]),
     // #1416. Detect the probe itself, even when a pipe never answers it.
     (
@@ -189,7 +194,8 @@ async fn a_custom_prompt_template_is_echoed_on_the_piped_path() {
         .expect("the custom-prompt case exists");
     let out = run_lean(&bin, case).await;
     assert!(
-        contains(&out, b"test> "),
+        // #1408. Even EOF must leave the prompt on a complete line.
+        contains(&out, b"test> \n"),
         "the configured prompt never reached stdout.\n\nstdout:\n{}",
         String::from_utf8_lossy(&out),
     );
