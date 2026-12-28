@@ -8,21 +8,24 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use super::selected_developer_directory;
 
+/// Policy for a confined shell, direct program or stdio MCP server.
+/// Bridle applies it when the effective network grant is empty. Linux
+/// also denies new local sockets. This does not attest inherited handles.
+#[must_use]
+pub fn child_network_policy() -> agent_bridle::ChildNetworkPolicy {
+    if cfg!(target_os = "linux") {
+        agent_bridle::ChildNetworkPolicy::DenyDirectAndLocal
+    } else {
+        agent_bridle::ChildNetworkPolicy::DenyDirect
+    }
+}
+
 /// System runtime reads shared by shell execution, build execution, and frame
 /// admission. macOS's /usr/bin/git is an xcrun shim; its selected developer
 /// directory can live outside Bridle's default /Library runtime roots.
 pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
-    // agent-bridle 0.8's L3 admission bound (`AdmittedFence::admit`) only
-    // resolves a RESTRICTED `net` axis when `child_network == DenyDirect`;
-    // under the default `LandlockOnly` the axis is `Unknown` and every
-    // `ConstrainedExecutor` spawn fails closed with "not decidable against
-    // the delegated grant ∪ declared runtime closure (L3 BOUND)". This
-    // STRENGTHENS the fence (adds the seccomp `socket()` + io_uring deny on
-    // top of Landlock's TCP-only rule) — it widens nothing. Matches the
-    // floor `b1_run_command_sandbox_policy` already applies to the
-    // run_command lane (see its doc comment).
     let policy = agent_bridle::SandboxPolicy {
-        child_network: agent_bridle::ChildNetworkPolicy::DenyDirect,
+        child_network: child_network_policy(),
         ..agent_bridle::SandboxPolicy::default()
     };
     #[cfg(target_os = "macos")]
@@ -71,7 +74,7 @@ pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
 pub(crate) fn build_sandbox_policy(network: &crate::Scope<String>) -> agent_bridle::SandboxPolicy {
     let mut policy = runtime_sandbox_policy();
     if cfg!(target_os = "linux") && *network == crate::Scope::none() {
-        policy.child_network = agent_bridle::ChildNetworkPolicy::PrivateBuild;
+        policy.child_network = agent_bridle::ChildNetworkPolicy::PrivateBuildNoLocal;
     }
     policy
 }
@@ -81,7 +84,7 @@ mod tests {
     use super::*;
     use crate::confined_exec::{ExecOrigin, ExecRequest, NetGrant};
     use crate::{Caveats, Scope};
-    use agent_bridle::ChildNetworkPolicy::{DenyDirect, PrivateBuild};
+    use agent_bridle::ChildNetworkPolicy::{DenyDirectAndLocal, PrivateBuildNoLocal};
 
     /// Pure prepared-request policy: no toolchain discovery or real resources.
     /// The real build-network probes ground the builder and both spawn routes.
@@ -106,16 +109,16 @@ mod tests {
             .net_grant(NetGrant::DenyAll);
             assert_eq!(
                 request.sandbox_policy().child_network,
-                DenyDirect,
+                DenyDirectAndLocal,
                 "ordinary shell/git requests"
             );
             request.private_build_isolation = true;
             assert_eq!(
                 request.sandbox_policy().child_network,
                 if network == Scope::All {
-                    DenyDirect
+                    DenyDirectAndLocal
                 } else {
-                    PrivateBuild
+                    PrivateBuildNoLocal
                 }
             );
             assert_eq!(
@@ -124,10 +127,10 @@ mod tests {
                 "argv and Brush select the same private build policy"
             );
             let request = request.net_grant(NetGrant::Unrestricted);
-            assert_eq!(request.sandbox_policy().child_network, DenyDirect);
+            assert_eq!(request.sandbox_policy().child_network, DenyDirectAndLocal);
         }
-        assert_eq!(runtime_sandbox_policy().child_network, DenyDirect);
+        assert_eq!(runtime_sandbox_policy().child_network, DenyDirectAndLocal);
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
