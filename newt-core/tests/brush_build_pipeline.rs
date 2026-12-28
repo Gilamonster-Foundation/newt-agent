@@ -489,7 +489,19 @@ fn main() {
             println!("BUILD_LOOPBACK_DENIED_FALLBACK");
             return;
         }
-        if automatic {
+        if automatic && !std::env::args().any(|arg| arg == "--build-interface-control") {
+            // #1599: the stricter Newt routes deny netlink even inside the
+            // private namespace. The raw Bridle control below still proves
+            // the full interface inventory. All routes exercise the addresses.
+            // SAFETY: socket takes scalar arguments and must deny this family.
+            let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) };
+            assert_eq!(fd, -1, "restricted build opened a routing socket");
+            assert_eq!(
+                std::io::Error::last_os_error().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            println!("BUILD_NETLINK_DENIED");
+        } else if automatic {
             // Enumerate via libc's netlink API; the build fence intentionally
             // does not grant procfs network files. The allocation ends with a
             // zero-index/null-name sentinel and must be freed even on mismatch.
@@ -590,15 +602,33 @@ fn main() {
         use std::os::unix::net::{UnixListener, UnixStream};
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("local.sock");
-        let listener = UnixListener::bind(&path).unwrap_or_else(|error| {
-            panic!(
-                "Unix socket bind failed at {} path bytes: {error}",
-                path.as_os_str().as_bytes().len()
-            )
-        });
-        let mut client = UnixStream::connect(&path).unwrap();
+        // #1599: a denied-network build cannot create a named socket, even
+        // in its own scratch directory. Private IPC must still carry data.
+        // The host and the explicitly granted case retain the pathname check.
+        let restricted =
+            cfg!(target_os = "linux") && std::env::args().any(|arg| arg == "--build-network-auto");
+        let (mut client, mut server, marker) = if restricted {
+            let error = UnixListener::bind(&path).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{error}"
+            );
+            assert!(!path.exists());
+            let (client, server) = UnixStream::pair().unwrap();
+            (client, server, "BUILD_UNIX_SOCKET_PRIVATE_PAIR_CONFIRMED")
+        } else {
+            let listener = UnixListener::bind(&path).unwrap_or_else(|error| {
+                panic!(
+                    "Unix socket bind failed at {} path bytes: {error}",
+                    path.as_os_str().as_bytes().len()
+                )
+            });
+            let client = UnixStream::connect(&path).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (client, server, "BUILD_UNIX_SOCKET_ROUNDTRIP_CONFIRMED")
+        };
         client.write_all(b"ping").unwrap();
-        let (mut server, _) = listener.accept().unwrap();
         let mut payload = [0; 4];
         server.read_exact(&mut payload).unwrap();
         assert_eq!(&payload, b"ping");
@@ -608,7 +638,7 @@ fn main() {
         )
         .unwrap();
         println!(
-            "BUILD_UNIX_SOCKET_ROUNDTRIP_CONFIRMED ({} path bytes)",
+            "{marker} ({} path bytes)",
             path.as_os_str().as_bytes().len()
         );
         return;
@@ -2805,9 +2835,15 @@ harness = false"#
                 "BUILD_EXTERNAL_CONNECT_DENIED",
             ),
         ] {
-            let confined = command(&[existing.to_owned(), "--build-network-auto".to_owned()])
-                .spawn(&cx)
-                .unwrap();
+            // This fixed control uses Bridle's PrivateBuild policy, which
+            // permits interface enumeration in the private namespace.
+            let confined = command(&[
+                existing.to_owned(),
+                "--build-network-auto".to_owned(),
+                "--build-interface-control".to_owned(),
+            ])
+            .spawn(&cx)
+            .unwrap();
             let output = confined.child.wait_with_output().unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
@@ -2818,6 +2854,12 @@ harness = false"#
                 String::from_utf8_lossy(&output.stderr)
             );
             assert_eq!(confined.build_isolation, Some(isolation));
+            if isolation == BuildIsolation::Private && existing == "--build-loopback-probe" {
+                assert!(
+                    stdout.contains("BUILD_PRIVATE_INTERFACE_CONFIRMED: lo"),
+                    "{stdout}"
+                );
+            }
             eprintln!("{name} (argv): {existing} under {isolation:?} ... ok");
         }
 
@@ -3134,7 +3176,7 @@ harness = false"#
                 root,
                 "build_tests_can_bind_a_unix_socket_in_a_tempdir",
                 "--build-unix-socket-probe",
-                "BUILD_UNIX_SOCKET_ROUNDTRIP_CONFIRMED",
+                "BUILD_UNIX_SOCKET_PRIVATE_PAIR_CONFIRMED",
             )
             .await;
             if argv_probes_only() {
@@ -3654,4 +3696,4 @@ harness = false"#
 #[path = "common/toolchains.rs"]
 mod toolchains;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:51 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:02 EST | Date: 2026-12-27
