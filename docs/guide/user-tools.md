@@ -20,9 +20,9 @@ no writes, no network and no child processes.
 
 ## Install a Python function
 
-Save this example as a Python file. Run it with the `newt_agent` Python
-package installed. As with any local installation script, run only code
-you trust.
+Install the `newt-agent-py` Python package in the environment you use to
+install tools. Save this example as a Python file and run it there. The
+import name is `newt_agent`. Run only installation scripts you trust.
 
 ```python
 from pathlib import Path
@@ -107,14 +107,17 @@ printf '%s\n' '{"status":"success","content":[{"text":"received=3"}]}'
 
 ## Delegate to a specialist
 
-Start `NEWT_USER_TOOLS=reviewed newt` in a workspace with a sample file.
-For example, ask Newt to write a decorated function that counts lines
-in `sample.txt`, then use `spawn_agent` to delegate the count.
+Start `NEWT_USER_TOOLS=reviewed newt` in a workspace with `sample.txt`.
+Ask Newt to write a decorated function named `sample_lines` in
+`specialist.py` and delegate the count with `spawn_agent`. Pick a fresh
+function name. Reviewed sessions also load installed tools, so reusing
+`line_count` from the installation example would cause a name collision.
 
 The shepherd writes one or more `@newt_tool` functions to a workspace
-Python file, omitting the installation call. It can also supply a
-directory of Python files. Only the decorator import and decorated
-functions are needed. Keep other imports inside the function. Use
+Python file. Leave out the `Path` import and `.write()` call from the
+installation example. Newt reads the decorator and functions directly.
+The shepherd can also supply a directory of Python files. Keep other
+imports inside the function. Use
 `str`, `int`, `float`, `bool`, `dict` and `list[T]` for parameters.
 
 The shepherd supplies two arguments to `spawn_agent`.
@@ -131,9 +134,14 @@ and task. It cannot spawn another member. Its reply returns to the
 shepherd as untrusted data. No generated tool is installed or kept
 active. The source files remain in the workspace for inspection.
 
-An allow-list must include `spawn_agent` and each generated `user_`
-name. Sessions with a finite run allowance cannot delegate. A bounded
-call grant also disables user tools so that a new member cannot multiply
-the available calls.
+A restricted tool list needs the tool that writes the file, `spawn_agent`
+and each generated `user_` name. For this example,
+`/settings tools write_file,spawn_agent,user_sample_lines` replaces
+the list. Settings can save a name in advance. The tool still needs review
+before it can run.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+Sessions with a finite run allowance cannot delegate. A bounded call
+grant also disables user tools so a new member cannot multiply the
+available calls.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27
