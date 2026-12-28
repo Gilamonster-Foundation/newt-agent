@@ -21,8 +21,11 @@ use std::sync::{Arc, Mutex};
 /// intact when full and say which requests could not be recorded.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+mod members;
+pub use members::{MemberInput, MemberResult, MAX_MEMBER_PACKET};
+
 /// No global recorder, disk copy or access via the model's memory tools.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ContextHistory {
     archive: Arc<Mutex<Archive>>,
 }
@@ -33,6 +36,7 @@ struct Archive {
     index: Vec<Position>,
     bytes: usize,
     missed: usize,
+    members: members::Results,
 }
 
 struct Position {
@@ -66,6 +70,7 @@ struct Dispatch {
 }
 
 /// One verified projection in dispatch order.
+#[derive(Serialize, Deserialize)]
 pub struct Request {
     pub id: ContentId,
     pub previous: Option<ContentId>,
@@ -219,6 +224,16 @@ impl Archive {
                 entries.push(self.save(&MerkleNode::genesis(entry))?);
             }
         }
+        self.link(turn, attempt, entries, None)
+    }
+
+    fn link(
+        &mut self,
+        turn: usize,
+        attempt: &AttemptKey,
+        entries: Vec<ContentId>,
+        state: Option<AttemptState>,
+    ) -> anyhow::Result<()> {
         let previous = self.index.last().map(|p| p.id);
         let dispatch = Dispatch {
             turn,
@@ -230,7 +245,7 @@ impl Archive {
             turn,
             id,
             attempt: attempt.content_id()?,
-            state: None,
+            state,
         });
         Ok(())
     }
