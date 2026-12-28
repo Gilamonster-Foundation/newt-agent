@@ -57,6 +57,9 @@ use tokio::sync::oneshot;
 use std::sync::Arc;
 
 use super::observation::ShellObservation;
+use super::run_allowance::RunAllowance;
+use super::tools::exposure::member_brief::Brief;
+pub use super::tools::exposure::LoadoutReceipt;
 use super::{
     chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, NoMcp, PromptDisposition,
     ScratchpadStore, SemanticIndex,
@@ -425,6 +428,7 @@ type InFlight = DrivenTurn<TurnOutcome>;
 #[derive(Clone)]
 struct HeadlessRuntimePosture {
     worktree_session: Arc<crate::worktree_adoption::WorktreeSession>,
+    member_allowance: Option<Arc<RunAllowance>>,
     parent_disclosure: Option<crate::ocap::DisclosureFilter>,
     cognition: Option<crate::role_profile::Cognition>,
     tenacity: crate::tenacity::Tenacity,
@@ -437,6 +441,7 @@ impl HeadlessRuntimePosture {
     fn capture() -> Self {
         Self {
             worktree_session: Arc::default(),
+            member_allowance: None,
             parent_disclosure: None,
             cognition: crate::cognition::effective_cognition(),
             tenacity: crate::tenacity::effective_tenacity(),
@@ -459,6 +464,7 @@ pub struct TurnDriver {
     runtime: HeadlessRuntimePosture,
     transcript: Vec<MemMessage>,
     in_flight: Option<InFlight>,
+    brief: Option<Brief>,
 }
 
 impl TurnDriver {
@@ -469,6 +475,7 @@ impl TurnDriver {
             runtime: HeadlessRuntimePosture::capture(),
             transcript: Vec::new(),
             in_flight: None,
+            brief: None,
         }
     }
 
@@ -480,6 +487,7 @@ impl TurnDriver {
             runtime: HeadlessRuntimePosture::capture(),
             transcript,
             in_flight: None,
+            brief: None,
         }
     }
 
@@ -561,13 +569,58 @@ impl TurnDriver {
     /// already in flight — the driver runs one turn at a time. Poll
     /// [`poll`](Self::poll) for the result.
     pub fn submit(&mut self, input: impl Into<String>) -> Result<(), TurnDriverError> {
+        self.submit_brief(input, None)
+    }
+
+    /// Start a member brief with a host-supplied restriction on each tool call.
+    pub fn submit_with_member_hook(
+        &mut self,
+        input: impl Into<String>,
+        hook: impl super::MemberToolHook,
+    ) -> Result<(), TurnDriverError> {
+        self.submit_brief(input, Some(Box::new(hook)))
+    }
+
+    fn submit_brief(
+        &mut self,
+        input: impl Into<String>,
+        hook: Option<Box<dyn super::MemberToolHook>>,
+    ) -> Result<(), TurnDriverError> {
         if self.in_flight.is_some() {
             return Err(TurnDriverError::Busy);
         }
+        if hook.is_some() && self.config.exposure.member_grant.is_none() {
+            return Err(TurnDriverError::NotMember);
+        }
         let task = input.into();
         self.transcript.push(MemMessage::user(task.clone()));
-        self.spawn_turn(task);
+        self.spawn_turn(task, hook);
         Ok(())
+    }
+
+    /// A durable process receives one member grant. New messages get fresh
+    /// tool sets and share the run's existing reservation counter.
+    fn prepare_member_allowance(&mut self, config: &mut TurnDriverConfig) {
+        use crate::CountBound;
+        if config.exposure.member_grant.is_none() {
+            return;
+        }
+        let ceiling = config.exposure.attenuate(config.caveats.clone());
+        let limit = match ceiling.max_calls {
+            CountBound::Unlimited => config.run_allowance,
+            CountBound::AtMost(n) => {
+                let n = u32::try_from(n).unwrap_or(u32::MAX);
+                Some(config.run_allowance.map_or(n, |limit| limit.min(n)))
+            }
+        };
+        if let Some(limit) = limit {
+            let shared = self
+                .runtime
+                .member_allowance
+                .get_or_insert_with(|| Arc::new(RunAllowance::new(limit)));
+            // A snapshot for the receipt. Dispatch still reserves atomically.
+            config.caveats.max_calls = CountBound::AtMost(u64::from(shared.remaining()));
+        }
     }
 
     /// Launch the turn on a dedicated thread over a clone of the config + a
@@ -579,8 +632,13 @@ impl TurnDriver {
     /// runtime on its own OS thread keeps the non-`Send` future local; a
     /// cancel oneshot races the turn so [`cancel`](Self::cancel) returns the
     /// thread promptly instead of waiting out the inference timeout.
-    fn spawn_turn(&mut self, task: String) {
-        let config = self.config.clone();
+    fn spawn_turn(&mut self, task: String, hook: Option<Box<dyn super::MemberToolHook>>) {
+        let mut config = self.config.clone();
+        self.prepare_member_allowance(&mut config);
+        let job = config
+            .exposure
+            .start_brief(&config.caveats, config.member_build_grant.as_ref());
+        self.brief = job.as_ref().map(|job| job.0.clone());
         let runtime = self.runtime.clone();
         let messages = self.transcript.clone();
         self.in_flight = Some(DrivenTurn::spawn(
@@ -589,14 +647,31 @@ impl TurnDriver {
                     config.member_build_grant.as_ref(),
                     super::shepherd::verdict_call::scope_turn(
                         config.member_verdict,
-                        run_one_turn(&config, &runtime, &messages, &task),
+                        super::tools::member_hook::HOOK
+                            .scope(hook, run_one_turn(&config, &runtime, &messages, &task)),
                     ),
                 )
                 .await;
+                // End the brief before the worker can publish its outcome.
+                // Cancellation and unwind also drop the guard with this future.
+                drop(job);
                 out.map(|outcome| TurnOutcome { verdict, ..outcome })
             },
             Err("turn cancelled".to_string()),
         ));
+    }
+
+    /// Narrow this job only. A fresh submission starts a new brief.
+    pub fn retain_member_tools(&self, names: &[String]) {
+        if let Some(brief) = &self.brief {
+            brief.retain(names);
+        }
+    }
+
+    /// A read-only snapshot. This carries no authority to run a tool.
+    #[must_use]
+    pub fn member_loadout(&self) -> Option<LoadoutReceipt> {
+        self.brief.as_ref()?.receipt()
     }
 
     /// Non-blocking poll for the in-flight turn's status.
@@ -727,12 +802,16 @@ async fn run_one_turn(
         };
     // #2313: one attempt ledger per turn; its totals ride the outcome.
     let attempt_ledger = std::sync::Mutex::new(crate::attempts::AttemptLedger::default());
-    // #2313: one run allowance per turn, built from the configured budget.
-    // `None` (today's default for every existing caller) is unbudgeted,
-    // bit-for-bit unchanged dispatch.
-    let run_allowance = config
+    // Ordinary turns have their own budget. Durable member turns share the
+    // same counter across messages, including failed and cancelled attempts.
+    let turn_allowance = config
         .run_allowance
-        .map(super::run_allowance::RunAllowance::new);
+        .filter(|_| runtime.member_allowance.is_none())
+        .map(RunAllowance::new);
+    let run_allowance = runtime
+        .member_allowance
+        .as_deref()
+        .or(turn_allowance.as_ref());
     // #2932: `read_only` narrows authority here, at the turn boundary, so the
     // hidden write tools and the shell share one `fs_write` floor.
     let turn_caveats = config.exposure.attenuate(config.caveats.clone());
@@ -749,7 +828,7 @@ async fn run_one_turn(
     let ctx = ChatCtx {
         shell_dialect: config.shell_dialect,
         command_budget: config.command_budget,
-        run_allowance: run_allowance.as_ref(),
+        run_allowance,
         verify_outcomes: crate::agentic::self_verify::outcomes_enabled(),
         round_cap_hit: None,
         smart_harness: config.smart_harness.as_deref(),
@@ -1035,6 +1114,9 @@ hand-back names what changed. Re-run with a larger --run-allowance to continue."
 /// Errors from driving a turn.
 #[derive(Debug, thiserror::Error)]
 pub enum TurnDriverError {
+    /// Only a driver with member exposure can accept a member hook.
+    #[error("a member hook requires member exposure")]
+    NotMember,
     /// A turn is already in flight; the driver runs one at a time.
     #[error("a turn is already in flight — poll() for it or cancel() before submitting another")]
     Busy,
@@ -1048,6 +1130,7 @@ mod calibration_tests;
 mod tests {
     include!("driver_cognition_tests.rs");
     include!("driver_cognition_wire_tests.rs");
+    include!("driver_member_hook_tests.rs");
     use super::*;
     use crate::agentic::SessionSemanticIndex;
     use crate::Role;
@@ -2078,4 +2161,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:36 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:41 EST | Date: 2026-12-27

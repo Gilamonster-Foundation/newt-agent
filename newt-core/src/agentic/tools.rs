@@ -75,6 +75,7 @@ mod git_words;
 mod governed_command;
 mod grep_tool;
 mod live_output;
+pub(super) mod member_hook;
 #[cfg(feature = "confine")]
 pub(super) mod native_git;
 pub(crate) mod output_budget;
@@ -7132,4 +7133,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:09 EST | Date: 2026-12-27

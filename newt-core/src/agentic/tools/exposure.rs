@@ -34,6 +34,8 @@ use crate::tokens::TokenEstimation;
 
 use super::catalog::BASE_TOOL_NAMES;
 
+pub(crate) mod member_brief;
+pub use member_brief::{LoadoutReceipt, MemberGrant};
 mod member_writes;
 pub use member_writes::MemberWrites;
 
@@ -184,6 +186,8 @@ pub struct ExposureSettings {
     pub member_writes: Option<MemberWrites>,
     /// Immutable operator drop-ins, or a specialist's reviewed loadout.
     pub user_tools: Option<std::sync::Arc<crate::agentic::user_tools::UserTools>>,
+    /// Configured by a shepherd at the start of a member's brief.
+    pub member_grant: Option<MemberGrant>,
     /// The operator's own system prompt file is in force (#2938): the request
     /// carries that text as the only system message, so the harness adds none
     /// of its own (active-prompt card, observed facts, output planning).
@@ -220,6 +224,7 @@ impl Default for ExposureSettings {
             runbook_allow_git_worktree: false,
             member_writes: None,
             user_tools: None,
+            member_grant: None,
         }
     }
 }
@@ -242,6 +247,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             runbook_allow_git_worktree: false,
             member_writes: None,
             user_tools: None,
+            member_grant: None,
         }
     }
 }
@@ -253,6 +259,13 @@ impl ExposureSettings {
     /// tool another has hidden (#2932).
     #[must_use]
     pub fn operator_visible(&self, name: &str) -> bool {
+        if self
+            .member_grant
+            .as_ref()
+            .is_some_and(|policy| !policy.allows(name, self.user_tools.as_deref()))
+        {
+            return false;
+        }
         let listed = self
             .allow_list
             .as_ref()
@@ -319,12 +332,17 @@ impl ExposureSettings {
         }
         self.user_tools = None;
         self.read_only |= caveats.fs_write == newt_policy::caveats::Scope::none();
+        if let Some(held) = &mut self.member_grant {
+            held.narrow(caveats);
+        } else {
+            self.member_grant = Some(MemberGrant::new(caveats.clone()));
+        }
         self
     }
 
     /// Whether any operator policy is in force (absent = identity).
     fn has_operator_filter(&self) -> bool {
-        self.allow_list.is_some() || self.read_only
+        self.member_grant.is_some() || self.allow_list.is_some() || self.read_only
     }
 
     /// Narrow a session's authority to match `read_only`: a meet with
@@ -335,6 +353,10 @@ impl ExposureSettings {
         &self,
         caveats: newt_policy::caveats::Caveats,
     ) -> newt_policy::caveats::Caveats {
+        let caveats = match &self.member_grant {
+            Some(policy) => policy.effective(&caveats),
+            None => caveats,
+        };
         if self.read_only {
             caveats.meet(&super::read_only_clamp())
         } else {
@@ -548,12 +570,18 @@ impl HiddenTools {
     /// Returns whether the tool list changed; the loop reprices the result.
     pub(crate) fn append_promoted(&self, tools: &mut Value) -> bool {
         let mut state = self.state();
-        if state.promoted.is_empty() {
-            return false;
-        }
         let Value::Array(sent) = tools else {
             return false;
         };
+        let before = sent.len();
+        if state.policy.member_grant.is_some() {
+            sent.retain(|def| {
+                entry_name(def).is_some_and(|name| state.policy.operator_visible(name))
+            });
+        }
+        if state.promoted.is_empty() {
+            return before != sent.len();
+        }
         if let Some((_, next)) = &state.cap {
             sent.retain(|def| {
                 let name = entry_name(def);
@@ -565,6 +593,9 @@ impl HiddenTools {
             });
         }
         for name in std::mem::take(&mut state.promoted) {
+            if !state.policy.operator_visible(&name) {
+                continue;
+            }
             if let Some(at) = state
                 .defs
                 .iter()
@@ -645,6 +676,14 @@ pub fn plan_exposure(
     // budget-deferred) is drawn from the operator-visible names only, so a
     // hidden tool can never enter the promotable pool (#2932).
     let mut plan = apply_operator_filters(all_names, settings);
+    if settings.member_grant.as_ref().is_some_and(|m| m.discovery)
+        && plan.exposed.iter().any(|n| n == "tool_search")
+    {
+        (plan.exposed, plan.hidden) = plan.exposed.into_iter().partition(|name| {
+            matches!(name.as_str(), "tool_search" | "submit_verdict") || active.contains(name)
+        });
+        return plan;
+    }
 
     // Identity: Full profile, non-array catalog, or no budget under Auto.
     let Some(budget) = budget_tokens(settings, live_budget_tokens) else {
@@ -744,16 +783,18 @@ pub fn select_exposed(
     // Specialize before counting tokens, splitting off hidden tools or applying a wire cap.
     settings.scope_catalog(&mut defs);
     // Full profile with no operator filters is the identity — no allocation.
-    if settings.profile == ExposureProfile::Full
+    let full_catalog = settings.profile == ExposureProfile::Full
         && settings.allow_list.is_none()
         && settings.member_writes.is_none()
         && settings.user_tools.is_none()
-        && !settings.read_only
-    {
+        && !settings.read_only;
+    if full_catalog && settings.member_grant.is_none() {
         return (defs, HiddenTools::default());
     }
     let Value::Array(arr) = defs else {
-        return (defs, HiddenTools::default());
+        let hidden = HiddenTools::default();
+        hidden.state().policy = settings.clone();
+        return (defs, hidden);
     };
     let plan = plan_exposure(
         &Value::Array(arr.clone()),
@@ -770,7 +811,7 @@ pub fn select_exposed(
         if settings.windowed_headless && settings.profile == ExposureProfile::Auto {
             shorten_description(&mut def);
         }
-        if entry_name(&def) == Some("devops_pane") {
+        if !full_catalog && entry_name(&def) == Some("devops_pane") {
             let intent = if settings.read_only {
                 Default::default()
             } else {
@@ -806,6 +847,15 @@ pub fn select_exposed(
             Some(name) if hidden.contains(name) => deferred.push(def),
             _ => exposed.push(def),
         }
+    }
+    // The loadout includes discoverable tools as well as this round's
+    // wire selection. Promotion never issues a capability.
+    if let Some(policy) = &settings.member_grant {
+        policy.record(
+            exposed.iter().chain(&deferred),
+            settings.user_tools.as_deref(),
+        );
+        exposed.retain(|def| entry_name(def).is_some_and(|name| settings.operator_visible(name)));
     }
     let hidden = HiddenTools {
         state: std::sync::Mutex::new(HiddenState {
@@ -1673,4 +1723,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27

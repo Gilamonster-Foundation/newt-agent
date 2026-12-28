@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod brief;
 mod scoped_writes;
 use crate::agentic::shepherd::{seat_caveats, Roles};
 use crate::agentic::tools::exposure::WRITE_TOOL_NAMES;
@@ -275,4 +276,4 @@ fn herdr_panes_is_offered_only_when_the_host_has_it() {
     assert!(has(on));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:43 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:57 EST | Date: 2026-12-27

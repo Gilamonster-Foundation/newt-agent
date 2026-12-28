@@ -51,8 +51,24 @@ fn scope<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<SkillScope, D:
 }
 
 impl UserTool {
-    /// Parse TOOL.md frontmatter, using the same name guard as skills.
-    /// Reserve space for the host's user_ prefix and exclude MCP names.
+    /// Check a declaration name before the tool exists. Leave room for
+    /// the host's user_ prefix and keep MCP names separate.
+    ///
+    /// # Errors
+    /// Reject invalid skill names and names outside the tool grammar.
+    pub fn validate_name(name: &str) -> Result<()> {
+        validate_skill_name(name)?;
+        if name.len() > 59
+            || name.contains('.')
+            || name.contains("__")
+            || !name.as_bytes()[0].is_ascii_alphabetic()
+        {
+            return Err(SkillError::Unsupported("invalid tool declaration"));
+        }
+        Ok(())
+    }
+
+    /// Parse TOOL.md frontmatter.
     ///
     /// # Errors
     /// Reject unknown fields, unrestricted grants and invalid declarations.
@@ -62,12 +78,8 @@ impl UserTool {
         }
         let (yaml, _) = split_frontmatter(document)?;
         let tool: Self = serde_yaml::from_str(yaml)?;
-        validate_skill_name(&tool.name)?;
-        if tool.name.len() > 59
-            || tool.name.contains('.')
-            || tool.name.contains("__")
-            || !tool.name.as_bytes()[0].is_ascii_alphabetic()
-            || tool.description.trim().is_empty()
+        Self::validate_name(&tool.name)?;
+        if tool.description.trim().is_empty()
             || tool.description.len() > 1024
             || tool.description.chars().any(char::is_control)
             || !tool.parameters.is_mapping()
@@ -149,4 +161,4 @@ pub fn discover_user_tools(root: &Path) -> Vec<UserToolSource> {
     entries.into_iter().filter_map(capture).take(64).collect()
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27

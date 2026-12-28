@@ -7,6 +7,11 @@ use std::sync::OnceLock;
 /// longer saturate a small local model's window and abandon the task.
 const DEFAULT_READ_LIMIT: usize = 2_000;
 
+/// The pager and the member hook must agree on omitted and zero counts.
+pub(super) fn read_limit(limit: Option<usize>) -> usize {
+    limit.filter(|&l| l > 0).unwrap_or(DEFAULT_READ_LIMIT)
+}
+
 /// #726: default token budget for any tool's **model-facing** payload, mirroring
 /// Codex's `exec_command.max_output_tokens` (default 10k). One shared budget
 /// caps BOTH `read_file` (via [`paginate_read`]'s char backstop) and
@@ -328,7 +333,7 @@ pub(crate) fn paginate_read_from(
     };
     let total = contents.lines().count();
     let start = offset.filter(|&o| o > 0).unwrap_or(1); // 1-based
-    let limit = limit.filter(|&l| l > 0).unwrap_or(DEFAULT_READ_LIMIT);
+    let limit = read_limit(limit);
     let char_offset = char_offset.unwrap_or(0);
     // Common case: a whole-file read that fits both caps → return verbatim.
     if char_offset == 0 && start == 1 && limit >= total && contents.len() <= max_chars {
@@ -1287,4 +1292,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:22 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

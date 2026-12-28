@@ -286,6 +286,175 @@ fn operator_visibility_also_caps_promotion_and_member_inheritance() {
         .is_none());
 }
 
+/// #2955. A prepared operator catalog can outlive the original grants.
+/// Re-evaluate the live read and execution ceilings and both call limits
+/// before sending a request. The provider never invokes a tool.
+#[tokio::test]
+async fn reviewed_delegation_requires_live_authority_and_an_unbounded_parent() {
+    use crate::{BackendKind, TurnDriver, TurnDriverConfig, TurnStatus};
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().canonicalize().unwrap();
+    for (read, exec, calls, run_limit, present) in [
+        (true, true, CountBound::Unlimited, None, true),
+        (false, true, CountBound::Unlimited, None, false),
+        (true, false, CountBound::Unlimited, None, false),
+        (true, true, CountBound::AtMost(1), None, false),
+        (true, true, CountBound::Unlimited, Some(1), false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/chat"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"message":{"content":"done"}})),
+            )
+            .mount(&server)
+            .await;
+        let mut config = TurnDriverConfig::new(
+            server.uri(),
+            "fixture",
+            BackendKind::Ollama,
+            workspace.to_str().unwrap(),
+        );
+        config.exposure.user_tools = Some(Arc::new(UserTools {
+            workspace: workspace.clone(),
+            tools: Default::default(),
+            specialist: Some(python()),
+        }));
+        config.caveats = Caveats {
+            fs_read: if read { Scope::All } else { Scope::none() },
+            fs_write: Scope::none(),
+            net: Scope::none(),
+            exec: if exec {
+                Scope::only(["python3".to_owned()])
+            } else {
+                Scope::none()
+            },
+            max_calls: calls,
+            ..Caveats::top()
+        };
+        config.run_allowance = run_limit;
+        let mut driver = TurnDriver::new(config);
+        driver.submit("Finish now.").unwrap();
+        assert!(matches!(driver.wait().await, TurnStatus::Completed(_)));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body_json::<Value>().unwrap();
+        let offered = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["function"]["name"] == SPAWN);
+        assert_eq!(offered, present, "{read} {exec} {calls:?} {run_limit:?}");
+    }
+}
+
+/// #2955. A reviewed worker gets a real, revocable brief. Two sources
+/// with the same name and schema must produce different tool identities.
+#[test]
+fn a_reviewed_tool_keeps_its_own_grant_and_source_in_the_receipt() {
+    use crate::agentic::tools::select_exposed;
+    let root = tempfile::tempdir().unwrap();
+    let mint = |body: &str, extra_read: bool| {
+        let tool = bind(root.path(), MANIFEST, body, &Caveats::top()).unwrap();
+        let mut grant = tool.grant.clone();
+        if extra_read {
+            grant.fs_read = Scope::only(["other.txt".to_owned()]);
+        }
+        let role = ["user_length".to_owned()];
+        let mut exposure = ExposureSettings::default().for_member(Some(&role), &grant);
+        exposure.user_tools = Some(Arc::new(UserTools::bundle(root.path(), [tool]).unwrap()));
+        let job = exposure.start_brief(&grant, None).unwrap();
+        let mut defs = json!([]);
+        exposure.add_user_tools(&mut defs);
+        let (wire, hidden) = select_exposed(
+            defs,
+            &exposure,
+            None,
+            &Default::default(),
+            Default::default(),
+        );
+        assert_eq!(wire[0]["function"]["name"], "user_length");
+        let receipt = job.0.receipt().unwrap();
+        assert_eq!(receipt.tools.len(), 1);
+        assert!(receipt.tools.contains_key("user_length"));
+        assert!(!hidden.is_operator_hidden("user_length"));
+        for name in [
+            SPAWN,
+            "tool_search",
+            "read_file",
+            "run_command",
+            "user_other",
+        ] {
+            assert!(hidden.is_operator_hidden(name), "{name}");
+        }
+        drop(job);
+        assert!(hidden.is_operator_hidden("user_length"));
+        receipt
+    };
+    let first = mint("first", false);
+    assert_eq!(first, mint("first", false));
+    // A sibling tool's read root must not become part of this capability.
+    assert_eq!(first, mint("first", true));
+    let second = mint("second", false);
+    assert_ne!(first.tools["user_length"], second.tools["user_length"]);
+    assert_ne!(first.id, second.id);
+}
+
+/// #2955. Only an explicitly assigned search tool can discover a
+/// reviewed definition. Removing the grant also removes pending promotion.
+#[test]
+fn reviewed_search_respects_narrowing_and_explicit_limits() {
+    use crate::agentic::tools::select_exposed;
+    let root = tempfile::tempdir().unwrap();
+    let tool = bind(root.path(), MANIFEST, "source", &Caveats::top()).unwrap();
+    let parent = tool.grant.clone();
+    let catalog = Arc::new(UserTools::bundle(root.path(), [tool]).unwrap());
+    let role = ["tool_search", "user_length"].map(String::from);
+    for (exec, calls, permitted) in [
+        (parent.exec.clone(), CountBound::Unlimited, true),
+        (Scope::none(), CountBound::Unlimited, false),
+        (parent.exec.clone(), CountBound::AtMost(2), false),
+    ] {
+        let mut exposure = ExposureSettings::default()
+            .for_member(Some(&role), &parent)
+            .with_member_discovery();
+        exposure.user_tools = Some(catalog.clone());
+        let grant = Caveats {
+            exec,
+            max_calls: calls,
+            ..parent.clone()
+        };
+        let job = exposure.start_brief(&grant, None).unwrap();
+        let mut defs = json!([{"type":"function","function":{"name":"tool_search"}}]);
+        exposure.add_user_tools(&mut defs);
+        let (mut wire, hidden) = select_exposed(
+            defs.clone(),
+            &exposure,
+            None,
+            &Default::default(),
+            Default::default(),
+        );
+        let find = || {
+            crate::agentic::tool_search::execute_tool_search_for_disposition(
+                "length",
+                &defs,
+                crate::agentic::PromptDisposition::Act,
+                Some(&hidden),
+            )
+            .contains("user_length")
+        };
+        assert_eq!(find(), permitted);
+        assert_eq!(hidden.is_hidden("user_length"), permitted);
+        let _ = hidden.promote("user_length");
+        job.0.retain(&role[..1]);
+        hidden.append_promoted(&mut wire);
+        assert!(!find());
+        assert!(hidden.is_operator_hidden("user_length"));
+        assert_eq!(wire.as_array().unwrap().len(), 1);
+        assert!(!job.0.receipt().unwrap().tools.contains_key("user_length"));
+    }
+}
+
 #[cfg(all(feature = "confine", target_os = "linux"))]
 mod confined;
 mod parameters;

@@ -60,6 +60,7 @@ pub(in crate::agentic) fn route(ctx: &mut ChatCtx<'_>) -> Option<Route> {
         .retain(|_, tool| tool.permitted(ctx.caveats, ctx.exec_floor));
     // A child cannot be given a separate budget or skip a disclosure policy.
     if !permits_spawn
+        || ctx.caveats.fs_read == Scope::none()
         || ctx.run_allowance.is_some()
         || !tools
             .specialist
@@ -187,6 +188,7 @@ async fn member(
     if disclosure.leaks(&task) || crate::redact::redact_secrets(&task) != task {
         return Err("the brief contains protected data".into());
     }
+    let expected = config.exposure.allow_list.clone().ok_or(UNAVAILABLE)?;
     let mut active = Active(
         TurnDriver::with_transcript(config, vec![system]).with_parent_disclosure(disclosure),
     );
@@ -198,6 +200,14 @@ async fn member(
         TurnStatus::Completed(out)
             if out.error.is_none() && out.end_reason == Some(crate::TurnEndReason::Completed) =>
         {
+            let receipt = active.0.member_loadout().ok_or(UNAVAILABLE)?;
+            if receipt.tools.len() != expected.len()
+                || expected
+                    .iter()
+                    .any(|name| !receipt.tools.contains_key(name))
+            {
+                return Err("the member's tool set changed during its brief".into());
+            }
             Ok(out)
         }
         _ => Err("the member did not complete its brief".into()),
@@ -210,7 +220,9 @@ async fn review(
     sources: &[String],
 ) -> Result<(), String> {
     config.member_verdict = true;
-    config.exposure.allow_list = Some(vec!["submit_verdict".into()]);
+    config.exposure = config
+        .exposure
+        .for_member(Some(&["submit_verdict".into()]), &config.caveats);
     let brief = format!(
         "Review these tools for one task.\n{}\n{}",
         wrap_untrusted("task", task),
@@ -282,7 +294,10 @@ async fn delegate(
     // tools, with each call further narrowed to that tool's own read roots.
     config.caveats = python.grant(session)?;
     config.caveats.fs_read = Scope::Only(reads);
-    config.exposure.allow_list = Some(loadout.tools.keys().cloned().collect());
+    // Start a new brief with no inherited catalog. Install only the frozen
+    // sources the reviewer approved, each still bound to its own grant.
+    let names = loadout.tools.keys().cloned().collect::<Vec<_>>();
+    config.exposure = config.exposure.for_member(Some(&names), &config.caveats);
     config.exposure.user_tools = Some(Arc::new(loadout));
     let out = member(config, WORK, request.task).await?;
     if out.reply.trim().is_empty() || out.reply.len() > TOOL_FILE_LIMIT {
@@ -304,4 +319,4 @@ pub(super) async fn dispatch(
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
