@@ -55,40 +55,73 @@ macro_rules! ask_plan_approval {
             }
             None => PlanApprovalRoute::ThisSession,
         };
-        // The operator is about to approve these
-        // commands as well as the steps, so they
-        // are shown, quoted, whatever else was.
-        if let PlanApprovalRoute::Flock(seated) = &route {
+        // Resolve the selected checkout first. The approval window and the
+        // transcript must show the same commands, including its defaults.
+        let checkout = if let PlanApprovalRoute::Flock(seated) = &route {
             let (roles, _, routes) = seated.as_ref();
-            let default_check = $session
-                .members
-                .shepherd_host
-                .as_ref()
-                .and_then(|host| host.default_check());
-            for (seat, route) in [("coder", &routes.coder), ("reviewer", &routes.reviewer)] {
-                let backend = route.name.as_deref().unwrap_or("cli");
-                let model = route.model.as_deref().unwrap_or("backend default model");
-                let line = newt_core::agentic::shepherd::redact_seat_diagnostic(&format!(
-                    "Flock {seat} · {backend} · {model}"
-                ));
-                print_newt(&line, $session.ui.color, $session.ui.verbose);
+            let bound = (|| {
+                let (host, parent) = $session
+                    .members
+                    .shepherd_host
+                    .as_ref()
+                    .zip($session.history.active_prompt_context.as_ref())
+                    .ok_or("The flock checkout requires an active plan.")?;
+                let cwd = $session
+                    .env
+                    .worktree_session
+                    .task_root(std::path::Path::new($session.env.workspace))?;
+                crate::shepherd_run::checkout_for_approval(
+                    host.clone(),
+                    cwd.as_deref().unwrap_or(&$session.env.session_cwd),
+                    ledger_now,
+                    parent,
+                    &member_caveats(),
+                    $session
+                        .preferences
+                        .conversation_mode_states
+                        .stopped_run()
+                        .as_ref(),
+                    &roles.coder,
+                )
+            })();
+            if let Ok(checkout) = &bound {
+                print_newt(
+                    &format!(
+                        "Member checkout: {} @ {}",
+                        checkout.host.root(),
+                        checkout.start,
+                    ),
+                    $session.ui.color,
+                    $session.ui.verbose,
+                );
+                for (seat, route) in [("coder", &routes.coder), ("reviewer", &routes.reviewer)] {
+                    let backend = route.name.as_deref().unwrap_or("cli");
+                    let model = route.model.as_deref().unwrap_or("backend default model");
+                    let line = newt_core::agentic::shepherd::redact_seat_diagnostic(&format!(
+                        "Flock {seat} · {backend} · {model}"
+                    ));
+                    print_newt(&line, $session.ui.color, $session.ui.verbose);
+                }
+                for line in plan_check_notices(
+                    ledger_now,
+                    checkout.default_check.as_deref(),
+                    Some(&roles.coder),
+                    $session.preferences.active_operating_mode != OperatingMode::FullAuto,
+                    // The checklist above names each
+                    // command, exactly, under its step.
+                    $show_checks,
+                )
+                .0
+                .into_iter()
+                .chain(tdd_notice(ledger_now, Some(&roles.coder)))
+                {
+                    print_newt(&line, $session.ui.color, $session.ui.verbose);
+                }
             }
-            for line in plan_check_notices(
-                ledger_now,
-                default_check.as_deref(),
-                Some(&roles.coder),
-                $session.preferences.active_operating_mode != OperatingMode::FullAuto,
-                // The checklist above names each
-                // command, exactly, under its step.
-                $show_checks,
-            )
-            .0
-            .into_iter()
-            .chain(tdd_notice(ledger_now, Some(&roles.coder)))
-            {
-                print_newt(&line, $session.ui.color, $session.ui.verbose);
-            }
-        }
+            Some(bound)
+        } else {
+            None
+        };
         let (effects, start) = finish_plan_approval(
             $gate,
             PlanApprovalRequest {
@@ -108,44 +141,7 @@ macro_rules! ask_plan_approval {
                 shepherd: shepherd_at,
             },
             route,
-            || {
-                let bound = (|| {
-                    let (host, parent) = $session
-                        .members
-                        .shepherd_host
-                        .as_ref()
-                        .zip($session.history.active_prompt_context.as_ref())
-                        .ok_or("The flock checkout requires an active plan.")?;
-                    let cwd = $session
-                        .env
-                        .worktree_session
-                        .task_root(std::path::Path::new($session.env.workspace))?;
-                    crate::shepherd_run::checkout_for_approval(
-                        host.clone(),
-                        cwd.as_deref().unwrap_or(&$session.env.session_cwd),
-                        ledger_now,
-                        parent,
-                        &member_caveats(),
-                        $session
-                            .preferences
-                            .conversation_mode_states
-                            .stopped_run()
-                            .as_ref(),
-                    )
-                })();
-                if let Ok(checkout) = &bound {
-                    print_newt(
-                        &format!(
-                            "Member checkout: {} @ {}",
-                            checkout.host.root(),
-                            checkout.start,
-                        ),
-                        $session.ui.color,
-                        $session.ui.verbose,
-                    );
-                }
-                bound
-            },
+            || checkout.expect("flock checkout prepared above"),
             member_caveats,
         );
         if let Some(start) = start {
@@ -189,4 +185,4 @@ macro_rules! ask_plan_approval {
     }};
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
