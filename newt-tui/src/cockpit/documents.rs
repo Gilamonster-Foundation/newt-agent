@@ -1,14 +1,26 @@
 //! A published document occupies a stable range of native transcript rows.
 //! The reader may lay it out at another width without rewriting that range.
-use super::ansi::wrap_row;
+use super::ansi::{wrap_row, Join};
+use super::prompt::{PromptRow, GUTTER};
 use crate::session_history::Document;
 use crate::terminal_hyperlink::{issue_link, supports_osc8};
 use newt_core::agentic::{render_markdown_with_links, reply_cols, RenderOpts, REPLY_MARKER};
+
+use std::ops::Range;
 
 pub(super) struct Published {
     pub start: u64,
     pub count: usize,
     pub original_width: usize,
+    content: Content,
+}
+
+enum Content {
+    Markdown(Markdown),
+    Prompt(Vec<PromptRow>),
+}
+
+struct Markdown {
     document: Document,
     links: bool,
     width: usize,
@@ -26,21 +38,100 @@ impl Published {
         out: &mut Vec<String>,
         links: bool,
     ) -> Self {
-        let mut item = Self {
-            start: out.len() as u64,
-            count: 0,
-            original_width: width,
+        let mut body = Markdown {
             document,
             links,
             width: 0,
             lines: Vec::new(),
         };
-        item.layout(width);
-        item.count = item.lines.len();
-        out.extend(item.lines.iter().cloned());
-        item
+        body.layout(width);
+        let start = out.len() as u64;
+        out.extend(body.lines.iter().cloned());
+        Self {
+            start,
+            count: body.lines.len(),
+            original_width: width,
+            content: Content::Markdown(body),
+        }
     }
 
+    pub fn prompt(rows: Vec<PromptRow>, width: usize, out: &mut Vec<String>) -> Self {
+        let start = out.len() as u64;
+        out.extend(rows.iter().map(|row| row.render(width)));
+        Self {
+            start,
+            count: rows.len(),
+            original_width: width,
+            content: Content::Prompt(rows),
+        }
+    }
+
+    pub fn prompt_at(&self, at: u64) -> Option<&PromptRow> {
+        let Content::Prompt(rows) = &self.content else {
+            return None;
+        };
+        rows.get(at.checked_sub(self.start)? as usize)
+    }
+
+    /// Keep the anchor relative to the same occurrence, even when its
+    /// physical line count changes. Retain only the published prompt preview.
+    pub fn visit(
+        &mut self,
+        width: usize,
+        mut emit: impl FnMut(usize, Vec<u8>, Join, Option<Range<usize>>),
+    ) {
+        let mut offset = 0;
+        match &mut self.content {
+            Content::Markdown(body) => {
+                body.layout(width);
+                for line in &body.lines {
+                    for (n, bytes) in wrap_row(line.as_bytes(), width).into_iter().enumerate() {
+                        let cells = super::ansi::visible_width(&bytes);
+                        emit(
+                            offset,
+                            bytes,
+                            if n > 0 { Join::Adjacent } else { Join::Newline },
+                            None,
+                        );
+                        offset += cells.max(1);
+                    }
+                }
+            }
+            Content::Prompt(rows) => {
+                let mut paint = |row: &PromptRow| {
+                    let cells = row.cells();
+                    let len = cells.len();
+                    emit(
+                        offset,
+                        row.render(width).into_bytes(),
+                        row.join,
+                        Some(cells),
+                    );
+                    offset += len.max(1);
+                };
+                if width == self.original_width {
+                    rows.iter().for_each(paint);
+                    return;
+                }
+                for group in rows.chunk_by(|_, row| row.join == Join::Adjacent) {
+                    let head = &group[0];
+                    let text: String = group.iter().map(|row| row.text.as_str()).collect();
+                    for row in PromptRow::wrap(
+                        &text,
+                        width.saturating_sub(GUTTER),
+                        head.color,
+                        head.first,
+                        head.join,
+                    ) {
+                        paint(&row);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Markdown {
     fn layout(&mut self, width: usize) {
         if self.width == width {
             return;
@@ -58,19 +149,5 @@ impl Published {
         }
         self.width = width;
         self.lines = text.split('\n').map(str::to_owned).collect();
-    }
-
-    /// Keep the anchor relative to the same occurrence, even when its
-    /// physical line count changes. Only oversized tokens need a hard wrap.
-    pub fn visit(&mut self, width: usize, mut emit: impl FnMut(usize, Vec<u8>, bool)) {
-        self.layout(width);
-        let mut offset = 0;
-        for line in &self.lines {
-            for (n, bytes) in wrap_row(line.as_bytes(), width).into_iter().enumerate() {
-                let cells = super::ansi::visible_width(&bytes);
-                emit(offset, bytes, n > 0);
-                offset += cells.max(1);
-            }
-        }
     }
 }

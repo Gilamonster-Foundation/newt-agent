@@ -12,6 +12,107 @@ fn visible_text(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Commit through the real session archive. Dragging across a wrapped human
+/// prompt must copy only the submitted text, even when starting on its cue.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_prompt_drag_preserves_the_submitted_text_across_wraps() {
+    use crate::completed_spill::CompletedSpillArchive;
+    use crate::session_history::Submission;
+    let text = "find every worktree recursively. Group them by source | keep  both\n\n  ❯ literal";
+    let (mut screen, log) = screen_with_block(35, 24, 21, 3, &[], (0, 21));
+    let mut session = Session::new(true);
+    let archive = Arc::new(CompletedSpillArchive::default());
+    let history = archive.enable_history();
+    session.set_history(history.clone());
+    session.signal(Signal::Configure {
+        sticky: true,
+        header: Default::default(),
+        percent: 40,
+        preview: 0,
+        color: newt_core::ColorMode::Dark,
+    });
+    session.transition(Phase::Ready);
+    session.measure(35, 24, 3);
+    session.finished_lines();
+    assert_eq!(history.prompt(text, || true), Submission::Recorded);
+    screen.commit_session(&mut session, "test").unwrap();
+    let (_, ys) = screen.on_screen();
+    screen.pointer_down(0, ys[0]).unwrap();
+    screen.pointer_drag(34, screen.top - 1).unwrap();
+    assert_eq!(
+        screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy(text.into())
+    );
+    screen.pointer_down(34, screen.top - 1).unwrap();
+    screen.pointer_drag(0, ys[0]).unwrap();
+    assert!(log.text().contains("\x1b[3G\x1b[7mfind every"));
+    assert_eq!(
+        screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy(text.into())
+    );
+    for width in [34, 17, 28, 98] {
+        screen.read_page(1, width);
+        let page = &screen.scrollback.page;
+        assert!(visible_text(&page[0].1).starts_with("❯ find"));
+        let mut copied = String::new();
+        for (i, (_, row, join, _, authored)) in page.iter().enumerate() {
+            if i > 0 && *join == Join::Newline {
+                copied.push('\n');
+            }
+            if std::env::var_os("NO_COLOR").is_none()
+                && std::env::var("TERM").as_deref() != Ok("dumb")
+            {
+                assert!(String::from_utf8_lossy(row).contains("48;2;42;44;48"));
+            }
+            let cells = authored.clone().unwrap();
+            copied.extend(
+                visible_text(row)
+                    .chars()
+                    .skip(cells.start)
+                    .take(cells.len()),
+            );
+        }
+        assert_eq!(copied, text, "width {width}");
+    }
+}
+
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn prompt_selection_uses_editor_cells_and_preserves_literal_characters() {
+    use crate::completed_spill::CompletedSpillArchive;
+    use crate::session_history::Submission;
+    let (mut screen, _) = screen_with_block(102, 30, 27, 3, &[], (0, 27));
+    let mut session = Session::new(true);
+    let archive = Arc::new(CompletedSpillArchive::default());
+    let history = archive.enable_history();
+    session.set_history(history.clone());
+    session.signal(Signal::Configure {
+        sticky: true,
+        header: Default::default(),
+        percent: 40,
+        preview: 0,
+        color: newt_core::ColorMode::Mono,
+    });
+    session.transition(Phase::Ready);
+    session.measure(102, 30, 3);
+    session.finished_lines();
+    let text = "東 💻 cafe\u{301}\n  > | input  \n\nlast  ";
+    assert_eq!(history.prompt(text, || true), Submission::Recorded);
+    screen.commit_session(&mut session, "test").unwrap();
+    let (_, ys) = screen.on_screen();
+    let mut copy = |from, to, end| {
+        screen.pointer_down(from, ys[0]).unwrap();
+        screen.pointer_drag(to, end).unwrap();
+        screen.pointer_up().unwrap()
+    };
+    use pointer_on_screen::Release::Copy;
+    assert_eq!(copy(0, 101, *ys.last().unwrap()), Copy(text.into()));
+    assert_eq!(copy(0, 1, ys[0]), pointer_on_screen::Release::Nothing);
+    assert_eq!(copy(3, 6, ys[0]), Copy("東 💻".into()));
+    assert_eq!(copy(8, 11, ys[0]), Copy("cafe\u{301}".into()));
+}
+
 /// #3859. A report can be the first thing that needs the scrollbar.
 /// Fit its rules and wide cells to the actual content area on that frame.
 #[test]

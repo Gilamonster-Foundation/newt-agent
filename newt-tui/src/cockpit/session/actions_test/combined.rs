@@ -109,13 +109,18 @@ fn prompt_and_ready_editor_cover_their_full_color_roles_including_spaces() {
                 (0..50)
                     .map(|x| buf[(x, y)].symbol())
                     .collect::<String>()
-                    .starts_with(">    original  text")
+                    .starts_with(if mode.is_mono() {
+                        ">   original  text"
+                    } else {
+                        "❯   original  text"
+                    })
             })
             .unwrap();
         assert_eq!(buf[(49, y)].bg, bg);
-        assert!(buf[(0, y)]
-            .modifier
-            .contains(ratatui::style::Modifier::BOLD));
+        if !mode.is_mono() {
+            assert_eq!(buf[(0, y)].fg, crate::theme::color(crate::theme::Role::Dim));
+            assert_ne!(buf[(0, y)].fg, buf[(4, y)].fg);
+        }
     }
 }
 
@@ -136,19 +141,27 @@ fn plan_and_prompt_controls_respect_the_ascii_setting() {
         ledger.set_plan(&["first".into(), "next".into()]);
         let log = a.enable_history();
         log.prompt("one ▶\ntwo\nthree\nfour", || true);
+        let cue = if mode.is_mono() {
+            "> one ▶"
+        } else {
+            "❯ one ▶"
+        };
         let active = frame(&mut s, 80, 24);
         assert!(active.contains(&format!("{open} Plan 0/2")), "{active}");
-        assert!(
-            active.contains(more) && active.contains("| one ▶"),
-            "{active}"
-        );
+        assert!(active.contains(more) && active.contains(cue), "{active}");
         press(&mut s, KeyCode::F(7));
         press(&mut s, KeyCode::Left);
         let folded = frame(&mut s, 80, 24);
         assert!(folded.contains(&format!("{closed} Plan 0/2")), "{folded}");
         let history = s.finished_lines();
         assert_eq!(history.last().map(String::as_str), Some(more));
-        assert_eq!(history.iter().filter(|line| *line == "| one ▶").count(), 1);
+        assert_eq!(
+            history
+                .iter()
+                .filter(|line| newt_core::tty::width::strip_ansi(line).trim_end() == cue)
+                .count(),
+            1
+        );
         assert!(s.finished_lines().is_empty());
     }
 }

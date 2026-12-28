@@ -12,7 +12,7 @@ mod inspect;
 mod layout;
 #[cfg(test)]
 mod layout_test;
-mod paint;
+pub(super) mod paint;
 pub(crate) mod plan;
 #[cfg(test)]
 mod plan_test;

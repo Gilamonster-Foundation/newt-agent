@@ -1,10 +1,11 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
 use super::{paint, Address, ColorMode, Entry, Item, Runtime, HISTORY};
-use crate::cockpit::ansi::{clip_to_width, wrap_row};
+use crate::cockpit::ansi::{clip_to_width, Join};
 use crate::cockpit::documents::Published;
+use crate::cockpit::prompt::{PromptRow, GUTTER};
 use crate::session_history::{History, Row, Voice};
-use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
+use newtui::components::accordion::{Accordion, AccordionSpec, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
@@ -48,15 +49,28 @@ pub(in crate::cockpit) struct PromptTail {
 }
 
 impl PromptTail {
-    pub(in crate::cockpit) fn remaining(&self, width: usize) -> Option<Arc<[String]>> {
+    pub(in crate::cockpit) fn rows(&self, width: usize) -> Vec<PromptRow> {
+        self.remaining(width).unwrap_or_else(|| {
+            PromptRow::wrap("[prompt expired]", width, self.color, false, Join::Newline).collect()
+        })
+    }
+
+    pub(in crate::cockpit) fn remaining(&self, width: usize) -> Option<Vec<PromptRow>> {
         let lines = self.lines.upgrade()?;
         let mut rest = lines.get(self.line..)?.iter();
         let first = rest.next()?.get(self.byte..)?;
         Some(
             std::iter::once(first)
                 .chain(rest.map(String::as_str))
-                .flat_map(|line| wrap_row(line.as_bytes(), width))
-                .map(|row| String::from_utf8_lossy(&row).into_owned())
+                .enumerate()
+                .flat_map(|(i, line)| {
+                    let join = if i == 0 && self.byte != 0 {
+                        Join::Adjacent
+                    } else {
+                        Join::Newline
+                    };
+                    PromptRow::wrap(line, width, self.color, false, join)
+                })
                 .collect(),
         )
     }
@@ -81,7 +95,17 @@ impl Body {
                 wrap(&mut starts, 0, command, width);
             }
             for (i, line) in row.lines.iter().enumerate() {
-                wrap(&mut starts, i + 1 + row.omitted, line, width);
+                let n = i + 1 + row.omitted;
+                if row.voice == Some(Voice::Human) {
+                    let mut byte = 0;
+                    for (_, part) in crate::rich_input::geometry::wrap_segments(line, width, width)
+                    {
+                        starts.push(Position(n, byte));
+                        byte += part.len();
+                    }
+                } else {
+                    wrap(&mut starts, n, line, width);
+                }
             }
         }
         Self { row, width, starts }
@@ -100,8 +124,7 @@ impl Body {
             .filter(|p| p.0 == n)
             .map_or(line.len(), |p| p.1);
         let mark = match (self.row.voice, index) {
-            (Some(Voice::Human), _) if self.starts.len() > 1 => "| ",
-            (Some(Voice::Human), 0) => ">  ",
+            (Some(Voice::Human), _) => "",
             (Some(Voice::Assistant), 0) => "*  ",
             (None, _) if n == 0 && start == 0 => " $ ",
             _ => " | ",
@@ -112,6 +135,19 @@ impl Body {
             ""
         };
         Some(format!("{mark}{truncated}{}", line.get(start..end)?))
+    }
+
+    fn prompt(&self, index: usize, color: ColorMode) -> Option<PromptRow> {
+        Some(PromptRow {
+            text: self.text(index)?,
+            join: if self.starts[index].1 == 0 {
+                Join::Newline
+            } else {
+                Join::Adjacent
+            },
+            first: index == 0,
+            color,
+        })
     }
 
     fn item(&self) -> Entry {
@@ -129,20 +165,14 @@ impl Body {
         }
     }
 
-    fn display(&self, line: usize, window: &EntryWindow, color: ColorMode) -> Option<String> {
-        if window
-            .disclosure(0, 0, |_| 0)
-            .is_some_and(|d| d.row == line)
-        {
-            let more = if color.is_mono() {
-                "> more..."
-            } else {
-                "▸ more..."
-            };
-            let bytes = clip_to_width(more.as_bytes(), self.width + 3);
-            return Some(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        self.text(line)
+    fn more(&self, color: ColorMode) -> String {
+        let more = if color.is_mono() {
+            "> more..."
+        } else {
+            "▸ more..."
+        };
+        let bytes = clip_to_width(more.as_bytes(), self.width + GUTTER);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     // Native scrollback receives the original preview exactly once. A
@@ -152,7 +182,7 @@ impl Body {
         preview_rows: u16,
         color: ColorMode,
         out: &mut Vec<String>,
-        handles: &mut Vec<(usize, Disclosure)>,
+        actions: &mut Actions,
     ) {
         let Entry::Authored(item) = self.item() else {
             return;
@@ -166,10 +196,22 @@ impl Body {
         list.refresh_entries([(item, Presentation::Authored { preview_rows })])
             .expect("one prompt");
         if let Some(window) = list.entry_window(&self.row.id) {
-            if let Some(d) = window.disclosure(0, 0, |_| 0) {
+            let disclosure = window.disclosure(0, 0, |_| 0);
+            let rows: Vec<_> = window
+                .rows
+                .clone()
+                .take_while(|i| disclosure.as_ref().is_none_or(|d| d.row != *i))
+                .filter_map(|i| self.prompt(i, color))
+                .collect();
+            if !rows.is_empty() {
+                actions
+                    .documents
+                    .push(Published::prompt(rows, self.width + GUTTER, out));
+            }
+            if let Some(d) = disclosure {
                 let Position(line, byte) = self.starts[d.row];
-                handles.push((
-                    out.len() + d.row,
+                actions.disclosures.push((
+                    out.len(),
                     Disclosure::Prompt(PromptTail {
                         color,
                         id: self.row.id.clone(),
@@ -178,13 +220,8 @@ impl Body {
                         byte,
                     }),
                 ));
+                out.push(self.more(color));
             }
-            out.extend(
-                window
-                    .rows
-                    .clone()
-                    .filter_map(|i| self.display(i, &window, color)),
-            );
         }
     }
 }
@@ -269,9 +306,19 @@ impl Actions {
         line: usize,
         list: &Accordion,
         color: ColorMode,
-    ) -> Option<(String, Option<Voice>)> {
+    ) -> Option<(ratatui::text::Line<'static>, Option<Voice>)> {
         let body = self.visible.get(index.checked_sub(1)?)?;
-        let text = body.display(line, &list.entry_window(&body.row.id)?, color)?;
+        let window = list.entry_window(&body.row.id)?;
+        let text = if window
+            .disclosure(0, 0, |_| 0)
+            .is_some_and(|d| d.row == line)
+        {
+            body.more(color).into()
+        } else if body.row.voice == Some(Voice::Human) {
+            body.prompt(line, color)?.into_line()
+        } else {
+            body.text(line)?.into()
+        };
         Some((text, body.row.voice))
     }
 
@@ -299,7 +346,7 @@ impl Actions {
                 }
             }
             if row.voice == Some(Voice::Human) {
-                Body::measure(row, width, true).publish(preview, color, out, &mut self.disclosures);
+                Body::measure(row, width, true).publish(preview, color, out, self);
             } else if row.decision {
                 self.disclosures
                     .push((out.len(), Disclosure::Decision(row.id)));

@@ -931,7 +931,7 @@ pub(crate) fn rich_prompts_case() {
             let page = &p.screen.scrollback.page;
             return (
                 page.iter()
-                    .map(|(_, row, _, _)| String::from_utf8_lossy(row))
+                    .map(|(_, row, ..)| String::from_utf8_lossy(row))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 page.iter().map(|p| p.0).collect::<Vec<_>>(),
@@ -949,7 +949,7 @@ pub(crate) fn rich_prompts_case() {
     };
     let (preview, ys) = visible(&mut p);
     assert!(p.screen.inspection.is_none());
-    assert!(preview.contains("| one\n| two\n▸ more..."), "{preview}");
+    assert!(preview.contains("❯ one\n  two\n▸ more..."), "{preview}");
     let click_at = |p: &mut Presenter, text: &str, ys: &[u16], label: &str| {
         let i = text
             .lines()
@@ -969,7 +969,7 @@ pub(crate) fn rich_prompts_case() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        quote.contains("| one\n| two\n| three\n| four\n▾ less..."),
+        quote.contains("❯ one\n  two\n  three\n  four\n▾ less..."),
         "{quote}"
     );
     let less = expanded
@@ -985,7 +985,7 @@ pub(crate) fn rich_prompts_case() {
         "folding left rows below the footer"
     );
     assert!(
-        folded.contains("▸ more...") && !folded.contains("| four"),
+        folded.contains("▸ more...") && !folded.contains("  four"),
         "{folded}"
     );
     assert_eq!(folded.matches("reply underneath").count(), 1);
@@ -999,12 +999,23 @@ pub(crate) fn rich_prompts_case() {
     let (preview, ys) = visible(&mut p);
     let (expanded, ys) = click_at(&mut p, &preview, &ys, "▸ more...");
     assert!(
-        expanded.contains("| three\n| four\n▾ less..."),
+        expanded.contains("  three\n  four\n▾ less..."),
         "{expanded}"
+    );
+    // Ground the prompt drag test in the real reader, across a disclosure.
+    let first = expanded
+        .lines()
+        .position(|row| row.starts_with("❯ one"))
+        .unwrap();
+    p.screen.pointer_down(6, ys[first + 3]).unwrap();
+    p.screen.pointer_drag(0, ys[first]).unwrap();
+    assert_eq!(
+        p.screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy("one\ntwo\nthree\nfour".into())
     );
     let (folded, _) = click_at(&mut p, &expanded, &ys, "▾ less");
     assert!(
-        folded.contains("reply underneath") && !folded.contains("| four"),
+        folded.contains("reply underneath") && !folded.contains("  four"),
         "{folded}"
     );
     assert!(
@@ -1109,7 +1120,7 @@ pub(crate) fn rich_prompts_case() {
         keys(&mut p, b"\x1b[<64;15;11M");
         let (text, ys) = visible(&mut p);
         assert!(!p.mouse_handed_back, "Docked sent the wheel to the host");
-        if text.matches("| same\n| same\n> more...").count() != 2 {
+        if text.matches("> same\n  same\n> more...").count() != 2 {
             continue;
         }
         let row = text
@@ -1123,10 +1134,10 @@ pub(crate) fn rich_prompts_case() {
         assert!(tty.painted()[start..].contains("48;5;237"));
         keys(&mut p, format!("\x1b[<0;4;{y}M\x1b[<0;4;{y}m").as_bytes());
         let (open, ys) = visible(&mut p);
-        assert!(open.contains("| earlier\nv less..."), "{open}");
-        assert!(!open.contains("| later"), "{open}");
+        assert!(open.contains("  earlier\nv less..."), "{open}");
+        assert!(!open.contains("  later"), "{open}");
         let (closed, _) = click_at(&mut p, &open, &ys, "v less...");
-        assert!(!closed.contains("| earlier"), "{closed}");
+        assert!(!closed.contains("  earlier"), "{closed}");
         seen = true;
         break;
     }

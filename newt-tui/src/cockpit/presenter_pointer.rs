@@ -58,6 +58,36 @@ struct OnScreen {
     y: u16,
     bytes: Row,
     join: Join,
+    /// Only for rows the session identified as a submitted prompt.
+    authored: Option<std::ops::Range<usize>>,
+}
+
+impl OnScreen {
+    /// Selection endpoints are inclusive cells. Match the editor at both
+    /// edges of a wide glyph and keep combining marks with their base.
+    fn selection(&self, from: Cell, to: Cell) -> (String, std::ops::Range<usize>) {
+        use crate::rich_input::geometry::cell_offset;
+        let text: String = plain_cells(&self.bytes)
+            .into_iter()
+            .map(|(ch, _)| ch)
+            .collect();
+        let mut start = if self.y == from.row {
+            usize::from(from.col)
+        } else {
+            0
+        };
+        let mut end = if self.y == to.row {
+            usize::from(to.col) + 1
+        } else {
+            usize::MAX
+        };
+        if let Some(cells) = &self.authored {
+            start = start.max(cells.start);
+            end = end.min(cells.end);
+        }
+        let bytes = cell_offset(&text, start, false)..cell_offset(&text, end.max(start), true);
+        (text, bytes)
+    }
 }
 
 impl<W: Write> Screen<W> {
@@ -68,23 +98,37 @@ impl<W: Write> Screen<W> {
                 .scrollback
                 .page
                 .iter()
-                .map(|(y, bytes, continues, _)| OnScreen {
+                .map(|(y, bytes, continues, _, authored)| OnScreen {
                     y: *y,
                     bytes: bytes.clone(),
                     join: *continues,
+                    authored: authored.clone(),
                 })
                 .collect();
         }
         let (first, ys) = self.on_screen();
         let cols = usize::from(self.cols);
         let mut out = Vec::new();
-        for (row, y) in self.tail.range(first..).zip(ys) {
+        for (i, (row, y)) in self.tail.range(first..).zip(ys).enumerate() {
+            let prompt = self.prompt_at(self.tail_base + (first + i) as u64);
+            let mut offset = 0;
             for (n, bytes) in wrap_row(row, cols).into_iter().enumerate() {
+                let width = crate::cockpit::ansi::visible_width(&bytes);
+                let authored = prompt.map(|row| {
+                    let range = row.cells();
+                    range.start.saturating_sub(offset)..range.end.saturating_sub(offset).min(width)
+                });
                 out.push(OnScreen {
                     y: y + n as u16,
                     bytes,
-                    join: if n > 0 { Join::Adjacent } else { Join::Newline },
+                    join: if n > 0 {
+                        Join::Adjacent
+                    } else {
+                        prompt.map_or(Join::Newline, |row| row.join)
+                    },
+                    authored,
                 });
+                offset += width;
             }
         }
         out
@@ -174,7 +218,31 @@ impl<W: Write> Screen<W> {
             .transcript_rows()
             .into_iter()
             .filter(|line| (from.row..=to.row).contains(&line.y))
-            .map(|line| (line.y, selected(&line.bytes, span(&line, from, to))))
+            .map(|line| {
+                let (text, range) = line.selection(from, to);
+                let bytes = if line.authored.is_some() {
+                    // Preserve the background and chevron outside the drag.
+                    // Fill through soft wraps and blank rows, leaving the rail alone.
+                    let start = newt_core::tty::str_width(&text[..range.start]);
+                    let mut mark = text[range].to_owned();
+                    if line.y < to.row {
+                        let right = usize::from(self.cols)
+                            .saturating_sub(if self.open.is_empty() { 1 } else { 2 });
+                        let pad = right.saturating_sub(start + newt_core::tty::str_width(&mark));
+                        mark.extend(std::iter::repeat_n(' ', pad));
+                    }
+                    let mut row = line.bytes;
+                    if !mark.is_empty() {
+                        row.extend_from_slice(
+                            format!("\x1b[{}G\x1b[7m{mark}", start + 1).as_bytes(),
+                        );
+                    }
+                    row
+                } else {
+                    selected(&text, range)
+                };
+                (line.y, bytes)
+            })
             .collect();
         self.highlight(rows)
     }
@@ -190,6 +258,7 @@ impl<W: Write> Screen<W> {
         };
         let (from, to) = (press.min(head), press.max(head));
         let mut text = String::new();
+        let mut authored = false;
         for line in self.transcript_rows() {
             if !(from.row..=to.row).contains(&line.y) {
                 continue;
@@ -197,21 +266,22 @@ impl<W: Write> Screen<W> {
             if line.y > from.row {
                 match line.join {
                     Join::Newline => {
-                        text.truncate(text.trim_end_matches(' ').len());
+                        if !authored {
+                            text.truncate(text.trim_end_matches(' ').len());
+                        }
                         text.push('\n');
                     }
                     Join::Space => text.push(' '),
                     Join::Adjacent => {}
                 }
             }
-            let (start, end) = span(&line, from, to);
-            text.extend(
-                columns(&line.bytes)
-                    .filter(|(col, _)| (start..=end).contains(col))
-                    .map(|(_, ch)| ch),
-            );
+            authored = line.authored.is_some();
+            let (row, range) = line.selection(from, to);
+            text.push_str(&row[range]);
         }
-        text.truncate(text.trim_end_matches(' ').len());
+        if !authored {
+            text.truncate(text.trim_end_matches(' ').len());
+        }
         self.moved_cursor()?;
         Ok(if text.is_empty() {
             Release::Nothing
@@ -219,25 +289,6 @@ impl<W: Write> Screen<W> {
             Release::Copy(text)
         })
     }
-}
-
-/// The first and last selected columns of `line`, for a selection that runs
-/// from `from` to `to` inclusive.
-fn span(line: &OnScreen, from: Cell, to: Cell) -> (usize, usize) {
-    let start = if line.y == from.row { from.col } else { 0 };
-    let end = if line.y == to.row { to.col } else { u16::MAX };
-    (usize::from(start), usize::from(end))
-}
-
-/// Each character of a row with the screen column it starts at.
-fn columns(row: &[u8]) -> impl Iterator<Item = (usize, char)> {
-    plain_cells(row)
-        .into_iter()
-        .scan(0usize, |col, (ch, width)| {
-            let at = *col;
-            *col += width;
-            Some((at, ch))
-        })
 }
 
 /// A row as it shows under the pointer: its text on the hover background,
@@ -251,19 +302,15 @@ fn hovered(row: &[u8], cols: usize) -> Row {
     out
 }
 
-/// A row with columns `start..=end` in reverse video.
-fn selected(row: &[u8], (start, end): (usize, usize)) -> Row {
-    let mut out = Vec::new();
-    let mut inside = false;
-    for (col, ch) in columns(row) {
-        let now = (start..=end).contains(&col);
-        if now != inside {
-            out.extend_from_slice(if now { SELECTED } else { UNSELECTED });
-            inside = now;
-        }
-        let mut buf = [0u8; 4];
-        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+/// A plain transcript row with the selected bytes in reverse video.
+fn selected(text: &str, range: std::ops::Range<usize>) -> Row {
+    let mut out = text.as_bytes()[..range.start].to_vec();
+    if !range.is_empty() {
+        out.extend_from_slice(SELECTED);
+        out.extend_from_slice(&text.as_bytes()[range.clone()]);
+        out.extend_from_slice(UNSELECTED);
     }
+    out.extend_from_slice(&text.as_bytes()[range.end..]);
     out
 }
 
@@ -453,7 +500,7 @@ mod tests {
     #[test]
     fn a_selection_is_reverse_video_over_its_columns_only() {
         assert_eq!(
-            selected("a你bc".as_bytes(), (1, 3)),
+            selected("a你bc", 1..5),
             "a\u{1b}[7m你b\u{1b}[27mc".as_bytes().to_vec()
         );
     }

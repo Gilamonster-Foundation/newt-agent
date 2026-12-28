@@ -569,10 +569,15 @@ draft only after the session, queue or selected member accepts it. A failed
 handoff leaves it editable. **End** in the editor remains an editing key.
 
 With the default live spill feature, **F6** also visits conversation
-landmarks. A **>** marks a short prompt and **\*** marks Newt's reply. The
-default preview of a long prompt shows two lines and a separate
-**▸ more...** row. Each multiline row starts with `| `. Click to read the
-rest. Use **▾ less...** below the text to fold it. The presenter binds a
+landmarks. A submitted prompt keeps the editor background and starts
+with one dim **❯** (**>** in ASCII mode). **\*** marks Newt's reply.
+Drag across a prompt with Newt's mouse capture on to copy its displayed
+text. Soft wraps disappear on copy. Entered line breaks and spaces remain,
+and the chevron and layout padding stay out of the selection.
+
+The default preview of a long prompt shows two lines and a separate
+**▸ more...** row. Click to read the rest. Use **▾ less...** below the
+text to fold it. The presenter binds a
 disclosure to the retained occurrence when it writes the preview. Matching
 words in a reply cannot create a control. In history, **Right** opens the
 retained text, **Left** restores its preview and the page keys scroll.

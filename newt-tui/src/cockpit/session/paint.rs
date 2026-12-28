@@ -28,7 +28,7 @@ fn disclosure(mode: ColorMode, state: FoldState) -> char {
     }
 }
 
-pub(super) fn input_style(color: ColorMode) -> Style {
+pub(in crate::cockpit) fn input_style(color: ColorMode) -> Style {
     match color {
         ColorMode::Light => Style::default()
             .bg(Color::Rgb(247, 245, 240))
@@ -69,7 +69,7 @@ impl Session {
             .enumerate()
         {
             let position = inline.history.y - area.y + i as u16;
-            let (text, style) = match row {
+            let (text, style): (ratatui::text::Line<'_>, Style) = match row {
                 FoldRow::Header {
                     item,
                     selected,
@@ -93,13 +93,13 @@ impl Session {
                     } else {
                         Style::default()
                     };
-                    (text, style)
+                    (text.into(), style)
                 }
                 FoldRow::Body { item: 0, line, .. } => {
                     let Some((_, text)) = self.preamble.rows.get(line) else {
                         continue;
                     };
-                    (format!(" | {text}"), Style::default())
+                    (format!(" | {text}").into(), Style::default())
                 }
                 #[cfg(feature = "live-spill")]
                 FoldRow::Body { item, line, .. } => {
@@ -109,7 +109,7 @@ impl Session {
                         continue;
                     };
                     let mut style = match voice {
-                        Some(Voice::Human) => input_style(self.color).add_modifier(Modifier::BOLD),
+                        Some(Voice::Human) => input_style(self.color),
                         Some(Voice::Assistant) => Style::default().add_modifier(Modifier::ITALIC),
                         None => Style::default(),
                     };

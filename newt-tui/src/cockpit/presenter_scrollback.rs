@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::cockpit::ansi::Join;
-use crate::cockpit::{folds::Window, session::Disclosure};
+use crate::cockpit::{
+    folds::{Lines, Window},
+    prompt::GUTTER,
+    session::Disclosure,
+};
 use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use newtui::interface::scrollbar::{Axis, Part, Scrollbar, Symbols};
@@ -13,6 +17,9 @@ const SYMBOLS: Symbols = Symbols {
     track: SCROLL_TRACK,
     thumb: SCROLL_THUMB,
 };
+
+// Preserve the authored cell range independently of the ANSI styling.
+type PageRow = (u16, Row, Join, u64, Option<std::ops::Range<usize>>);
 
 #[derive(Default)]
 pub(super) struct Scrollback {
@@ -40,7 +47,7 @@ pub(super) struct Scrollback {
     // navigation turns it into a reading position that survives folding.
     expanded_from_live: bool,
     pub(super) targets: Vec<(u16, u64)>,
-    pub(super) page: Vec<(u16, Row, Join, u64)>,
+    pub(super) page: Vec<PageRow>,
     /// Rows at the foot of the window lent to a blocking dialog, as of this
     /// paint ([`Session::lent`]). The page ends above them.
     pub(super) lent: u16,
@@ -255,7 +262,7 @@ impl<W: Write> Screen<W> {
         // Keep at most one page, even if a narrow pane wraps a long reply
         // into thousands of lines. Until the anchor passes, keep a rolling
         // suffix so the last page can still be filled after a resize.
-        let mut emit = |position, bytes, continues, target| {
+        let mut emit = |position, bytes, continues, target, cells| {
             if anchor.is_some_and(|at| position <= at) {
                 requested = Some(total);
             }
@@ -263,13 +270,13 @@ impl<W: Write> Screen<W> {
                 if lines.len() == height {
                     lines.pop_front();
                 }
-                lines.push_back((position, bytes, continues, target));
+                lines.push_back((position, bytes, continues, target, cells));
             }
             total += 1;
         };
         if base > 0 {
             let note = clip_to_width(b"Earlier rows expired - F8 transcript", width);
-            emit((base - 1, 0), note, Join::Newline, false);
+            emit((base - 1, 0), note, Join::Newline, false, None);
         }
         let mut skip_to = base;
         let mut documents = self.scrollback.documents.iter_mut().peekable();
@@ -280,17 +287,8 @@ impl<W: Write> Screen<W> {
             }
             if let Some(document) = documents.next_if(|doc| doc.start == at) {
                 skip_to = at + document.count as u64;
-                document.visit(width, |offset, bytes, continues| {
-                    emit(
-                        (at, offset),
-                        bytes,
-                        if continues {
-                            Join::Adjacent
-                        } else {
-                            Join::Newline
-                        },
-                        false,
-                    );
+                document.visit(width, |offset, bytes, join, cells| {
+                    emit((at, offset), bytes, join, false, cells);
                 });
                 continue;
             }
@@ -302,19 +300,29 @@ impl<W: Write> Screen<W> {
             if let Some(Disclosure::Prompt(prompt)) =
                 entry.filter(|_| self.scrollback.expanded == Some(at))
             {
-                let rest = prompt
-                    .remaining(width.saturating_sub(5).max(1))
-                    .unwrap_or_else(|| Arc::from(["[prompt expired]".to_owned()]));
+                let rest = prompt.rows(width.saturating_sub(GUTTER));
                 let len = rest.len();
-                let body = Window::prompt(rest, len, prompt.color).rows(width, false);
-                let last = body.len() - 1;
-                for (n, bytes) in body.into_iter().enumerate() {
-                    emit((at, n), bytes, Join::Newline, n == last);
+                let window = Window::new(Lines::Prompt(rest), len);
+                for (n, bytes) in window.rows(width, false).into_iter().enumerate() {
+                    let line = window.prompt_at(n);
+                    emit(
+                        (at, n),
+                        bytes,
+                        line.map_or(Join::Newline, |r| r.join),
+                        n == len,
+                        line.map(|r| r.cells()),
+                    );
                 }
                 continue;
             }
             crate::cockpit::ansi::visit_wrapped_row(row, width, |column, bytes, join| {
-                emit((at, column), bytes, join, column == 0 && entry.is_some());
+                emit(
+                    (at, column),
+                    bytes,
+                    join,
+                    column == 0 && entry.is_some(),
+                    None,
+                );
             });
         }
         let end = total.saturating_sub(height);
@@ -340,11 +348,11 @@ impl<W: Write> Screen<W> {
         } else {
             start
         };
-        for (y, ((at, _), row, continues, target)) in (first..foot).zip(lines) {
+        for (y, ((at, _), row, continues, target, cells)) in (first..foot).zip(lines) {
             if target {
                 r.targets.push((y, at));
             }
-            r.page.push((y, row, continues, at));
+            r.page.push((y, row, continues, at, cells));
         }
         r.bar = Scrollbar::new(
             Axis::Vertical,
@@ -389,7 +397,7 @@ impl<W: Write> Screen<W> {
             // those highlights alone while the page has not moved.
             if refresh {
                 queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
-                if let Some((_, text, _, _)) = self.scrollback.page.iter().find(|p| p.0 == y) {
+                if let Some((_, text, ..)) = self.scrollback.page.iter().find(|p| p.0 == y) {
                     buf.extend(text);
                     buf.extend_from_slice(b"\x1b[0m");
                 }

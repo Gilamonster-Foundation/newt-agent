@@ -1365,7 +1365,7 @@ fn plan_insert(top: u16, block_h: u16, rows: u16, k: u16) -> InsertPlan {
 
 /// A ratatui line as raw ANSI: the echoed `[stamp]` / `› body` / note rows
 /// the editor commits. Foreground colour, bold and dim are all these use.
-fn line_to_ansi(line: &Line<'_>) -> io::Result<Row> {
+pub(super) fn line_to_ansi(line: &Line<'_>) -> io::Result<Row> {
     let mut out = Vec::new();
     for span in &line.spans {
         if let Some(fg) = span.style.fg {
