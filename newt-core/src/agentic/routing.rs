@@ -281,46 +281,6 @@ fn shell_assignment_allowed(name: &str, value: &str, loaders: &[String]) -> bool
                 .any(|loader| loader.eq_ignore_ascii_case(name)))
 }
 
-/// The shell evaluates its own assignments after the build request has
-/// installed its grants. Admit only prefixes whose targets are known, and
-/// require declaration builtins to preserve those same grants at every stage.
-#[cfg(feature = "confine")]
-pub(super) fn preserves_build_environment(source: &str) -> bool {
-    let loaders = loader_variables();
-    let Ok(inspection) = inspect_shell(source) else {
-        return false;
-    };
-    inspection.constructs.is_empty()
-        && inspection.commands.iter().all(|stage| {
-            let mut safe = true;
-            let mut check =
-                |name: &str, value: &str| safe &= shell_assignment_allowed(name, value, &loaders);
-            let (body, literal) = build_assignments(&stage.source, &mut check);
-            if !literal {
-                return false;
-            }
-            let Some(program) = stage.program.as_deref() else {
-                return body.is_empty() && safe;
-            };
-            if !stage
-                .argv
-                .first()
-                .is_some_and(|word| body.starts_with(word))
-            {
-                return false;
-            }
-            match program {
-                "export" => {
-                    let (tail, literal) = build_assignments(word(body).1, &mut check);
-                    literal && tail.is_empty() && safe
-                }
-                "unset" | "declare" | "typeset" | "readonly" | "local" | "read" | "readarray"
-                | "mapfile" | "getopts" | "let" => false,
-                _ => safe,
-            }
-        })
-}
-
 /// When the inspector rejects a dispatcher, establish a single, literal
 /// non-build program after the wrapper. This can only retain ordinary Exec.
 /// Never pass the probe or its words to a build selector or executor.
@@ -541,12 +501,12 @@ impl RouteTable {
             args,
         } = self.classify_after_cd(cargo)
         else {
-            let loaders = loader_variables();
-            if env.iter().all(|(name, value)| match value {
-                Some(value) => shell_assignment_allowed(name, value, &loaders),
-                None => !crate::confined_exec::is_build_env_pin(name),
-            }) && cargo_shell_fallback(cargo_command)
-            {
+            // Brush restores build pins at spawn, so the shell cannot
+            // honor an explicit unset. Keep ordinary assignments on that path.
+            let unsets_pin = env.iter().any(|(name, value)| {
+                value.is_none() && crate::confined_exec::is_build_env_pin(name)
+            });
+            if !unsets_pin && cargo_shell_fallback(cargo_command) {
                 return Ok(None);
             }
             return Err(WRAPPED_BUILD_REFUSAL);
@@ -2935,3 +2895,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-27

@@ -869,6 +869,15 @@ fn issue_3675_no_build_authority_for_extra_programs() {
     ]);
 }
 
+/// #3778: shell fallback lost the #3675 refusal for unsetting a build pin.
+/// Cover every reserved name, including tool homes absent on this host.
+#[test]
+fn issue_3778_cargo_shell_fallback_refuses_unsetting_build_pins() {
+    for name in crate::confined_exec::BUILD_ENV_PINS {
+        assert_build_refusals(&[&format!("env -u {name} cargo run")]);
+    }
+}
+
 /// #3778: a Build grant already lets a build script run any code, so an
 /// environment variable is not a reason to refuse a command. The #3741 and
 /// #3774 allow-list refused these.
@@ -1376,4 +1385,4 @@ fn toolchain_evidence_survives_timeout_trimming_and_forged_child_text() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:45 EST | Date: 2026-12-27
