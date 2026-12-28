@@ -1030,8 +1030,8 @@ pub(crate) fn tools_token(exposure: &newt_core::ToolExposureConfig) -> String {
 
 /// Parse a `/settings tools` value into an allow list: `all` → `None`, `pi`
 /// → the preset, otherwise a comma/space-separated list of tool names. Every
-/// built-in name is checked against the catalog; an MCP `server__tool` name
-/// is taken as written, since the catalog cannot know it.
+/// built-in name is checked against the catalog. User tools follow their
+/// declaration grammar. MCP names come from the configured servers.
 fn parse_tools_token(value: &str) -> Result<Option<Vec<String>>, String> {
     match crate::prompt::strip_one_quote_pair(value).trim() {
         "" => Err("no tools given — use `none` for no tools or `all` to clear the list".into()),
@@ -1057,7 +1057,11 @@ fn parse_tools_token(value: &str) -> Result<Option<Vec<String>>, String> {
             let unknown: Vec<&str> = names
                 .iter()
                 .map(String::as_str)
-                .filter(|n| !n.contains("__") && !known.contains(n))
+                .filter(|n| {
+                    !n.contains("__")
+                        && !known.contains(n)
+                        && !newt_core::agentic::user_tools::is_user_tool_name(n)
+                })
                 .collect();
             if unknown.is_empty() {
                 Ok(Some(names))
@@ -2666,6 +2670,28 @@ mod tests {
         newt_core::process_env::remove_var("NEWT_PREFIX_KEY");
     }
 
+    /// #2955. The names required for a reviewed tool must survive a typed
+    /// save, even before its definition exists. A typo leaves the list intact.
+    #[test]
+    fn reviewed_tool_names_roundtrip_in_settings() {
+        let _guard = settings_guard();
+        let token = "write_file,spawn_agent,user_sample_lines,user_Count-2";
+        apply(Field::Tools, token).unwrap();
+        let saved = || tools_token(&effective_exposure());
+        assert_eq!(saved(), token);
+        for invalid in [
+            "spawn_agnt",
+            "user_",
+            "user_0bad",
+            "user_bad.name",
+            "user_bad/path",
+            &format!("user_{}", "a".repeat(60)),
+        ] {
+            assert!(apply(Field::Tools, invalid).is_err(), "{invalid}");
+            assert_eq!(saved(), token);
+        }
+    }
+
     /// #2932: `/settings tools` and `/settings read-only` persist to
     /// `[tool_exposure]` through the config seam (no real file), take the
     /// `pi` preset and the `all` release, validate names against the catalog
@@ -3689,4 +3715,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27

@@ -369,6 +369,29 @@ mod tests {
         );
     }
 
+    /// #2955. Editing another entry in the checklist used to fail on a
+    /// reviewed tool already present in the saved list.
+    #[test]
+    fn reviewed_tool_names_survive_checklist_edits() {
+        use crate::settings_form::{apply_and_record, effective_exposure, tools_token, Field};
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        let mut panel = ToolsPanel::new(&ToolExposureConfig {
+            allow_list: Some(vec![
+                "spawn_agent".into(),
+                "user_sample_lines".into(),
+                "github__search".into(),
+            ]),
+            ..Default::default()
+        });
+        for key in [Key::Char('G'), Key::Char(' '), Key::Enter] {
+            panel.key(key);
+        }
+        let token = panel.take_choice().unwrap().tools.unwrap();
+        assert_eq!(token, "spawn_agent,user_sample_lines");
+        apply_and_record(Field::Tools, &token, "panel").unwrap();
+        assert_eq!(tools_token(&effective_exposure()), token);
+    }
+
     /// An allow list that names a tool the catalog does not know (an MCP
     /// `server__tool`) is shown and kept, never silently dropped on save.
     #[test]
@@ -394,3 +417,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27
