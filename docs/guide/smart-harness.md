@@ -153,13 +153,12 @@ descriptors and refuses symlinks in model-supplied relative paths, including
 in-tree links. Stable operator root aliases such as `/var` remain supported.
 Shrink checks and artifact capture use the same filesystem boundary.
 
-This enables macOS filesystem confinement; it does not certify deputy-complete
-network isolation. The current Bridle 0.8.0-rc.5 integration, including its
-temporary workspace patches, refuses restricted macOS network authority,
-including `net:none`, because that evidence remains incomplete. Confined
-commands on macOS currently require explicit operator network-all authority;
-see the [trusted configuration example](full-access.md). This preserves the
-filesystem fence and does not implement the proposed network-monitor controls.
+On macOS, the filesystem and network grants are independent. A confined
+build can run with an empty network grant even when the session has access
+to selected hosts. See [workspace permissions](full-access.md) for setup.
+This checks the build child's grant. It does not establish isolation from
+every service that could act on the child's behalf.
+
 Seatbelt also permits filesystem metadata discovery outside content-read grants;
 its content boundary is not total filesystem non-observability.
 Local MCP processes are checked against the frame boundary before they start;
@@ -234,4 +233,4 @@ the exact retained request bytes before writing any output. CLI replay uses
 the store's default 64 MiB per-record cap. For a session configured above that
 cap, use the Rust or Python session API with the same explicit configuration.
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:44 EST | Date: 2026-12-27
