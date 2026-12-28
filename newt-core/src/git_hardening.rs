@@ -2453,11 +2453,9 @@ mod own_gitdir_grant_tests {
             );
         }
 
-        // The grant is real enough for a real (unconfined, this is a plain
-        // subprocess — not the kernel fence) `git add` to succeed; the
-        // confined-shell proof of the FULL commit-ref-move mechanism is
-        // `newt-core::agentic::tools_tests::helper_git_shell_grant`'s
-        // `confined_shell_git_commit_succeeds_in_a_linked_worktree_on_a_non_default_branch`.
+        // This plain Git invocation checks staging. The native kernel fixture
+        // in tests/native_git_broker_pipeline/governed_commits.rs also checks
+        // that a governed commit reaches the task ref and reattaches HEAD.
         git(&wt, &["add", "f.txt"]);
     }
 
@@ -2511,11 +2509,8 @@ mod own_gitdir_grant_tests {
         assert!(!grant.read.is_empty(), "detached HEAD still gets read");
     }
 
-    /// The detach/advance/reattach cycle, driven directly (real unconfined
-    /// git — the confined-kernel-fence proof of the whole thing lives in
-    /// `helper_git_shell_grant`'s `confined_shell_git_commit_succeeds_…`).
-    /// Mirrors exactly what `agentic::tools`'s `run_command` arm does around
-    /// the confined dispatch.
+    /// Exercise detach, advance and reattach directly with unconfined Git.
+    /// The native broker's --governed-commits case covers the full dispatch.
     #[test]
     fn detach_advance_reattach_publishes_a_commit_made_on_detached_head() {
         let root = tempfile::tempdir().unwrap();
@@ -3897,4 +3892,4 @@ mod session_grants_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:09 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27
