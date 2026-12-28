@@ -100,10 +100,10 @@ approvals.
   encryption keys, or permit policy/configuration/executable modification.
   Parent-directory and alias overlaps are checked. Explicit Build requests are
   also checked against their calibrated toolchain and scratch scope.
-- Build/test/format commands can still require Build approval. Networking stays
-  separately configured; on macOS the current backend needs explicit network-all
-  permission for confined commands. Destination rules and a network monitoring
-  console remain [planned work](../design/network-console.md).
+- Builds, tests and formatting can still require Build approval. Configure
+  networking separately. On macOS, run Newt as a non-root user for
+  [offline builds](full-access.md). The
+  [network console](../design/network-console.md) remains planned work.
 - Protected sessions validate a local stdio MCP server's configured executable
   and actual sandbox read roots before startup or reconnect. Advisory-only
   transports are refused. Protected local stdio MCP is currently refused on
@@ -128,3 +128,5 @@ approvals.
 
 For one-run flags and trusted-config examples, see
 [full access inside a workspace](full-access.md).
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:51 EST | Date: 2026-12-27
