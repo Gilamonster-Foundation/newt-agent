@@ -75,6 +75,7 @@ mod git_words;
 mod governed_command;
 mod grep_tool;
 mod live_output;
+pub(super) mod member_hook;
 #[cfg(feature = "confine")]
 pub(super) mod native_git;
 pub(crate) mod output_budget;
@@ -4133,6 +4134,26 @@ async fn execute_authorized_tool(
         return host_return(message);
     }
 
+    if super::user_tools::handles(name) {
+        let Some(policy) = hidden_tools.filter(|_| !remote_call) else {
+            return host_return(executed((
+                "Tool not available under this brief.".into(),
+                crate::ExecOutcome::Denied,
+            )));
+        };
+        let Some(tools) = policy.user_tools() else {
+            return host_return(executed((
+                "Tool not available under this brief.".into(),
+                crate::ExecOutcome::Denied,
+            )));
+        };
+        return host_return(executed(
+            tools
+                .dispatch(name, args, workspace, caveats, exec_floor, policy)
+                .await,
+        ));
+    }
+
     if remote_call {
         // #3547: the operator's own `[runbook]` level for this tool, never the
         // server's or the model's word for it. `Read` runs unprompted; `Ask`
@@ -4853,6 +4874,9 @@ async fn execute_authorized_tool(
                 persona_tools,
             );
             if let Some(policy) = hidden_tools {
+                if let Some(tools) = policy.user_tools() {
+                    tools.extend(&mut catalog);
+                }
                 policy.scope_search(&mut catalog);
             }
             // #2332: disposition narrowing happens inside the search, which
@@ -7109,4 +7133,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:09 EST | Date: 2026-12-27

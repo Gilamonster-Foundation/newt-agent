@@ -82,7 +82,7 @@ impl Respond for FailFirstThenCountUserTurns {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends() {
-    durable_conversation(false).await;
+    durable_conversation(false, None).await;
 }
 
 /// Grounds the durable argv checks against the real child and records which
@@ -90,11 +90,21 @@ async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends()
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_durable_member_answers_from_the_session_route_over_the_config_default() {
-    durable_conversation(true).await;
+    durable_conversation(true, None).await;
 }
 
 #[cfg(unix)]
-async fn durable_conversation(override_default: bool) {
+#[tokio::test(flavor = "multi_thread")]
+/// #749 / #2955. A durable member gets a new job on every message, but
+/// the original run limit still bounds its total model dispatches.
+async fn a_durable_member_cannot_refresh_its_call_budget() {
+    for limit in [(1, 3), (3, 1)] {
+        durable_conversation(false, Some(limit)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn durable_conversation(override_default: bool, limit: Option<(u64, u32)>) {
     use newt_core::agentic::flock::MemberAuthority;
     use tokio::io::AsyncWriteExt as _;
     let server = MockServer::start().await;
@@ -124,7 +134,12 @@ async fn durable_conversation(override_default: bool) {
         ("fixture", server.uri(), "fixture")
     };
     let authority = MemberAuthority {
-        caveats: newt_core::Caveats::top(),
+        caveats: newt_core::Caveats {
+            max_calls: limit.map_or(newt_core::CountBound::Unlimited, |(n, _)| {
+                newt_core::CountBound::AtMost(n)
+            }),
+            ..newt_core::Caveats::top()
+        },
         tools: vec![],
         destination: newt_core::agentic::shepherd::member_destination_id(
             name,
@@ -157,6 +172,9 @@ async fn durable_conversation(override_default: bool) {
         root.path(),
         &authority,
     );
+    if let Some((_, allowance)) = limit {
+        command.arg("--run-allowance").arg(allowance.to_string());
+    }
     let mut child = command
         .stderr(std::process::Stdio::inherit())
         .spawn()
@@ -179,6 +197,18 @@ async fn durable_conversation(override_default: bool) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
+    if limit.is_some() {
+        drop(stdin);
+        assert_eq!(child.wait().await.unwrap().code(), Some(1));
+        let replies = answers(&events);
+        assert!(replies[0].starts_with("seen "), "{replies:?}");
+        assert_eq!(
+            member_ends(&events)[1]["end"],
+            serde_json::json!(newt_core::TurnEndReason::RunAllowance)
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        return;
+    }
     // The harness's own preamble counts as a user message, so only the step
     // between the two answers is the claim: the second turn carried the first.
     let seen: Vec<usize> = answers(&events)
@@ -192,6 +222,17 @@ async fn durable_conversation(override_default: bool) {
     // reports a failed turn and exits 1 (see how `run` derives `clean` in
     // headless.rs).
     assert_eq!(child.wait().await.unwrap().code(), Some(1));
+    // #2955. Every answer has its own loadout. An unchanged grant and
+    // catalog have the same identity. EOF cannot issue a third receipt.
+    let receipts: Vec<_> = std::fs::read_to_string(&events)
+        .unwrap()
+        .lines()
+        .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .filter(|e| e["kind"] == "member_loadout")
+        .collect();
+    assert_eq!(receipts.len(), 2);
+    assert!(receipts[0]["loadout"]["id"].is_string());
+    assert_eq!(receipts[0], receipts[1]);
     if override_default {
         let requests = session.received_requests().await.unwrap();
         assert_eq!(
@@ -819,4 +860,4 @@ async fn a_durable_member_ended_mid_turn_cancels_the_turn_and_exits() {
     assert_eq!(ends[0]["reply"], "", "{ends:?}");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:47 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

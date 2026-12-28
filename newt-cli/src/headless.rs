@@ -137,6 +137,8 @@ pub struct HeadlessArgs {
     /// `--member-tools`: the tools this member's role lists (#3384). The model
     /// is shown these and no others.
     pub member_tools: Option<Vec<String>>,
+    /// Start with tool search and allow promotion within this role.
+    pub member_discovery: bool,
     /// `--member-verdict`: this member is a reviewer, offered `submit_verdict`.
     pub member_verdict: bool,
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
@@ -768,6 +770,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             &dc.caveats,
             args.member_verdict,
         );
+        if args.member_discovery {
+            dc.exposure = dc.exposure.with_member_discovery();
+        }
         if let Some(files) = member_files::bind(&canonical_workspace, &mut dc.caveats)? {
             anyhow::ensure!(
                 args.member_build_grant.is_none() && !args.member_verdict,
@@ -775,6 +780,10 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             );
             dc.exposure = dc.exposure.with_member_writes(files);
         }
+    } else if lane == HeadlessLane::Confined {
+        dc.exposure =
+            dc.exposure
+                .with_operator_tools(&workspace, &dc.caveats, run_allowance.is_none());
     }
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
@@ -1323,6 +1332,13 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     ));
     // #3370: the one record a shepherd reads. Typed, so neither end parses prose.
     if args.member {
+        // Durable members already issued one receipt per answer. EOF is
+        // the end of the session, not another brief.
+        if !args.member_durable {
+            if let Some(line) = member_loadout_line(&driver) {
+                trace_lines.push(line);
+            }
+        }
         trace_lines
             .push(member_end(o_opt.map(|v| &**v), &effective_model, error.clone()).trace_line());
     }
@@ -1437,9 +1453,18 @@ async fn run_member_turns(
                 .append(true)
                 .open(events)
                 .with_context(|| format!("opening --events {}", events.display()))?;
+            if let Some(loadout) = member_loadout_line(driver) {
+                writeln!(f, "{loadout}").context("writing member loadout")?;
+            }
             writeln!(f, "{line}").context("writing events line")?;
         }
     }
+}
+
+fn member_loadout_line(driver: &TurnDriver) -> Option<serde_json::Value> {
+    driver
+        .member_loadout()
+        .map(|loadout| serde_json::json!({"kind":"member_loadout","loadout":loadout}))
 }
 
 /// Load an explicit `--profile` FILE and run it through the fallible
@@ -3634,4 +3659,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

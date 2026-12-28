@@ -3137,6 +3137,9 @@ pub fn seat_caveats(session: &Caveats, profile: &RoleProfile, review: bool) -> C
         Some(clamp) => session.meet(&clamp.to_caveats()),
         None => session.clone(),
     };
+    // Both seats are local. A custom profile can further restrict a role,
+    // but cannot turn it into a network client (#2955).
+    caveats.net = Scope::none();
     if review
         || profile
             .gates
@@ -3489,4 +3492,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:01 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

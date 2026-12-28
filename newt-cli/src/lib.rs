@@ -778,6 +778,9 @@ pub struct HeadlessPromptArgs {
     /// operator's own `allow_list`, never widens it.
     #[arg(long, value_name = "TOOLS", value_delimiter = ',', hide = true)]
     member_tools: Option<Vec<String>>,
+    /// Let a member discover tools inside its assigned role on demand.
+    #[arg(long, hide = true, requires = "member")]
+    member_discovery: bool,
     /// Shepherd member lane: this member is a reviewer, offered `submit_verdict`.
     #[arg(long, hide = true, requires = "member")]
     member_verdict: bool,
@@ -2114,6 +2117,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member_caveats: prompt.member_caveats,
                 member_build_grant: prompt.member_build_grant,
                 member_tools: prompt.member_tools,
+                member_discovery: prompt.member_discovery,
                 member_verdict: prompt.member_verdict,
                 member: prompt.member,
                 member_durable: prompt.member_durable,
@@ -3535,4 +3539,4 @@ mod windows_cmd_flag_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:18 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

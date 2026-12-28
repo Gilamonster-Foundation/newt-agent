@@ -136,7 +136,7 @@ workspace = true
 newt-core = { workspace = true, features = ["test-util"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 brush-builtins = { package = "brush-ocap-builtins", version = "=0.3.0-rc.1" }
 
 # Explicit serial real-resource tier; nextest only discovers this entrypoint.
@@ -144,3 +144,5 @@ brush-builtins = { package = "brush-ocap-builtins", version = "=0.3.0-rc.1" }
 name = "toolchain_signing"
 path = "tests/toolchain_signing.rs"
 harness = false
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

@@ -240,6 +240,7 @@ async fn fire_solve(
         member_caveats: None,
         member_build_grant: None,
         member_tools: None,
+        member_discovery: false,
         member_verdict: false,
         member_durable: false,
         member: false,
@@ -430,3 +431,5 @@ mod tests {
         assert_ne!(encode_prompt_field(r"a\nb"), encode_prompt_field("a\nb"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

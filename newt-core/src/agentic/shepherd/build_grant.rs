@@ -43,10 +43,21 @@ impl MemberBuildGrant {
         })
     }
 
+    pub(crate) fn command(&self) -> &str {
+        &self.command
+    }
+
     /// Check against the member's resolved cwd before installing the grant.
     #[must_use]
     pub fn is_for_workspace(&self, workspace: &str) -> bool {
         self.workspace == workspace && !self.command.trim().is_empty()
+    }
+
+    /// The approved check needs both roots of this exact worktree.
+    /// The catalog and dispatcher use the same prerequisite.
+    pub(crate) fn covers_workspace(&self, caveats: &Caveats) -> bool {
+        permits_path(&caveats.fs_read, &self.workspace)
+            && permits_path(&caveats.fs_write, &self.workspace)
     }
 
     /// Bind approval to this future only. A spawned task does not inherit it.
@@ -143,8 +154,7 @@ pub(crate) async fn scope_call<F: Future>(
                 cwd.as_str()
                     .is_some_and(|cwd| cwd == workspace || cwd == ".")
             })
-            && permits_path(&caveats.fs_read, workspace)
-            && permits_path(&caveats.fs_write, workspace)
+            && active.grant.covers_workspace(caveats)
     });
     let grant = grant.map(|active| {
         if args.get("command").and_then(serde_json::Value::as_str) == Some(&active.grant.command) {
@@ -426,3 +436,5 @@ mod tests {
         assert!(!permits_path(&ordinary.fs_write, "/child-scratch"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27

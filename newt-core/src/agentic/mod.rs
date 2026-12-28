@@ -213,6 +213,7 @@ pub mod request_preview;
 pub mod request_report;
 mod tool_args;
 pub mod tool_set;
+pub mod user_tools;
 // #952/#1669: operator steering submitted mid-turn, drained at the next
 // round boundary as a genuine operator message.
 mod steering;
@@ -383,6 +384,7 @@ pub use recall::{recall_tool_definition, RecallSource, StoreRecallSource};
 pub use resume::resume_context_tool_definition;
 pub use send_budget::{initial_context_input_budget, is_truncation_suspect};
 pub use steering::{ReplaceRejected, Rev, SessionSteeringInbox, SteeringInbox};
+pub use tools::member_hook::{MemberToolAction, MemberToolHook};
 pub use tools::{
     ambient_interpreter_description, build_check_argv, builtin_tool_names, execute_tool,
     execute_tool_quiet, execute_tool_with_offload,
@@ -1058,7 +1060,7 @@ pub fn chat_complete_with_prompt_and_artifacts<'ctx, 'turn>(
 
 /// Interactive dispatch can resume an exhausted generation at its current round.
 pub fn chat_complete_routed<'ctx, 'turn>(
-    ctx: ChatCtx<'ctx>,
+    mut ctx: ChatCtx<'ctx>,
     turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
     prompt_source: Option<&'turn dyn PromptSource>,
     artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
@@ -1069,14 +1071,18 @@ pub fn chat_complete_routed<'ctx, 'turn>(
        + use<'ctx, 'turn> {
     // Box once at dispatch so the headless turn thread holds only a pointer
     // while the provider loop drives inference and tools.
-    Box::pin(run_chat_turn(
-        ctx,
-        turn_prompt_context,
-        prompt_source,
-        artifact_source,
-        artifact_sink,
-        mcp,
-        handoff,
+    let route = user_tools::specialist::route(&mut ctx);
+    Box::pin(user_tools::specialist::scope(
+        route,
+        run_chat_turn(
+            ctx,
+            turn_prompt_context,
+            prompt_source,
+            artifact_source,
+            artifact_sink,
+            mcp,
+            handoff,
+        ),
     ))
 }
 
@@ -3330,21 +3336,24 @@ async fn run_chat_turn(
         // yields nothing (so this runs zero tools) when the batch was rejected.
         for (call_index, (_tc, vc)) in tcs.iter().zip(validated.iter().flatten()).enumerate() {
             let name = vc.name.as_str();
-            let args = vc.args.clone();
+            let mut args = vc.args.clone();
             announce_tool_activity(name);
             // Per-tool head: any frame from the PREVIOUS tool in this batch
             // comes down before this iteration's first writer (the debug /
             // trace echoes below print BEFORE the wired `call()` erase).
             dismiss_completed_spill(&completed_spill_renderer);
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
-            // #2637: an exact bare re-read is NEVER refused — serve it
-            // silently from the memo when the file's actual current content
-            // still matches; otherwise fall through to a real read below.
-            if let Some(content) =
-                repeat_calls.cached_read(name, &args, ReadScope { workspace, caveats })
-            {
+            // Check the brief before #2637 reuses an unchanged bare read.
+            let early = repeat_calls.before_dispatch(
+                name,
+                &mut args,
+                &exposure,
+                ReadScope { workspace, caveats },
+            );
+            if let Ok(Some(content)) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -3366,10 +3375,8 @@ async fn run_chat_turn(
                 )?;
                 continue;
             }
-            // Step 27.3/#771: short-circuit selected exact repeats — steer
-            // instead of re-executing a dead or already-useful call. The bogus
-            // emission is still counted above; we just don't run it again.
-            if let Some(steer) = repeat_calls.repeat_steer(name, &args) {
+            // A host refusal or repeat guidance (#771) resolves this call without running it.
+            if let Err(steer) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -3428,6 +3435,7 @@ async fn run_chat_turn(
                     input_ceiling_pct,
                     low_budget_pct,
                 );
+                let report = tools::member_hook::redact_result(name, &args, report);
                 if let Some(invocation) = &invocation {
                     invocation.host();
                     invocation.observe(&report, None, spill_store)?;
@@ -3678,7 +3686,9 @@ async fn run_chat_turn(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger the verified paths this result surfaced
             // BEFORE the offload may spill the text out of the transcript.
             observed_paths.record(&result, &mut observed_resolver);
@@ -8637,7 +8647,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         for (call_index, (tc, vc)) in tcs.iter().zip(validated.iter().flatten()).enumerate() {
             let id = vc.call_id.as_str();
             let name = vc.name.as_str();
-            let args = vc.args.clone();
+            let mut args = vc.args.clone();
             read_history.expect_count(
                 (count_client.is_some()
                     && rewrites_history
@@ -8675,15 +8685,18 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
-            // #2637: never refuse an exact bare re-read — serve it silently
-            // from the memo when the file's actual current content still
-            // matches; otherwise fall through to a real read below.
-            if let Some(content) =
-                repeat_calls.cached_read(name, &args, ReadScope { workspace, caveats })
-            {
+            // Check the brief before #2637 reuses an unchanged bare read.
+            let early = repeat_calls.before_dispatch(
+                name,
+                &mut args,
+                &exposure,
+                ReadScope { workspace, caveats },
+            );
+            if let Ok(Some(content)) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -8709,10 +8722,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 )?;
                 continue;
             }
-            // Step 27.3/#771: short-circuit selected exact repeats (mirrors the
-            // Ollama path; Responses uses function_call_output). Counted as a
-            // hallucination above first when applicable.
-            if let Some(steer) = repeat_calls.repeat_steer(name, &args) {
+            // A host refusal or repeat guidance (#771) resolves this call without running it.
+            if let Err(steer) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -8769,6 +8780,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     input_ceiling_pct,
                     low_budget_pct,
                 );
+                let report = tools::member_hook::redact_result(name, &args, report);
                 if let Some(invocation) = &invocation {
                     invocation.host();
                     invocation.observe(&report, None, spill_store)?;
@@ -9026,7 +9038,9 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger verified paths (see the Ollama path).
             observed_paths.record(&result, &mut observed_resolver);
             let result =
@@ -11674,7 +11688,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         for (call_index, (tc, vc)) in tcs.iter().zip(validated.iter().flatten()).enumerate() {
             let id = vc.call_id.as_str();
             let name = vc.name.as_str();
-            let args = vc.args.clone();
+            let mut args = vc.args.clone();
             announce_tool_activity(name);
             // Per-tool head: any frame from the PREVIOUS tool in this batch
             // comes down before this iteration's first writer (the debug /
@@ -11705,15 +11719,18 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
-            // #2637: never refuse an exact bare re-read — serve it silently
-            // from the memo when the file's actual current content still
-            // matches; otherwise fall through to a real read below.
-            if let Some(content) =
-                repeat_calls.cached_read(name, &args, ReadScope { workspace, caveats })
-            {
+            // Check the brief before #2637 reuses an unchanged bare read.
+            let early = repeat_calls.before_dispatch(
+                name,
+                &mut args,
+                &exposure,
+                ReadScope { workspace, caveats },
+            );
+            if let Ok(Some(content)) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -11739,9 +11756,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 )?;
                 continue;
             }
-            // Step 27.3/#771: short-circuit selected exact repeats (mirrors
-            // the OpenAI path).
-            if let Some(steer) = repeat_calls.repeat_steer(name, &args) {
+            // A host refusal or repeat guidance (#771) resolves this call without running it.
+            if let Err(steer) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -11796,6 +11812,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     input_ceiling_pct,
                     low_budget_pct,
                 );
+                let report = tools::member_hook::redact_result(name, &args, report);
                 if let Some(invocation) = &invocation {
                     invocation.host();
                     invocation.observe(&report, None, spill_store)?;
@@ -12046,7 +12063,9 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger verified paths (mirrors the OpenAI path).
             observed_paths.record(&result, &mut observed_resolver);
             let result =
@@ -13868,7 +13887,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         for (call_index, (call, vc)) in calls.iter().zip(validated.iter()).enumerate() {
             let call_id = vc.call_id.as_str();
             let name = vc.name.as_str();
-            let args = vc.args.clone();
+            let mut args = vc.args.clone();
             announce_tool_activity(name);
             // Per-tool head: any frame from the PREVIOUS tool in this batch
             // comes down before this iteration's first writer (the debug /
@@ -13883,15 +13902,18 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
-            // #2637: never refuse an exact bare re-read — serve it silently
-            // from the memo when the file's actual current content still
-            // matches; otherwise fall through to a real read below.
-            if let Some(content) =
-                repeat_calls.cached_read(name, &args, ReadScope { workspace, caveats })
-            {
+            // Check the brief before #2637 reuses an unchanged bare read.
+            let early = repeat_calls.before_dispatch(
+                name,
+                &mut args,
+                &exposure,
+                ReadScope { workspace, caveats },
+            );
+            if let Ok(Some(content)) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -13917,10 +13939,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 )?;
                 continue;
             }
-            // Step 27.3/#771: short-circuit selected exact repeats (Responses
-            // shape: echo a function_call_output with the steer).
-            // Counted as a hallucination above first when applicable.
-            if let Some(steer) = repeat_calls.repeat_steer(name, &args) {
+            // A host refusal or repeat guidance (#771) resolves this call without running it.
+            if let Err(steer) = early {
                 print_synthetic_tool_result(
                     name,
                     &args,
@@ -13989,6 +14009,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     estimation,
                     low_budget_pct,
                 );
+                let report = tools::member_hook::redact_result(name, &args, report);
                 if let Some(invocation) = &invocation {
                     invocation.host();
                     invocation.observe(&report, None, spill_store)?;
@@ -14215,7 +14236,9 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             observed_paths.record(&result, &mut observed_resolver);
             let result =
                 tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
@@ -15078,4 +15101,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:36 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:48 EST | Date: 2026-12-27

@@ -137,6 +137,24 @@ async fn parser_request(check_files: bool) -> Value {
     assert_eq!(end["end"], "completed", "{end}");
     drop(lifeline);
     let requests = server.received_requests().await.unwrap();
+    // #2955. Audit the minted tool names, including the narrow writer.
+    // A receipt must not carry the private schemas or the authority itself.
+    let trace = fs::read_to_string(root.join("trace")).unwrap();
+    let loadouts: Vec<_> = trace
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v["kind"] == "member_loadout")
+        .collect();
+    assert_eq!(loadouts.len(), 1);
+    let receipt = &loadouts[0]["loadout"];
+    assert!(receipt["id"].is_string(), "{receipt}");
+    let offered = receipt["tools"].as_object().unwrap();
+    assert!(offered.contains_key("write_file"));
+    assert!(offered.contains_key("read_file"));
+    assert!(offered.values().all(Value::is_string));
+    for removed in ["edit_file", "delete_file", "run_command"] {
+        assert!(!offered.contains_key(removed), "{receipt}");
+    }
     let last: Value = requests.last().unwrap().body_json().unwrap();
     let replies: Vec<_> = last["messages"]
         .as_array()
@@ -160,4 +178,4 @@ async fn parser_request(check_files: bool) -> Value {
     requests[0].body_json().unwrap()
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:37 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
