@@ -16,6 +16,21 @@ pub(super) fn guidance(
     estimation: TokenEstimation,
     exposure: &super::tools::ExposureSettings,
 ) -> String {
+    // A file assignment has a smaller writer schema. A partial edit cannot
+    // be expressed with its two arguments, regardless of the output cap.
+    if exposure.member_writes.is_some() {
+        let budget = cap.map_or_else(|| "unknown".to_owned(), |n| format!("{n} tokens"));
+        let advice = if exposure.operator_visible("write_file") {
+            "For each assigned change, use `write_file`. Copy `path` exactly from its choices and \
+             put the complete contents in `content`. Stop after the assigned edits succeed. \
+             The host runs the checks."
+        } else {
+            "Report any blocker without attempting edits."
+        };
+        return format!(
+            "[Harness output planning; not assistant-authored]\nPer-reply output budget: {budget}. {advice}"
+        );
+    }
     let copy_from = exposure.operator_visible("write_file");
     let copy = if copy_from { COPY } else { SPLIT };
     let Some(cap) = cap else {
@@ -171,6 +186,45 @@ mod tests {
         assert!(unknown.contains("unknown") && unknown.contains("copy_from"));
     }
 
+    /// #3834. A member can supply a path and full contents, but the
+    /// budget note used to recommend the ordinary editor's copy_from.
+    #[test]
+    fn member_budget_uses_the_offered_writer_arguments() {
+        let scope = crate::agentic::shepherd::MemberWrites::new(["src/parser.rs".into()]).unwrap();
+        for windowed_headless in [false, true] {
+            let exposure = crate::ExposureSettings {
+                windowed_headless,
+                ..Default::default()
+            }
+            .with_member_writes(scope.clone());
+            for cap in [None, Some(400)] {
+                let render = |settings: &crate::ExposureSettings| {
+                    guidance(
+                        cap,
+                        None,
+                        Path::new("unused"),
+                        &Scope::All,
+                        TokenEstimation::default(),
+                        settings,
+                    )
+                };
+                let note = render(&exposure);
+                assert!(!note.contains("copy_from"), "{note}");
+                assert!(note.contains("write_file") && note.contains("complete contents"));
+                assert!(note.contains(if cap.is_some() {
+                    "400 tokens"
+                } else {
+                    "unknown"
+                }));
+                let hidden = render(&crate::ExposureSettings {
+                    read_only: true,
+                    ..exposure.clone()
+                });
+                assert!(!hidden.contains("write_file") && !hidden.contains("copy_from"));
+            }
+        }
+    }
+
     /// #2950 review 2 (P2): the planning advice is harness-owned guidance;
     /// when the operator hides `write_file` it must not recommend it.
     #[test]
@@ -257,4 +311,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:16 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:21 EST | Date: 2026-12-27

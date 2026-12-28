@@ -12,6 +12,95 @@ use super::*;
 use crate::agentic::tools::ExposureSettings;
 use scheduled::{SessionStepLedger, StepLedger};
 
+/// #3834. A loop reminder must not give the parent's publication advice
+/// to a member whose only job is editing a file or reviewing that edit.
+#[test]
+fn member_reminders_do_not_reintroduce_the_parent_commit_workflow() {
+    let parent = ExposureSettings::default();
+    let review = parent
+        .clone()
+        .for_member(None, &newt_policy::caveats::Caveats::top());
+    let coder = parent.clone().with_member_writes(
+        crate::agentic::shepherd::MemberWrites::new(["src/parser.rs".to_string()]).unwrap(),
+    );
+    let advice = |settings: &ExposureSettings| {
+        crate::agentic::workflow_guidance("Report progress.", settings)
+    };
+    assert!(advice(&parent).contains(crate::agentic::REFACTOR_PUBLISH_GUIDANCE));
+    for member in [coder, review] {
+        let actual = advice(&member);
+        assert!(actual.contains("Report progress.") && actual.contains("Honor stop"));
+        assert!(actual.contains("Guidance is advisory"));
+        assert!(actual.contains("preserve completed work"));
+        assert!(!actual.contains("commit"), "{actual}");
+    }
+}
+
+/// #3834. Three reads after a correct scoped edit used to tell the
+/// coder to write again, even when only the project's check remained.
+#[test]
+fn a_scoped_edit_followed_by_reads_does_not_require_another_write() {
+    let parent = ExposureSettings::default();
+    let coder = parent.clone().with_member_writes(
+        crate::agentic::shepherd::MemberWrites::new(["src/parser.rs".to_string()]).unwrap(),
+    );
+    let after_review = |scope: &ExposureSettings| {
+        let mut state = WorkflowRuntimeState::default();
+        state.record_round_outcome(true, true);
+        for _ in 0..state.initiative.read_only_nudge_after() {
+            state.record_round_outcome(false, true);
+        }
+        state.action_forcing_nudge(Some(2), None, scope).unwrap()
+    };
+    let ordinary = after_review(&parent);
+    let scoped = after_review(&coder);
+    assert!(ordinary.contains("start making the change"));
+    assert!(!scoped.contains("start making the change"));
+    assert!(!scoped.contains("call write_file now"));
+    assert!(scoped.contains("stop and report"));
+    assert!(scoped.contains("approved paths"));
+    assert!(scoped.contains("2 further tool rounds"));
+    let mut restricted = coder;
+    restricted.windowed_headless = true;
+    let compact = after_review(&restricted);
+    assert!(compact.starts_with(compress::LOOP_GUIDANCE_PREFIX));
+    assert!(compact.contains("stop and report"));
+    assert!(compact.contains("2 further tool rounds"));
+    restricted.read_only = true;
+    let no_edits = after_review(&restricted);
+    assert!(no_edits.contains("unavailable"));
+    assert!(!no_edits.contains("approved paths"));
+}
+
+/// #3834. A promise to check a finished edit used to suggest the parent's
+/// editor to a scoped coder and then insist on another tool call.
+#[test]
+fn a_scoped_coder_can_finish_when_the_only_work_left_is_the_host_check() {
+    let parent = ExposureSettings::default();
+    let coder = parent.clone().with_member_writes(
+        crate::agentic::shepherd::MemberWrites::new(["src/parser.rs".to_string()]).unwrap(),
+    );
+    let classifier = crate::NudgeClassifier::builtin();
+    let intent = classifier.classify("Let me verify the code and the result of the check.");
+    assert!(intent.is_pending_action());
+    let configured = classifier.direction_for(intent.class);
+    for attempt in [1, 2] {
+        let message = narration_correction(attempt, 2, configured, None, &coder);
+        assert!(message.contains("stop and report"));
+        assert!(message.contains("harness runs the checks"));
+        assert!(!message.contains("edit_file"));
+        assert!(!message.contains("exactly one tool call"));
+    }
+    assert_eq!(
+        narration_correction(1, 2, Some("Custom advice."), None, &parent),
+        workflow_guidance("Custom advice.", &parent)
+    );
+    assert_eq!(
+        narration_correction(2, 2, configured, None, &parent),
+        escalated_narration_action_nudge(2, 2, None, &parent)
+    );
+}
+
 /// Every tool name the harness can advertise with everything switched on.
 fn catalog_names() -> Vec<String> {
     merged_tool_definitions(
@@ -226,3 +315,5 @@ fn no_guidance_producer_names_an_operator_hidden_tool() {
         assert!(names_tool(&all, name), "open policy should name {name}");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:36 EST | Date: 2026-12-27

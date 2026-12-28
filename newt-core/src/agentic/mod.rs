@@ -2864,24 +2864,13 @@ async fn run_chat_turn(
                                 "role": "assistant",
                                 "content": content
                             }));
-                            // First nudge: the (tunable) classifier direction.
-                            // Later nudges (cap > 1): generic text already
-                            // failed to convert intent into action, so
-                            // escalate — name the active step, demand a bare
-                            // tool call.
-                            let direction = if narration_nudges == 0 {
-                                nudge_classifier
-                                    .direction_for(nudge_classification.class)
-                                    .map(|direction| workflow_guidance(direction, &exposure))
-                                    .unwrap_or_else(|| narration_action_nudge(&exposure))
-                            } else {
-                                escalated_narration_action_nudge(
-                                    narration_nudges + 1,
-                                    narration_nudge_cap,
-                                    step_ledger,
-                                    &exposure,
-                                )
-                            };
+                            let direction = narration_correction(
+                                narration_nudges + 1,
+                                narration_nudge_cap,
+                                nudge_classifier.direction_for(nudge_classification.class),
+                                step_ledger,
+                                &exposure,
+                            );
                             messages.push(serde_json::json!({
                                 "role": "user",
                                 "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, direction),
@@ -4846,13 +4835,19 @@ fn workflow_guidance(
     direction: impl std::fmt::Display,
     exposure: &tools::ExposureSettings,
 ) -> String {
-    let reconcile = if exposure.operator_visible("update_plan") {
+    let member = exposure.member_grant.is_some() || exposure.member_writes.is_some();
+    let workflow = if member {
+        "Follow the assigned brief."
+    } else {
+        REFACTOR_PUBLISH_GUIDANCE
+    };
+    let reconcile = if !member && exposure.operator_visible("update_plan") {
         "Reconcile changed plans with update_plan"
     } else {
         "Reconcile changed plans"
     };
     format!(
-        "{direction} {REFACTOR_PUBLISH_GUIDANCE} Guidance is advisory: follow the latest operator instruction, including \
+        "{direction} {workflow} Guidance is advisory: follow the latest operator instruction, including \
          newer steering. Honor stop or report-only requests. {reconcile}; preserve completed work."
     )
 }
@@ -5427,6 +5422,39 @@ fn visible_examples(exposure: &tools::ExposureSettings, candidates: &[&str]) -> 
     }
 }
 
+/// An initiative reminder and a pending narration can both follow a
+/// successful edit. Neither is evidence that another file needs changing.
+fn scoped_edit_reminder(exposure: &tools::ExposureSettings) -> Option<&'static str> {
+    exposure.member_writes.as_ref()?;
+    Some(if exposure.operator_visible("write_file") {
+        "If the assigned edits succeeded, stop and report the result. The harness runs the checks. \
+         If edits remain, use only the approved paths from the brief. Report any blocker."
+    } else {
+        "The assigned editor is unavailable. Stop and report the blocker."
+    })
+}
+
+/// #3834. A member may have completed the edit and be narrating a
+/// check that only the host can run. The parent's classifier suggests
+/// additional editors, and its escalation requires another tool call.
+fn narration_correction(
+    attempt: usize,
+    cap: usize,
+    configured: Option<&str>,
+    step_ledger: Option<&dyn scheduled::StepLedger>,
+    exposure: &tools::ExposureSettings,
+) -> String {
+    if let Some(reminder) = scoped_edit_reminder(exposure) {
+        return workflow_guidance(reminder, exposure);
+    }
+    if attempt > 1 {
+        return escalated_narration_action_nudge(attempt, cap, step_ledger, exposure);
+    }
+    configured
+        .map(|direction| workflow_guidance(direction, exposure))
+        .unwrap_or_else(|| narration_action_nudge(exposure))
+}
+
 /// The corrective injected when the model narrated its next action but emitted
 /// no tool call (the narrate-then-stop stall). Sibling of [`read_only_action_nudge`].
 fn narration_action_nudge(exposure: &tools::ExposureSettings) -> String {
@@ -5853,6 +5881,18 @@ fn read_only_action_nudge(
             )
         })
         .unwrap_or_default();
+    if let Some(reminder) = scoped_edit_reminder(exposure) {
+        if exposure.windowed_headless {
+            return format!(
+                "{} {reminder} Respect denials and newer instructions. Preserve completed work.{round_clause}",
+                compress::LOOP_GUIDANCE_PREFIX,
+            );
+        }
+        return workflow_guidance(
+            format!("[{read_only_rounds} read-only rounds so far. {reminder}{round_clause}]"),
+            exposure,
+        );
+    }
     if exposure.windowed_headless {
         // #1761. A long reminder could occupy the last page's entire
         // budget. Mark the short advice as replaceable loop guidance.
@@ -8332,25 +8372,15 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 // #1158: ephemeral — replace the prior nudge, don't stack.
                 strip_trailing_nudge_exchange(&mut messages);
                 messages.push(serde_json::json!({ "role": "assistant", "content": content }));
-                // First nudge: the (tunable) classifier direction. Later
-                // nudges (cap > 1) escalate — name the active step, demand a
-                // bare tool call (mirrors the Ollama loop).
-                let direction = if narration_nudges == 0 {
-                    nudge_classification
-                        .as_ref()
-                        .and_then(|classification| {
-                            nudge_classifier.direction_for(classification.class)
-                        })
-                        .map(|direction| workflow_guidance(direction, &exposure))
-                        .unwrap_or_else(|| narration_action_nudge(&exposure))
-                } else {
-                    escalated_narration_action_nudge(
-                        narration_nudges + 1,
-                        narration_nudge_cap,
-                        step_ledger,
-                        &exposure,
-                    )
-                };
+                let direction = narration_correction(
+                    narration_nudges + 1,
+                    narration_nudge_cap,
+                    nudge_classification.as_ref().and_then(|classification| {
+                        nudge_classifier.direction_for(classification.class)
+                    }),
+                    step_ledger,
+                    &exposure,
+                );
                 messages.push(serde_json::json!({
                     "role": "user",
                     "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, direction),
@@ -11414,22 +11444,15 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 // #1158: ephemeral — replace the prior nudge, don't stack.
                 strip_trailing_nudge_exchange(&mut messages);
                 messages.push(serde_json::json!({ "role": "assistant", "content": content }));
-                let direction = if narration_nudges == 0 {
-                    nudge_classification
-                        .as_ref()
-                        .and_then(|classification| {
-                            nudge_classifier.direction_for(classification.class)
-                        })
-                        .map(|direction| workflow_guidance(direction, &exposure))
-                        .unwrap_or_else(|| narration_action_nudge(&exposure))
-                } else {
-                    escalated_narration_action_nudge(
-                        narration_nudges + 1,
-                        narration_nudge_cap,
-                        step_ledger,
-                        &exposure,
-                    )
-                };
+                let direction = narration_correction(
+                    narration_nudges + 1,
+                    narration_nudge_cap,
+                    nudge_classification.as_ref().and_then(|classification| {
+                        nudge_classifier.direction_for(classification.class)
+                    }),
+                    step_ledger,
+                    &exposure,
+                );
                 messages.push(serde_json::json!({
                     "role": "user",
                     "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, direction),
@@ -15101,4 +15124,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:48 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:36 EST | Date: 2026-12-27

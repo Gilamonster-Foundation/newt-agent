@@ -401,6 +401,10 @@ mod optional_context_exceeded;
 mod mcp_routing;
 
 #[cfg(test)]
+#[path = "http_member_guidance.rs"]
+mod member_guidance;
+
+#[cfg(test)]
 #[path = "http_narration.rs"]
 mod narration;
 
@@ -934,3 +938,5 @@ async fn fallback_resumes_failed_generation_with_the_completed_tool_result() {
         .await;
     assert!(seen.load(Ordering::SeqCst) >= 2);
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:34 EST | Date: 2026-12-27
