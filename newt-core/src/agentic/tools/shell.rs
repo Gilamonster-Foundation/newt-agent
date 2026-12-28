@@ -1046,26 +1046,6 @@ pub(super) fn shell_engine() -> crate::ShellEngine {
     crate::confined_default_engine(crate::ocap_l3_backend().1)
 }
 
-/// The b1 sandbox policy every `run_command` shell engine runs under: the
-/// default backend confinement PLUS [`agent_bridle::ChildNetworkPolicy::DenyDirect`]
-/// — the seccomp `socket()`-family egress deny (agent-bridle 0.7.15) that closes
-/// the UDP/DNS/raw/packet leg the Landlock TCP-only net rule misses.
-///
-/// Applied unconditionally, but **inert unless the caller's `net` caveat is
-/// already deny-all** (`net: none`): a granted net scope leaves it untouched (the
-/// caller asked for egress), while a hostile / confined `run_command` under
-/// `net: none` gets NO off-box socket of any protocol — the live attacker-exec
-/// path finally inheriting the same complete egress floor as the
-/// `ConstrainedExecutor` callers. Fail-closed: if the seccomp floor cannot be
-/// installed, the spawn is refused rather than run with a weaker floor.
-#[cfg(feature = "confine")]
-fn b1_run_command_sandbox_policy() -> agent_bridle::SandboxPolicy {
-    agent_bridle::SandboxPolicy {
-        child_network: agent_bridle::ChildNetworkPolicy::DenyDirect,
-        ..crate::confined_exec::runtime_sandbox_policy()
-    }
-}
-
 /// agent-bridle's tool registry holding the `"shell"` tool alone, bound to the
 /// selected engine (the ADR 0005 D2 seam: `safe-subset` / `host` / `brush` all
 /// honor the same `Tool` contract under the `"shell"` name). `web_fetch` is
@@ -1297,7 +1277,7 @@ pub(super) struct ShellFence {
 impl ShellFence {
     fn ordinary() -> Self {
         Self {
-            policy: b1_run_command_sandbox_policy(),
+            policy: crate::confined_exec::runtime_sandbox_policy(),
             private_scratch: Vec::new(),
             build_profile: None,
         }
@@ -3876,7 +3856,7 @@ fn dispatch_caveats_for_command(caveats: &crate::Caveats) -> crate::Caveats {
     let mut widened = caveats.clone();
     // A child cannot enforce individual host names. Narrow only its copy to
     // `net:none`. Linux can enforce that grant in combination with the
-    // shell's `DenyDirect` sandbox policy (`confined_exec::runtime_sandbox_policy`)
+    // shell's network policy (`confined_exec::runtime_sandbox_policy`)
     // and macOS can enforce it with Seatbelt. Other axes can still refuse
     // admission. Keep the session grant for in-process checks.
     widened.net = newt_policy::caveats::spawn_net_scope(&widened.net);
@@ -4407,7 +4387,7 @@ mod dispatch_caveats_tests {
     /// an ordinary shell dispatch under agent-bridle 0.8 — the whole spawn
     /// used to fail closed because `Scope::Only(_)` is `Unknown` to every
     /// backend's admission check. The dispatch caveats narrow `net` to
-    /// `none`, which the `DenyDirect` sandbox policy can bind on Linux.
+    /// `none`, which the sandbox policy can bind on Linux.
     #[test]
     fn a_host_scoped_net_grant_is_narrowed_to_none_for_the_dispatch() {
         let mut caveats = base("/ws");
@@ -4867,4 +4847,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:45 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

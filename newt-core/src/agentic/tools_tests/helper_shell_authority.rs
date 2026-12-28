@@ -49,15 +49,8 @@ async fn descendant_exec_3276_requires_child_grant() {
         .await;
 }
 
-/// b1 slice 2 — the LIVE attacker-exec path proof: `run_command` →
-/// `dispatch_bridled_shell` → agent-bridle `ShellTool` (child_network =
-/// `DenyDirect`, 0.7.15) → spawn. Under `net: none` the seccomp egress floor
-/// denies the child's AF_INET socket, so a hostile `run_command` has NO
-/// off-box socket of any protocol — the shell path finally inheriting the
-/// same complete egress floor as the `ConstrainedExecutor` callers. Skips
-/// where Landlock / python3 are unavailable (there the confined spawn fails
-/// closed — nothing runs unconfined). Real-resource; grounds the mocked
-/// bridle-policy wiring in `bridle_registry`.
+/// #1599. The confined shell must still deny direct network sockets
+/// under an empty network grant. Real-resource coverage for ShellTool.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[cfg(feature = "confine")]
@@ -91,46 +84,31 @@ async fn run_command_child_under_net_none_cannot_open_a_socket_b1() {
         "run_command child must be kernel-confined: {envelope}"
     );
     // AF_INET socket creation is seccomp-denied → PermissionError → exit 1.
-    // (A net-GRANTED run_command leaves DenyDirect inert; this proves the
-    // net:none case is fully fenced — no direct egress of any protocol.)
     assert_ne!(
         envelope["exit_code"], 0,
         "run_command under net:none must deny the child's AF_INET socket (b1): {envelope}"
     );
 }
 
-/// Closure-proof: the run_command route allows AF_UNIX (deliberately) and
-/// does NOT fence an abstract-namespace `connect()`, so a confined child CAN
-/// reach a host abstract-namespace unix-domain deputy — the local-deputy
-/// egress path the direct-socket seccomp floor does not close. Pinned so a
-/// future fence (netns) that closes it forces the register + public claim to
-/// be revisited. (Grounds the honest narrowing: "direct AF_INET/INET6/PACKET
-/// denied", NOT "no network egress".)
-#[cfg(target_os = "linux")]
+/// #1599. A denied-network shell must also deny new local sockets.
+/// Check creation only. This fixture never binds or contacts a host service.
+#[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
-#[cfg(feature = "confine")]
-async fn run_command_child_can_reach_an_af_unix_abstract_deputy() {
+async fn run_command_denies_new_local_sockets_under_net_none() {
     // Restricted-exec proofs must not inherit another test's temporary engine.
     let _env = super::disable_ocap_tests::env_lock().await;
     let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixListener};
     if !crate::confined_exec::kernel_fs_fence_available()
         || !std::path::Path::new("/usr/bin/python3").exists()
     {
         return;
     }
-    let name = format!("newt-rc-afunix-{}", std::process::id());
-    let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
-    let _listener = UnixListener::bind_addr(&addr).unwrap();
     let caveats = newt_policy::caveats::Caveats {
         exec: newt_policy::caveats::Scope::only(["python3".to_string()]),
         net: newt_policy::caveats::Scope::none(),
         ..newt_policy::caveats::Caveats::top()
     };
-    let cmd = format!(
-        r#"python3 -c "import socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect('\0{name}'); print('DEPUTY-REACHED'); s.close()""#
-    );
+    let cmd = r#"python3 -c "import socket; socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)""#;
     let envelope = super::shell::dispatch_bridled_shell(
         serde_json::json!({"cmd": cmd, "cwd": "."}),
         &caveats,
@@ -142,13 +120,12 @@ async fn run_command_child_can_reach_an_af_unix_abstract_deputy() {
         envelope["sandbox_kind"], "landlock",
         "child must be kernel-confined: {envelope}"
     );
+    assert_eq!(envelope["exit_code"], 1, "{envelope}");
     assert!(
-        envelope["stdout"]
+        envelope["stderr"]
             .as_str()
-            .unwrap_or_default()
-            .contains("DEPUTY-REACHED"),
-        "run_command child reached an AF_UNIX abstract deputy — the ambient-deputy egress \
-             residual is REAL on the run_command route (register it; narrow the claim): {envelope}"
+            .is_some_and(|err| err.contains("PermissionError")),
+        "expected a kernel denial, got {envelope}"
     );
 }
 
@@ -912,3 +889,5 @@ fn a_denied_path_with_no_program_is_not_promptable() {
     });
     assert!(exec_denial_requests_with(&bare, |_| false).is_some());
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
