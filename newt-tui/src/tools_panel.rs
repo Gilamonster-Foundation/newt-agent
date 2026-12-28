@@ -41,6 +41,7 @@ pub(crate) struct ToolsPanel {
     opened_as: ToolExposureConfig,
     cursor: ListCursor,
     choice: Option<ToolsChoice>,
+    pub(crate) caveats_requested: bool,
 }
 
 impl ToolsPanel {
@@ -71,6 +72,7 @@ impl ToolsPanel {
             read_only: exposure.read_only,
             opened_as: exposure.clone(),
             choice: None,
+            caveats_requested: false,
         }
     }
 
@@ -193,7 +195,7 @@ impl Screen for ToolsPanel {
             frame,
             "tools",
             &self.rows(),
-            hint_line("↑↓ select · Space/←→ toggle · Enter apply · Esc back"),
+            hint_line("↑↓ select · Space toggle · c caveats · Enter apply · Esc back"),
             0,
             48,
         );
@@ -203,6 +205,10 @@ impl Screen for ToolsPanel {
         match key {
             Key::Esc | Key::Char('q') | Key::Ctrl('c') | Key::Ctrl('d') => {
                 self.choice = None;
+                return Flow::Close(false);
+            }
+            Key::Char('c') => {
+                self.caveats_requested = true;
                 return Flow::Close(false);
             }
             Key::Up | Key::Char('k') => self.cursor.step(-1),
@@ -233,11 +239,18 @@ pub(crate) fn height() -> u16 {
 
 pub(crate) fn run(
     panel: &mut ToolsPanel,
-    window: Option<crate::session_worker::PanelWindow>,
+    mut visit: impl FnMut(&mut ToolsPanel) -> std::io::Result<()>,
 ) -> std::io::Result<Option<ToolsChoice>> {
-    panel.choice = None;
-    crate::panel::drive(panel, height(), window.as_ref())?;
-    Ok(panel.take_choice())
+    // Compare the on-screen draft, whose order can differ from a saved list.
+    let initial = panel.draft();
+    loop {
+        panel.choice = None;
+        panel.caveats_requested = false;
+        visit(panel)?;
+        if !panel.caveats_requested || panel.draft() == initial {
+            return Ok(panel.take_choice());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +276,61 @@ mod tests {
             panel.key(Key::Down);
         }
         assert_eq!(panel.cursor.at(), row);
+    }
+
+    /// #2960: visiting caveats lost pending tool edits. The picker has its
+    /// own apply/cancel decision. Only a checklist Enter may save these edits.
+    #[test]
+    fn visiting_caveats_preserves_the_pending_checklist_until_apply_or_cancel() {
+        for apply in [true, false] {
+            let mut panel = open();
+            let mut visits = 0;
+            let result = run(&mut panel, |panel| {
+                visits += 1;
+                assert!(!panel.caveats_requested);
+                match visits {
+                    1 => {
+                        panel.key(Key::Right);
+                        panel.key(Key::Down);
+                        assert_eq!(panel.key(Key::Char('c')), Flow::Close(false));
+                        assert!(panel.caveats_requested);
+                        assert!(panel.choice.is_none());
+                    }
+                    2 => {
+                        assert!(panel.read_only);
+                        assert_eq!(panel.cursor.at(), 1);
+                        let finish = if apply { Key::Enter } else { Key::Esc };
+                        assert_eq!(panel.key(finish), Flow::Close(apply));
+                    }
+                    _ => panic!("reopened a finished checklist"),
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(visits, 2);
+            assert_eq!(
+                result,
+                apply.then_some(ToolsChoice {
+                    tools: None,
+                    read_only: Some("on"),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn caveats_from_an_unchanged_checklist_returns_to_the_prompt() {
+        let mut panel = open();
+        let mut visits = 0;
+        let choice = run(&mut panel, |p| {
+            visits += 1;
+            assert_eq!(visits, 1);
+            p.key(Key::Char('c'));
+            Ok(())
+        })
+        .unwrap();
+        assert!(panel.caveats_requested);
+        assert!(choice.is_none());
     }
 
     /// Browsing is not editing: Enter with nothing moved closes like Esc and
@@ -418,4 +486,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
