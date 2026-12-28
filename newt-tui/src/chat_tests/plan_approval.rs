@@ -433,6 +433,7 @@ fn assert_discussion_reaches_planner(feedback: &str) {
             None,
         );
         assert_eq!(gate.asked.len(), 2);
+        assert!(!effects.approved);
         assert!(states.plan.is_plan_mode());
         let (ReadOutcome::Line(text), origin) = effects.queued.unwrap().into_input() else {
             panic!("feedback must queue a planner input line")
@@ -603,6 +604,7 @@ fn approval_queues_exactly_one_harness_turn_with_the_presented_plan() {
         vec!["Approve this plan? [Y/n/discuss/abandon] "]
     );
     assert!(!states.plan.is_plan_mode(), "clamp lifted");
+    assert!(effects.approved);
     assert!(!effects.switch_to_dev);
     let (input, origin) = effects.queued.expect("one continuation").into_input();
     let ReadOutcome::Line(text) = input else {
@@ -648,6 +650,7 @@ fn every_non_approval_outcome_queues_nothing_and_keeps_the_clamp() {
         presented_plan(&states, &a, "# plan A");
         let mut gate = ScriptedGate::new([outcome.clone()]);
         let effects = approve(&mut gate, &states, PlanEntry::ModelDuringAct, Some(&a));
+        assert!(!effects.approved, "{outcome:?} released the steps");
         assert!(effects.queued.is_none(), "{outcome:?} queued a turn");
         assert!(states.plan.is_plan_mode(), "{outcome:?} lifted the clamp");
         assert!(!effects.switch_to_dev);
@@ -995,6 +998,48 @@ fn plan_default_yes_blank_approval_seeds_implementation() {
     }
 }
 
+/// Ground the plan panel's clear-on-replacement test in a real saved
+/// conversation. Re-approval can finish without another turn being saved.
+#[test]
+fn abandoning_clears_live_and_resumable_steps_without_removing_the_explanation() {
+    use newt_core::{ConversationStore, SessionStepLedger, StepLedger};
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConversationStore::new(temp.path().join("state"), temp.path(), 100).unwrap();
+    let id = store.create("Plan review", None).unwrap();
+    store
+        .append_turn(&id, "plan this", "Detailed explanation")
+        .unwrap();
+    let states = ConversationModeStates::default();
+    let parent = objective("plan this");
+    presented_plan(&states, &parent, "# Review");
+    let ledger = SessionStepLedger::default();
+    ledger.set_plan(&[
+        "inspect".into(),
+        "edit".into(),
+        "test".into(),
+        "report".into(),
+    ]);
+    let saved = ledger.snapshot();
+    store.update_plan_snapshot(&id, &saved).unwrap();
+    for choice in ["n", "abandon"] {
+        let mut gate = ScriptedGate::new([answer(choice)]);
+        let effects = approve(&mut gate, &states, PlanEntry::ModelDuringAct, Some(&parent));
+        effects
+            .apply_abandonment(&states, &ledger, Some((&store, &id)))
+            .unwrap();
+        if choice == "n" {
+            assert_eq!(ledger.snapshot(), saved);
+            assert_eq!(store.load(&id).unwrap().plan, saved);
+        }
+    }
+    assert_eq!(ledger.count(), 0, "an abandoned plan is still in the panel");
+    assert!(newt_core::plan_block(&ledger).is_none());
+    let record = store.load(&id).unwrap();
+    assert_eq!(record.plan, newt_core::PlanSnapshot::default());
+    assert_eq!(record.turns.len(), 1);
+    assert_eq!(record.turns[0].assistant, "Detailed explanation");
+}
+
 /// #3648: `abandon` (or its key `a`) leaves plan mode, queues nothing,
 /// requests no mode switch for non-OperatorSelected entries, and clears the
 /// presented snapshot so nothing is seeded later.
@@ -1011,6 +1056,7 @@ fn abandon_leaves_plan_mode_with_nothing_queued() {
             presented_plan(&states, &parent, "# plan A");
             let mut gate = ScriptedGate::new([answer(answer_text)]);
             let effects = approve(&mut gate, &states, entry, Some(&parent));
+            assert!(!effects.approved);
             assert!(
                 !states.plan.is_plan_mode(),
                 "{entry:?}/{answer_text}: plan mode must be left"
@@ -1351,6 +1397,7 @@ fn full_auto_flock_keeps_its_standing_approval_without_a_human_check_receipt() {
         newt_core::Caveats::top,
     );
     assert!(gate.asked.is_empty());
+    assert!(effects.approved);
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
     assert!(!start.expect("standing flock approval").checks_approved);
 }

@@ -865,6 +865,28 @@ struct PlanApprovalEffects {
     shepherding: Option<String>,
 }
 
+impl PlanApprovalEffects {
+    /// Apply a decision both at turn end and during immediate re-approval.
+    fn apply_abandonment(
+        &self,
+        states: &ConversationModeStates,
+        ledger: &dyn newt_core::StepLedger,
+        conversation: Option<(&newt_core::ConversationStore, &str)>,
+    ) -> anyhow::Result<()> {
+        if self.abandoned {
+            states.set_stopped_run(None);
+            states.auto.clear();
+            ledger.clear();
+            // Re-approval can return straight to the prompt without a
+            // turn save. Clear only the resumable plan, leaving prose intact.
+            if let Some((store, id)) = conversation {
+                store.update_plan_snapshot(id, &ledger.snapshot())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Return an unresolved checkout to the planner once. Repeated failure leaves
 /// the original plan pending so the operator can correct the selection.
 fn unresolved_plan_checkout(
@@ -4840,11 +4862,18 @@ fn session_body(
                 newt_core::operating_mode::set_session_operating_mode(OperatingMode::Chat);
                 active_operating_mode = OperatingMode::Chat;
             }
-            if effects.abandoned {
-                // #3648: what an explicit `/mode` selection clears, so the
-                // next plan does not resume the abandoned one's branch.
-                conversation_mode_states.set_stopped_run(None);
-                conversation_mode_states.auto.clear();
+            if let Err(error) = effects.apply_abandonment(
+                &conversation_mode_states,
+                step_ledger,
+                conversation_store
+                    .as_ref()
+                    .map(|store| (store, active_conversation_id.as_str())),
+            ) {
+                print_newt(
+                    &format!("Could not clear the saved plan: {error}"),
+                    color,
+                    verbose,
+                );
             }
             if let Some(queued) = effects.queued {
                 pending_plan_turn = Some(queued);
