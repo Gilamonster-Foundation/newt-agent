@@ -315,6 +315,15 @@ impl UserTools {
 }
 
 impl ExposureSettings {
+    /// #2955. Metrics follow the turn's bound names, even when the schema
+    /// budget defers a tool. A prefix alone does not establish a binding.
+    pub(super) fn is_bound_user_tool(&self, name: &str) -> bool {
+        self.user_tools.as_ref().is_some_and(|catalog| {
+            (catalog.tools.contains_key(name) || (name == SPAWN && catalog.specialist.is_some()))
+                && self.operator_visible(name)
+        })
+    }
+
     /// Load only the operator's tools. A checkout cannot opt itself into
     /// executing code, and ordinary members never inherit this catalog.
     #[must_use]
@@ -350,4 +359,4 @@ impl ExposureSettings {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:40 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:58 EST | Date: 2026-12-27

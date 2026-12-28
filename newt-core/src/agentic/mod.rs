@@ -3342,7 +3342,8 @@ async fn run_chat_turn(
             // comes down before this iteration's first writer (the debug /
             // trace echoes below print BEFORE the wired `call()` erase).
             dismiss_completed_spill(&completed_spill_renderer);
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
             // Check the brief before #2637 reuses an unchanged bare read.
@@ -3685,7 +3686,9 @@ async fn run_chat_turn(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger the verified paths this result surfaced
             // BEFORE the offload may spill the text out of the transcript.
             observed_paths.record(&result, &mut observed_resolver);
@@ -8682,7 +8685,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
             // Check the brief before #2637 reuses an unchanged bare read.
@@ -9034,7 +9038,9 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger verified paths (see the Ollama path).
             observed_paths.record(&result, &mut observed_resolver);
             let result =
@@ -11713,7 +11719,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
             // Check the brief before #2637 reuses an unchanged bare read.
@@ -12056,7 +12063,9 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             // #867 Part A: ledger verified paths (mirrors the OpenAI path).
             observed_paths.record(&result, &mut observed_resolver);
             let result =
@@ -13893,7 +13902,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     color,
                 );
             }
-            if is_hallucination(name, &args) {
+            let bound_user_tool = exposure.is_bound_user_tool(name);
+            if !bound_user_tool && is_hallucination(name, &args) {
                 hallucination_count += 1;
             }
             // Check the brief before #2637 reuses an unchanged bare read.
@@ -14226,7 +14236,9 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     routed_to.get(),
                 )
                 .await;
-            record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            if !bound_user_tool {
+                record_phantom_reach(&mut phantom_reaches, name, &args, &result, ok);
+            }
             observed_paths.record(&result, &mut observed_resolver);
             let result =
                 tools::output_budget::fit_turn_result(name, result, reply_room, spill_store);
