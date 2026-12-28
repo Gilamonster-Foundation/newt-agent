@@ -33,6 +33,8 @@ use agent_mesh_protocol::{Caveats, CountBound, Scope};
 use hickory_resolver::TokioResolver;
 use reqwest::Url;
 
+#[cfg(feature = "confine")]
+pub(crate) mod broker;
 pub(crate) mod net_guard;
 #[cfg(test)]
 #[path = "web_fetch/net_leash.rs"]
@@ -287,18 +289,9 @@ async fn fetch_with_leashed_redirects(
         // `check_net` above; it consults the *effective* net caveat.
         check_net(&caveats.net, &host)?;
 
-        // (2) Resolve + SSRF-screen. Reachability is the effective `net` scope;
-        // crossing into private/loopback space requires the host be named in the
-        // separate `net_private` opt-in (AB-007, #270) — the `net` allowlist
-        // alone never opens private space.
-        let resolved = resolve_host(resolver, &host).await?;
-        let safe =
-            screen_host(&caveats.net, net_private, &host, &resolved).map_err(net_guard_to_tool)?;
-
-        // (3) Pin the connection to a screened IP (anti-DNS-rebinding TOCTOU):
-        // reqwest connects to exactly this address rather than re-resolving, so
-        // a rebind between our check and the connect cannot redirect traffic.
-        let pinned: Vec<SocketAddr> = safe.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
+        // Resolve, screen every address against the effective grants, and
+        // pin the connection to those addresses for this hop.
+        let pinned = screened_addresses(caveats, net_private, resolver, &host, port).await?;
         let client = build_pinned_client(&host, &pinned)?;
 
         // (4) Send with redirects DISABLED so we re-screen each Location.
@@ -365,18 +358,32 @@ fn net_guard_to_tool(e: NetGuardError) -> WebFetchError {
     WebFetchError::denied(e.to_string())
 }
 
-/// Build a reqwest client pinned to `pinned` for `host`, with redirects off and
-/// a request timeout. rustls (no openssl); we never auto-follow redirects.
-fn build_pinned_client(host: &str, pinned: &[SocketAddr]) -> FetchResult<reqwest::Client> {
+/// Shared address screen. Callers check the effective host grant before resolution.
+async fn screened_addresses(
+    caveats: &Caveats,
+    net_private: &Scope<String>,
+    resolver: &TokioResolver,
+    host: &str,
+    port: u16,
+) -> FetchResult<Vec<SocketAddr>> {
+    let resolved = resolve_host(resolver, host).await?;
+    let safe =
+        screen_host(&caveats.net, net_private, host, &resolved).map_err(net_guard_to_tool)?;
+    Ok(safe.iter().map(|&ip| SocketAddr::new(ip, port)).collect())
+}
+
+/// Both paths require explicit redirect handling and screened address pins.
+fn pinned_builder(host: &str, pinned: &[SocketAddr]) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        // Pin DNS for this host to the screened addresses (anti-rebinding).
         .resolve_to_addrs(host, pinned)
-        // As bridle builds it, without `.no_proxy()`: `HTTP(S)_PROXY` still applies, and
-        // a proxy resolves `host` itself, past this pin (a #3160 follow-up).
-        // A modest UA so well-behaved servers respond; identifies the tool.
         .user_agent(concat!("newt-agent/", env!("CARGO_PKG_VERSION")))
+}
+
+/// Ordinary web_fetch retains its existing proxy behavior (#3160).
+fn build_pinned_client(host: &str, pinned: &[SocketAddr]) -> FetchResult<reqwest::Client> {
+    pinned_builder(host, pinned)
         .build()
         .map_err(|e| WebFetchError::denied(format!("could not build HTTP client: {e}")))
 }
@@ -724,4 +731,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:14 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
