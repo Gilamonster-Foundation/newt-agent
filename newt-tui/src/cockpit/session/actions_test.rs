@@ -47,6 +47,97 @@ fn frame(s: &mut Session, w: u16, h: u16) -> String {
         .join("\n")
 }
 
+#[test]
+fn approval_lends_only_its_own_live_output_and_returns_it_on_close() {
+    let (mut s, a) = setup(4);
+    let jobs = ["own output", "other worker"].map(|line| {
+        let call = a.begin_action(None, "run_command", "same command").unwrap();
+        call.start(1);
+        call.write(1, LiveOutputStream::Stderr, format!("{line}\n").as_bytes());
+        call.finish(1);
+        call
+    });
+    let mut request = newt_core::interaction_surface::SurfaceInteraction::blocking(
+        newt_core::interaction_form::confirm("Allow?", "", "yes", "no"),
+    );
+    request.attach_shell_review(Some(newt_policy::permissions::ShellReview {
+        command: "same command",
+        cwd: "workspace",
+        activity: jobs[0].activity_id(),
+        script: None,
+    }));
+    let pending = request.pending_command.as_mut().unwrap();
+    s.review_command(pending);
+    s.window_opened();
+    let view = frame(&mut s, 80, 34);
+    assert!(
+        view.contains("other worker") && !view.contains("own output"),
+        "{view}"
+    );
+    assert_eq!(view.matches("Running same command").count(), 1);
+    assert_eq!(pending.output.join("\n").trim(), "own output");
+    s.window_closed();
+    assert!(frame(&mut s, 80, 34).contains("own output"));
+    jobs[0].complete(outcome(true), "completed", None);
+    pending.output = Default::default();
+    s.review_command(pending);
+    assert!(
+        pending.output.is_empty(),
+        "a stale id must never attach other output"
+    );
+}
+
+#[test]
+fn a_fold_has_one_control_and_preserves_the_command_source() {
+    let (mut s, a) = setup(8);
+    s.signal(Signal::Configure {
+        sticky: true,
+        header: Default::default(),
+        percent: 40,
+        preview: 3,
+        color: ColorMode::Dark,
+    });
+    frame(&mut s, 102, 56);
+    let banner = s.region_height("banner");
+    assert!(banner > 1);
+    let command = "cd projects\nfor d in a b; do echo \"$d\" | sort; done";
+    a.enable_history()
+        .thought(std::time::Duration::from_secs(3));
+    let job = a.begin_action(None, "run_command", command).unwrap();
+    job.complete(outcome(true), "+real addition\n  | literal pipe", None);
+    let committed = s.finished_lines();
+    assert_eq!(committed[1], "Thought for 3s");
+    assert!(
+        committed[2].starts_with("▶ OK Ran cd projects for d"),
+        "{committed:?}"
+    );
+    assert_eq!(s.take_disclosures().len(), 2);
+    frame(&mut s, 102, 56);
+    press(&mut s, KeyCode::F(6));
+    press(&mut s, KeyCode::Right);
+    let page = frame(&mut s, 102, 56);
+    assert_eq!(s.region_height("banner"), banner);
+    assert!(!page.contains("- Thought"));
+    assert!(page.contains("▼ OK Ran cd projects for d"), "{page}");
+    for expected in command
+        .lines()
+        .chain(["+real addition", "  | literal pipe"])
+    {
+        assert!(
+            page.lines()
+                .any(|r| r.trim_end() == format!("  {expected}")),
+            "{page}"
+        );
+    }
+    press(&mut s, KeyCode::Home);
+    press(&mut s, KeyCode::Right);
+    let page = frame(&mut s, 102, 56);
+    assert!(
+        page.lines().any(|r| r.trim_end() == "  opening workspace"),
+        "{page}"
+    );
+}
+
 fn output() -> String {
     (1..=60)
         .map(|n| format!("failure {n:02} expected one result but got another\n"))
@@ -106,11 +197,11 @@ fn report_and_completion_stay_together_across_reads_in_both_presentations() {
             .map(|row| plain_cells(row).into_iter().map(|(c, _)| c).collect())
             .collect();
         let text = lines.join("\n");
-        assert!(text.starts_with("+ OK Ran first\nFirst\n\n┌"));
+        assert!(text.starts_with("> OK Ran first\nFirst\n\n┌"), "{text}");
         assert_eq!(text.matches("正常").count(), 21);
         assert!(!text.contains('�'));
-        assert!(text.ends_with("┘\n\nLast\n+ OK render_report\n+ OK Ran last"));
-        assert_eq!(text.matches("+ OK").count(), 3);
+        assert!(text.ends_with("┘\n\nLast\n> OK render_report\n> OK Ran last"));
+        assert_eq!(text.matches("> OK").count(), 3);
     }
 }
 
@@ -126,7 +217,7 @@ fn report_and_completion_publish_once_in_their_invocation_order() {
     assert!(session.finished_lines().is_empty());
     first.complete(outcome(true), "done", None);
     let text = session.finished_lines().join("\n");
-    let parts: Vec<_> = text.split("+ OK render_report").collect();
+    let parts: Vec<_> = text.split("▶ OK render_report").collect();
     assert_eq!(parts.len(), 3, "{text}");
     assert!(parts[0].contains("First") && parts[0].contains("Last") && parts[0].contains('┘'));
     assert!(parts[1].contains("Another"));
@@ -209,6 +300,48 @@ fn older_history_includes_expired_rows_and_end_restores_following() {
     assert!(newest.contains("contents 25"), "{newest}");
     press(&mut s, KeyCode::Left);
     assert!(!frame(&mut s, 42, 12).contains("contents 25"));
+}
+
+#[test]
+fn wheel_over_open_detail_advances_one_row_without_changing_occurrence_at_the_edges() {
+    let (mut s, a) = setup(8);
+    for name in ["first", "next"] {
+        a.begin_action(None, "run_command", name)
+            .unwrap()
+            .complete(outcome(true), &output(), None);
+    }
+    s.finished_lines();
+    frame(&mut s, 92, 40);
+    press(&mut s, KeyCode::F(6));
+    press(&mut s, KeyCode::BackTab);
+    press(&mut s, KeyCode::Right);
+    let text = frame(&mut s, 92, 40);
+    let y = text.lines().position(|r| r.contains("failure 01")).unwrap() as u16;
+    let id = a.enable_history().entries()[0].id.clone();
+    let view = ratatui::layout::Rect::new(0, 0, 92, s.height);
+    let tick = |s: &mut Session, kind| {
+        assert!(s.pointer(
+            MouseEvent {
+                kind,
+                column: 4,
+                row: y,
+                modifiers: KeyModifiers::NONE
+            },
+            view
+        ));
+        frame(s, 92, 40);
+        let list = s.ui.list(HISTORY).unwrap();
+        assert_eq!(list.selected_id(), Some(id.as_str()));
+        list.entry_window(&id).unwrap()
+    };
+    assert_eq!(tick(&mut s, MouseEventKind::ScrollUp).rows.start, 0);
+    assert_eq!(tick(&mut s, MouseEventKind::ScrollDown).rows.start, 1);
+    assert_eq!(tick(&mut s, MouseEventKind::ScrollUp).rows.start, 0);
+    for _ in 0..65 {
+        tick(&mut s, MouseEventKind::ScrollDown);
+    }
+    assert_eq!(tick(&mut s, MouseEventKind::ScrollDown).hidden_after(), 0);
+    assert_eq!(tick(&mut s, MouseEventKind::ScrollUp).hidden_after(), 1);
 }
 
 #[test]

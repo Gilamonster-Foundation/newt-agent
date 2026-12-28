@@ -2,7 +2,7 @@
 //! into the returned rectangle with its normal modes, selection and caret.
 use super::{Phase, Session, HISTORY, PLAN};
 use newt_core::ColorMode;
-use newtui::components::fold_list::{FoldRow, FoldState};
+use newtui::components::fold_list::FoldRow;
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -11,24 +11,9 @@ use ratatui::{
 };
 use std::fmt::Write as _;
 
-pub(super) fn collapsed(mode: ColorMode) -> char {
-    if mode.is_mono() {
-        '>'
-    } else {
-        '▶'
-    }
-}
+pub(in crate::cockpit) use crate::reading::{collapsed, detail_style, disclosure};
 
-fn disclosure(mode: ColorMode, state: FoldState) -> char {
-    match state {
-        FoldState::Collapsed => collapsed(mode),
-        FoldState::Expanded if mode.is_mono() => 'v',
-        FoldState::Expanded => '▼',
-        FoldState::Plain => '-',
-    }
-}
-
-pub(super) fn input_style(color: ColorMode) -> Style {
+pub(in crate::cockpit) fn input_style(color: ColorMode) -> Style {
     match color {
         ColorMode::Light => Style::default()
             .bg(Color::Rgb(247, 245, 240))
@@ -69,7 +54,7 @@ impl Session {
             .enumerate()
         {
             let position = inline.history.y - area.y + i as u16;
-            let (text, style) = match row {
+            let (text, style): (ratatui::text::Line<'_>, Style) = match row {
                 FoldRow::Header {
                     item,
                     selected,
@@ -93,25 +78,33 @@ impl Session {
                     } else {
                         Style::default()
                     };
-                    (text, style)
+                    (text.into(), style)
                 }
                 FoldRow::Body { item: 0, line, .. } => {
                     let Some((_, text)) = self.preamble.rows.get(line) else {
                         continue;
                     };
-                    (format!(" | {text}"), Style::default())
+                    (format!("  {text}").into(), detail_style(self.color))
                 }
                 #[cfg(feature = "live-spill")]
                 FoldRow::Body { item, line, .. } => {
                     use crate::session_history::Voice;
-                    let Some((text, voice)) = self.actions.text(item, line, list, self.color)
+                    let Some((block, voice, more)) =
+                        self.actions.block(item, line, list, self.color)
                     else {
                         continue;
                     };
+                    let text = match voice {
+                        _ if more => block.text.into(),
+                        Some(Voice::Human) => block.into_line(),
+                        Some(Voice::Assistant) | None => block.into_detail(),
+                    };
                     let mut style = match voice {
-                        Some(Voice::Human) => input_style(self.color).add_modifier(Modifier::BOLD),
-                        Some(Voice::Assistant) => Style::default().add_modifier(Modifier::ITALIC),
-                        None => Style::default(),
+                        Some(Voice::Human) => input_style(self.color),
+                        Some(Voice::Assistant) => {
+                            detail_style(self.color).add_modifier(Modifier::ITALIC)
+                        }
+                        None => detail_style(self.color),
                     };
                     if voice.is_some()
                         && self.ui.focused() == Some(HISTORY)

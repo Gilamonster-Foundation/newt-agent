@@ -9,14 +9,22 @@ pub(super) struct Label {
 }
 
 pub(super) fn safe(text: &str, limit: usize) -> String {
+    display(text, limit, ' ')
+}
+
+// Redact once across the complete value. The terminal scanner strips control
+// bytes, so recover logical breaks before scanning each line for display.
+fn display(text: &str, limit: usize, separator: char) -> String {
     let redacted = newt_core::redact_secrets(text);
-    let cells = crate::cockpit::ansi::plain_cells(redacted.as_bytes());
-    let mut out: String = cells
-        .iter()
-        .take(limit)
-        .map(|&(c, _)| if c.is_control() { ' ' } else { c })
-        .collect();
-    if cells.len() > limit {
+    let mut cells = redacted.split('\n').enumerate().flat_map(|(i, line)| {
+        (i > 0).then_some(separator).into_iter().chain(
+            crate::cockpit::ansi::plain_cells(line.as_bytes())
+                .into_iter()
+                .map(|(c, _)| if c.is_control() { ' ' } else { c }),
+        )
+    });
+    let mut out: String = cells.by_ref().take(limit).collect();
+    if cells.next().is_some() {
         out.push_str("...");
     }
     out
@@ -46,7 +54,7 @@ impl Label {
                 .ok()
                 .and_then(|a| a["pattern"].as_str().map(|s| safe(s, 160)))
                 .unwrap_or_default(),
-            "run_command" | "lifecycle" => safe(detail, 4096),
+            "run_command" | "lifecycle" => display(detail, 4096, '\n'),
             "read_file" | "edit_file" | "write_file" | "delete_file" | "list_dir" | "find"
             | "code_search" | "tool_search" | "where_is" | "use_skill" | "git" | "prompt_read"
             | "artifact_read" => safe(detail, 256),
@@ -121,7 +129,7 @@ impl Label {
                 ok
             }
         };
-        let status = if ok { "+ OK" } else { "x Failed" };
+        let status = if ok { "OK" } else { "x Failed" };
         let detail = match (changes, self.tool.as_str()) {
             (Some((add, del)), _) => format!(" +{add} -{del}"),
             (_, "read_file") if ok => count(body.lines().count(), "line", "lines"),

@@ -50,6 +50,32 @@ dep-graph/map lint, not a theorem.
 *displayed* action (`authorization_sound`, `hidden_action_rejected`). Its
 temporal counterpart is `../spec/tla/PromptControls.tla`.
 
+### Terminal interaction
+
+[`NewtInteraction/Terminal.lean`](NewtInteraction/Terminal.lean) models one-row
+wheel movement, the shared scrollbar column, header and focus stability,
+selection across visual wraps, nested review sections, confirmation of an
+armed response and release of a proposed checklist. See
+`BHV-TERMINAL-*` in [the behavior registry](../spec/behavior-map.toml) for
+the corresponding Rust paths. The proofs cover the abstract rules. The
+presenter tests exercise a finite set of cases and real terminal gestures.
+
+The Lean library checks its [executable cases](NewtInteraction/TerminalCases.lean)
+against [the fixture](NewtInteraction/terminal.tsv) with `#guard`. Both
+the local and CI gates rerun that guard even if Lake reuses the compiled
+module after only the fixture changes. Rust replays
+that fixture without a Lean dependency. When deliberately changing a rule,
+regenerate the fixture and review the diff alongside the proof and UI changes.
+From the repository root, run
+
+```sh
+(cd formal && lake build NewtInteraction.Terminal && \
+  lake env lean --run NewtInteraction/TerminalCases.lean > NewtInteraction/terminal.tsv)
+just formal
+python3 spec/lint-behavior-map.py --strict
+cargo test -p newt-tui --features rich-tui,live-spill --lib -- lean_terminal_witnesses lean_review_traces
+```
+
 ## How to check it
 
 Needs a Lean toolchain (via [`elan`](https://github.com/leanprover/elan); the
@@ -59,10 +85,11 @@ version is pinned in `lean-toolchain`). No Mathlib.
 just formal       # the whole gate, exactly as CI runs it
 ```
 
-That is four steps, and `lake build` alone is only the first:
+The full gate also checks for stale terminal cases after a cached build.
 
 ```sh
-cd formal && lake build            # checks every theorem; exit 0 iff all proofs go through
+(cd formal && lake build)
+(cd formal && lake env lean ./NewtInteraction.lean)  # compare the included cases with Lean
 bash formal/check-libraries.sh     # ANTI-VACUOUS: proves the build checked EVERY library
 bash formal/test-check-libraries.sh# the guard's own regression suite
 TLA_SPEC_DIR="$PWD/formal/tla" bash spec/tla/check.sh ContentAddressableLog

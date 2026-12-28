@@ -1582,7 +1582,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         &self,
         store: &newt_core::ConversationStore,
         req: &newt_policy::PermissionRequest,
-        _review: Option<&newt_policy::permissions::ScriptReview>,
+        _review: Option<newt_policy::permissions::ShellReview<'_>>,
     ) -> (PromptChoice, &'static str) {
         // B0b-2 (#1846): publish the OFFER — the definition AND the instance
         // that binds it — so the answer is validated against the offer that
@@ -1642,7 +1642,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 None => context.into(),
             });
             let mut interaction = SurfaceInteraction::blocking(displayed);
-            interaction.command_review = _review.cloned().map(CommandReview::Script);
+            interaction.attach_shell_review(_review);
             interaction
         };
         #[cfg(feature = "rich-tui")]
@@ -2275,11 +2275,11 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         self.ask_recorded(baseline, requests, false, false)
     }
 
-    fn ask_with_script_review(
+    fn ask_with_command_review(
         &mut self,
         baseline: &newt_core::Caveats,
         requests: &[newt_policy::PermissionRequest],
-        review: Option<&newt_policy::permissions::ScriptReview>,
+        review: Option<newt_policy::permissions::ShellReview<'_>>,
     ) -> newt_policy::PermissionDecision {
         let result = self.ask_scoped(baseline, requests, false, false, review);
         self.record_decision(result)
@@ -2514,7 +2514,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         requests: &'r [newt_policy::PermissionRequest],
         operation_only: bool,
         preapproved: bool,
-        review: Option<&newt_policy::permissions::ScriptReview>,
+        review: Option<newt_policy::permissions::ShellReview<'_>>,
     ) -> Result<ControlFlow<(), newt_core::Caveats>, PermissionRefusal<'r>> {
         let first = requests.first();
         // An "Ask first" runbook tool (#3547) is asked every call, so full
@@ -2852,7 +2852,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                             }
                         }),
                     );
-                    interaction.command_review = review.cloned().map(CommandReview::Script);
+                    interaction.attach_shell_review(review);
                     let decoded = match self.ask_surface {
                         Some(ask) => match ask(&interaction) {
                             HumanQuestionOutcome::Answer(answer) => decode_answer(

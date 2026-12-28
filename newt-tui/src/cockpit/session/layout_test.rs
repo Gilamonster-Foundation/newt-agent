@@ -525,7 +525,7 @@ fn resize_releases_and_restores_the_requested_frame() {
 /// Model changes and ledger progress must update the live text without
 /// replacing the artwork or leaving stale steps after a dismissal.
 #[test]
-fn the_header_tracks_plan_progress_and_compacts_for_inspection() {
+fn the_header_tracks_plan_progress_and_keeps_its_size_for_inspection() {
     let ledger = Arc::new(newt_core::SessionStepLedger::default());
     let mut s = Session::framed(false);
     s.signal(Signal::Plan(plan::reader(ledger.clone())));
@@ -545,7 +545,7 @@ fn the_header_tracks_plan_progress_and_compacts_for_inspection() {
     assert!(text(&s, "updated").contains("updated  ·  1 of 2 steps done"));
     assert!(s.ui.enter(HISTORY));
     s.measure(100, 30, 3);
-    assert_eq!(s.region_height("banner"), 1);
+    assert_eq!(s.region_height("banner"), 8);
     assert_eq!(s.top_rows(), 0);
     s.ui.back();
     ledger.clear();

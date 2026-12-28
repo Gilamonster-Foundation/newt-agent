@@ -2022,12 +2022,18 @@ async fn exec_bridled(
         .filter(|request| !permits_filesystem_request(caveats, request))
         .cloned()
         .collect();
+    let evidence = newt_policy::permissions::ShellReview {
+        command: cmd,
+        cwd,
+        activity: live_output.as_ref().and_then(|sink| sink.activity_id()),
+        script: None,
+    };
     let admitted = if missing.is_empty() {
         None
     } else {
         let decision = permission_gate
             .as_deref_mut()
-            .map(|gate| gate.ask_with_caveats(caveats, &missing));
+            .map(|gate| gate.ask_with_command_review(caveats, &missing, Some(evidence)));
         match decision {
             Some(PermissionDecision::Allow(allowed))
                 if needed
@@ -2154,9 +2160,11 @@ async fn exec_bridled(
                                 })
                             })
                             .map(|(_, review)| review);
-                        if let PermissionDecision::Allow(widened) =
-                            gate.ask_with_script_review(caveats, &requests, script)
-                        {
+                        if let PermissionDecision::Allow(widened) = gate.ask_with_command_review(
+                            caveats,
+                            &requests,
+                            Some(newt_policy::permissions::ShellReview { script, ..evidence }),
+                        ) {
                             if script.is_some()
                                 && super::script_review::capture(cmd, cwd, caveats) != review
                             {

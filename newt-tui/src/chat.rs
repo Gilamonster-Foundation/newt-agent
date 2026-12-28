@@ -841,6 +841,8 @@ struct PlanApprovalSeed<'a> {
 /// lives in [`run_plan_approval`] so a scripted gate can drive it end to end.
 #[derive(Debug, Default)]
 struct PlanApprovalEffects {
+    /// Release the reviewed steps to the progress panel only on approval.
+    approved: bool,
     /// The one turn that runs next without the operator typing — at most one,
     /// only on approval or a discussion answer.
     queued: Option<PendingPlanTurn>,
@@ -864,6 +866,28 @@ struct PlanApprovalEffects {
     /// its reply (receipt, state or usage). The loop shows it and asks about
     /// the same plan again, with no turn in between.
     shepherding: Option<String>,
+}
+
+impl PlanApprovalEffects {
+    /// Apply a decision both at turn end and during immediate re-approval.
+    fn apply_abandonment(
+        &self,
+        states: &ConversationModeStates,
+        ledger: &dyn newt_core::StepLedger,
+        conversation: Option<(&newt_core::ConversationStore, &str)>,
+    ) -> anyhow::Result<()> {
+        if self.abandoned {
+            states.set_stopped_run(None);
+            states.auto.clear();
+            ledger.clear();
+            // Re-approval can return straight to the prompt without a
+            // turn save. Clear only the resumable plan, leaving prose intact.
+            if let Some((store, id)) = conversation {
+                store.update_plan_snapshot(id, &ledger.snapshot())?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Return an unresolved checkout to the planner once. Repeated failure leaves
@@ -1424,6 +1448,7 @@ fn run_plan_approval_with(
                 effects.notice = format!("plan approval: {error}");
                 return effects;
             }
+            effects.approved = true;
             effects.shepherd = parent.map(|parent| Box::new(parent.clone()));
             effects.notice = if auto_approve {
                 "plan auto-approved under /mode full-auto — handing its steps to members."
@@ -1437,6 +1462,7 @@ fn run_plan_approval_with(
                 effects.notice = format!("plan approval: {error}");
                 return effects;
             }
+            effects.approved = true;
             effects.switch_to_dev = entry == PlanEntry::OperatorSelected;
             // Seed the implementation turn: the operator types nothing.
             // Harness-authored, so it carries its own origin, and the
@@ -3413,7 +3439,8 @@ fn session_body(
     )?;
     #[cfg(all(unix, feature = "rich-tui"))]
     startup(crate::cockpit::session::Signal::Plan(
-        crate::cockpit::session::plan::reader(step_owner.clone()),
+        crate::cockpit::session::plan::reader(step_owner.clone())
+            .watch(&preferences.conversation_mode_states.plan),
     ));
     // #1662: `lifecycle_session` (minted above) replaced
     // `SystemTime::now().as_secs()`, so two Newts launched in the same second —
@@ -3549,6 +3576,8 @@ fn session_body(
             open_permission_panel: &open_permission_panel,
             #[cfg(all(unix, feature = "rich-tui"))]
             configure_frame: &mut configure_frame,
+            #[cfg(all(unix, feature = "rich-tui"))]
+            signal: &startup,
             show_resume: &show_resume,
             show_conversation: &show_conversation,
         },

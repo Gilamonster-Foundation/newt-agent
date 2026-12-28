@@ -1,5 +1,6 @@
 //! #3792. Ground the keyboard route and single scrollback handoff in a
-//! disposable real terminal. The action feed is local and deterministic.
+//! disposable real terminal. Ground the history selection and wheel tests
+//! in the actual viewport. No clipboard writes or commands are performed.
 use super::*;
 use crate::cockpit::test_tty::{modes_equal, termios_of, TestTty};
 use crate::completed_spill::CompletedSpillArchive;
@@ -20,6 +21,7 @@ pub(crate) fn rich_actions_case() {
     let before = termios_of(0);
     let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
     presenter.begin_session(false).unwrap();
+    presenter.capture_mouse(true).unwrap();
     assert_eq!((presenter.screen.cols, presenter.screen.rows), (80, 24));
     presenter
         .handle_request(SurfaceRequest::Startup(Signal::Configure {
@@ -114,6 +116,17 @@ pub(crate) fn rich_actions_case() {
     presenter.poll_keys().unwrap();
     let old = paint(&mut presenter);
     assert!(old.contains("an earlier failure"), "{old}");
+    let row = old
+        .lines()
+        .position(|r| r.contains("an earlier failure"))
+        .unwrap() as u16;
+    presenter.screen.pointer_down(0, row).unwrap();
+    presenter.screen.pointer_drag(79, row + 1).unwrap();
+    assert_eq!(
+        presenter.screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy("an earlier failure\nan earlier failure".into()),
+        "{old}"
+    );
     tty.type_bytes(b"\x1b[6~\r \x1b[200~do not submit\x1b[201~");
     presenter.poll_keys().unwrap();
     assert_eq!(presenter.editor.draft(), "keep draft");
@@ -179,7 +192,7 @@ pub(crate) fn rich_actions_case() {
     assert!(rows
         .iter()
         .any(|row| String::from_utf8_lossy(row).contains("Report ready")));
-    assert_eq!(rows.back().unwrap(), b"+ OK render_report");
+    assert_eq!(rows.back().unwrap(), "▶ OK render_report".as_bytes());
     presenter.show(b"next reply\r\n").unwrap();
     presenter.draw().unwrap();
     assert_eq!(
@@ -187,7 +200,7 @@ pub(crate) fn rich_actions_case() {
             .screen
             .tail
             .iter()
-            .filter(|r| *r == b"+ OK render_report")
+            .filter(|r| *r == "▶ OK render_report".as_bytes())
             .count(),
         1
     );
@@ -223,6 +236,103 @@ pub(crate) fn rich_actions_case() {
         tall.lines().last().unwrap().contains("fixture-model"),
         "{tall}"
     );
+    presenter.finish().unwrap();
+    assert!(modes_equal(&before, &termios_of(0)));
+}
+
+/// Ground the inline fold, wheel direction and clipboard laws in a pinned
+/// PTY with tracked mouse reporting and the actual source coordinates.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn inline_history_keeps_the_banner_and_scroll_direction() {
+    crate::interaction_view_pty_test::drive_cockpit_case("inline_history");
+}
+
+pub(crate) fn inline_history_case() {
+    let tty = TestTty::for_session();
+    let before = termios_of(0);
+    let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
+    presenter.begin_session(false).unwrap();
+    presenter.capture_mouse(true).unwrap();
+    presenter
+        .handle_request(SurfaceRequest::Startup(Signal::Configure {
+            sticky: true,
+            header: Default::default(),
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Dark,
+        }))
+        .unwrap();
+    let archive = Arc::new(CompletedSpillArchive::default());
+    presenter
+        .handle_request(SurfaceRequest::SetSpillArchive(archive.clone()))
+        .unwrap();
+    presenter
+        .handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+        .unwrap();
+    presenter.draw().unwrap();
+    let first = archive
+        .begin_action(None, "run_command", "cargo test")
+        .unwrap();
+    first.complete(
+        ActionOutcome::Returned {
+            ok: false,
+            execution: None,
+            exit_code: Some(101),
+        },
+        &"an earlier failure\n".repeat(28),
+        None,
+    );
+    presenter.show(b"assistant reply\r\n").unwrap();
+    presenter.draw().unwrap();
+    let height = presenter.session.as_ref().unwrap().top_rows();
+    assert!(height > 1);
+    // The small grid emulator has no alternate-screen stack. Use the
+    // primary receipt's real terminal coordinates before clicking.
+    let (first, rows) = presenter.screen.on_screen();
+    let y = presenter
+        .screen
+        .tail
+        .range(first..)
+        .zip(rows)
+        .find(|(r, _)| String::from_utf8_lossy(r).contains("exit 101"))
+        .unwrap()
+        .1
+        + 1;
+    tty.type_bytes(format!("\x1b[<0;2;{y}M\x1b[<0;2;{y}m").as_bytes());
+    presenter.poll_keys().unwrap();
+    presenter.draw().unwrap();
+    let session = presenter.session.as_ref().unwrap();
+    assert_eq!(session.top_rows(), height);
+    assert!(!session.inspecting());
+    let lines = &presenter.screen.scrollback.page;
+    let row = lines
+        .iter()
+        .find(|p| String::from_utf8_lossy(&p.1).contains("an earlier failure"))
+        .unwrap()
+        .0;
+    let wheel = |p: &mut Presenter, code| {
+        tty.type_bytes(format!("\x1b[<{code};2;{}M", row + 1).as_bytes());
+        p.poll_keys().unwrap();
+        p.draw().unwrap();
+        p.screen
+            .scrollback
+            .page
+            .iter()
+            .find(|p| String::from_utf8_lossy(&p.1).contains("an earlier failure"))
+            .unwrap()
+            .0
+    };
+    assert_eq!(wheel(&mut presenter, 65), row - 1);
+    assert_eq!(wheel(&mut presenter, 64), row);
+    presenter.screen.pointer_down(0, row).unwrap();
+    presenter.screen.pointer_drag(79, row + 1).unwrap();
+    assert_eq!(
+        presenter.screen.pointer_up().unwrap(),
+        pointer_on_screen::Release::Copy("an earlier failure\nan earlier failure".into())
+    );
+    presenter.screen.scrollback.close();
+    presenter.draw().unwrap();
     presenter.finish().unwrap();
     assert!(modes_equal(&before, &termios_of(0)));
 }

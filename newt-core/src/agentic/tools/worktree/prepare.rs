@@ -174,20 +174,20 @@ impl PermissionGate for Guard<'_, '_> {
         base: &Caveats,
         requests: &[PermissionRequest],
     ) -> PermissionDecision {
-        self.ask_with_script_review(base, requests, None)
+        self.ask_with_command_review(base, requests, None)
     }
 
-    fn ask_with_script_review(
+    fn ask_with_command_review(
         &mut self,
         base: &Caveats,
         requests: &[PermissionRequest],
-        review: Option<&newt_policy::permissions::ScriptReview>,
+        review: Option<newt_policy::permissions::ShellReview<'_>>,
     ) -> PermissionDecision {
         let decision = self
             .inner
             .as_deref_mut()
             .map_or(PermissionDecision::Deny, |g| {
-                g.ask_with_script_review(base, requests, review)
+                g.ask_with_command_review(base, requests, review)
             });
         self.checked(decision)
     }

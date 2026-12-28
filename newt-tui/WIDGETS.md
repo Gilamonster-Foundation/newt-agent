@@ -51,6 +51,7 @@ The same keyboard handlers receive both kinds of input.
 | Interaction | NewtUI part and host | Result |
 | --- | --- | --- |
 | Single choice, plan confirmation, permission request, local answer during a web wait | [Interaction view](src/interaction_view.rs) binds offered choices to `Dialog` responses. [Permissions](src/permissions.rs) supplies the IDs and scopes. | A visible button returns an offered ID. A clipped button previews its scope first. Closing, losing input and submitting stay distinct. |
+| Command, previous output and proposed plan | [Review data](src/interaction_view/terminal/details.rs) supplies the title, key, initial state and lines for each [section](src/reading/sections.rs). NewtUI `Accordion` and `FoldRow` provide independent disclosures inside the decision window. | F2 toggles the command or plan. F3 toggles prior output. Page keys scroll the review and Shift with a page key scrolls history. The selected answer stays put. |
 | Text and secret fields | The same window hosts [an embedded editor](src/rich_input/field.rs) for visible text and a masked reader for secrets. | A submitted answer goes to its caller. Secrets have no editable history. |
 | Clarification batch | [Clarification modal](src/clarification_modal.rs) keeps wrapped options, marks, answer and key hint together. | Select, mark, type or return to discussion. Scrolling leaves the draft intact. |
 | Script and Git loop review | [Interaction view](src/interaction_view.rs) and the read-only viewer | F4 inspects. Tab compares script and command. [Related files](src/approval_files.rs) uses a rooted file handle on supported systems. Closing the viewer returns to the pending decision. |
@@ -120,6 +121,9 @@ remain authoritative.
 Exercise the [permission fixture](src/interaction_view/terminal/decision_tests.rs),
 [window projection](src/modal/window/tests.rs), [panel clicks](src/panel/pointer/tests.rs)
 and [timeline disclosures](src/cockpit/session/actions_test/landmarks.rs).
+The [Lean model](../formal/NewtInteraction/Terminal.lean) specifies the reading
+and approval rules. The [presenter tests](src/cockpit/presenter_terminal_laws.rs)
+and the permission fixture replay the same [cases](../formal/NewtInteraction/terminal.tsv).
 The [terminal tests](src/interaction_view_pty_test.rs) also check resize,
 suspension, restoration and return to the draft on a real pseudo-terminal.
 

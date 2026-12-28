@@ -22,6 +22,18 @@ fn window(session: &Session) -> std::ops::Range<usize> {
 }
 
 #[test]
+fn empty_initialization_has_no_disclosure_in_history() {
+    let mut session = Session::new(true);
+    session.transition(Phase::Ready);
+    session.measure(80, 32, 3);
+    let lines = session.finished_lines();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("Initialization"), "{lines:?}");
+    #[cfg(feature = "live-spill")]
+    assert!(session.take_disclosures().is_empty());
+}
+
+#[test]
 fn fast_and_slow_launch_accept_no_typeahead_before_success() {
     for n in [0, 1, 75] {
         for (mut s, start) in [(Session::new(true), 68), (Session::framed(true), 71)] {

@@ -45,6 +45,335 @@ fn render(input: &mut ModalInput, window: &mut Window<'_>, width: u16, height: u
         .collect()
 }
 
+/// Keep the authored checklist out of the actual offer and answer log.
+/// The body and inspector should show literal text even if it looks like
+/// Markdown, and scrolling should never move or submit the selected choice.
+#[cfg(unix)]
+#[test]
+fn review_keeps_plan_steps_literal_and_choices_stationary() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let question = "Edit only approved files\nHost checks\nApprove the work?";
+    let form = crate::permissions::choice_form(question, newt_core::agentic::PLAN_APPROVAL_CHOICES);
+    let other =
+        crate::permissions::choice_form(question, &newt_policy::permissions::PUBLICATION_CHOICES);
+    let mut steps = vec![" [>] read **literal** | path".to_string()];
+    steps.extend((2..=60).map(|n| format!(" [ ] verify phase {n}")));
+    assert!(plan_review(&other, &steps).is_none());
+    let display = plan_review(&form, &steps).unwrap();
+    assert_eq!(form.definition.markdown, question);
+    assert_eq!(
+        form.definition.note.as_deref(),
+        Some(newt_core::tty::MODAL_CONTROL_HINT)
+    );
+    assert_eq!(display.definition.controls, form.definition.controls);
+    assert_eq!(display.definition.note, form.definition.note);
+    assert_eq!(display.default_choice(), form.default_choice());
+    let mut input = ModalInput::new(&display);
+    input.resizable = true;
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    let height = requested_rows(&display, (102, 57));
+    assert!(height <= 29);
+    let first = render(&mut input, &mut window, 102, height);
+    let text = first.join("\n");
+    for expected in [
+        "Host checks",
+        "Approve the work?",
+        "Plan · 60 steps",
+        "**literal** | path",
+        "PgUp/PgDn",
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
+    assert!(!text.contains("Shift+PgUp"), "no history reader here");
+    let arrows = if input.button_rows > 1 {
+        "↑↓"
+    } else {
+        "←→"
+    };
+    assert!(text.contains(arrows), "{text}");
+    assert!(input.inspection_text.contains("verify phase 60"));
+    assert_eq!(input.window_event(key(KeyCode::F(2)), &mut window), None);
+    let folded = render(&mut input, &mut window, 102, height).join("\n");
+    assert!(folded.contains("Plan · 60 steps") && !folded.contains("**literal**"));
+    assert_eq!(input.window_event(key(KeyCode::F(2)), &mut window), None);
+    assert_eq!(render(&mut input, &mut window, 102, height), first);
+    let first_button = usize::from(window.area().bottom() - 1 - input.button_rows);
+    let at = window.area();
+    let selected = input.selection();
+    assert_eq!(
+        input.window_event(
+            pointer(MouseEventKind::ScrollDown, at.x + 3, at.y + 3),
+            &mut window
+        ),
+        None
+    );
+    assert!(input.scroll > 0);
+    for _ in 0..20 {
+        assert_eq!(
+            input.window_event(key(KeyCode::PageDown), &mut window),
+            None
+        );
+    }
+    let last = render(&mut input, &mut window, 102, height);
+    assert!(last.join("\n").contains("verify phase 60"), "{last:?}");
+    assert_eq!(input.selection(), selected);
+    assert_eq!(first[first_button..], last[first_button..]);
+    assert_eq!(
+        input.window_event(key(KeyCode::Enter), &mut window),
+        Some(PromptLine::Line("yes".into()))
+    );
+}
+
+fn interpreter() -> SurfaceInteraction {
+    permission_interaction(
+        &PermissionRequest {
+            tool: "run_command".into(),
+            kind: DenialKind::Exec,
+            target: "/bin/bash".into(),
+            reason: "outside the granted authority".into(),
+            harness_bound: false,
+        },
+        &crate::danger::DangerTable::builtin(),
+        PromptChoice::Deny,
+    )
+}
+
+fn retry() -> SurfaceInteraction {
+    let mut request = interpreter();
+    request.attach_shell_review(Some(newt_policy::permissions::ShellReview {
+        command: "bash task.sh 2>&1; echo \"EXIT=$?\"",
+        cwd: "project",
+        activity: Some("active"),
+        script: None,
+    }));
+    request.pending_command.as_mut().unwrap().output =
+        (1..=60).map(|i| format!("attempt {i} EXIT=126")).collect();
+    request
+}
+
+#[test]
+fn lean_review_traces_match_the_decision_window() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let request = retry();
+    let mut count = 0;
+    for line in include_str!("../../../../formal/NewtInteraction/terminal.tsv").lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let ["review", actions, armed, command, output, confirm] = fields.as_slice() else {
+            continue;
+        };
+        count += 1;
+        let mut input = if *armed == "true" {
+            ModalInput::new(&request)
+        } else {
+            ModalInput::new_shared(&request)
+        };
+        let initial = input.selection();
+        let mut layouts = Layouts::for_input(&input);
+        let windows = layouts.open();
+        let mut window = windows.active(&input);
+        let mut frame = render(&mut input, &mut window, 102, 29);
+        for action in actions.bytes() {
+            let code = KeyCode::F(action - b'0');
+            assert_eq!(input.window_event(key(code), &mut window), None, "{line}");
+            assert_eq!(input.selection(), initial, "{line}");
+            frame = render(&mut input, &mut window, 102, 29);
+        }
+        let text = frame.join("\n");
+        assert_eq!(
+            text.contains("bash task.sh"),
+            *command == "true",
+            "{line}\n{text}"
+        );
+        assert_eq!(
+            text.contains("attempt 1 EXIT=126"),
+            *output == "true",
+            "{line}\n{text}"
+        );
+        let expected = (*confirm == "true").then(|| PromptLine::Line("deny".into()));
+        assert_eq!(
+            input.window_event(key(KeyCode::Enter), &mut window),
+            expected,
+            "{line}"
+        );
+    }
+    assert!(count > 0, "missing review traces");
+}
+
+#[test]
+fn nested_command_and_output_leave_the_permission_alone() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let request = retry();
+    let mut input = ModalInput::new(&request);
+    let initial = input.selection();
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    let height = requested_rows(&request, (102, 57));
+    let first = render(&mut input, &mut window, 102, height);
+    let text = first.join("\n");
+    for expected in [
+        "interpreter",
+        "one invocation",
+        "Command",
+        "F2",
+        "Previous output",
+        "F3",
+        "bash task.sh 2>&1; echo \"EXIT=$?\"",
+        "project",
+    ] {
+        assert!(text.contains(expected), "missing {expected}\n{text}");
+    }
+    assert!(!text.contains("EXIT=126"));
+    // Clicking the body and releasing on a response can never answer it.
+    let x = window.area().x + 5;
+    let cmd_row = first.iter().position(|r| r.contains("Command")).unwrap() as u16;
+    let allow = first.iter().position(|r| r.contains("llow once")).unwrap() as u16;
+    assert_eq!(
+        input.window_event(pointer(MouseEventKind::Down(Left), x, cmd_row), &mut window),
+        None
+    );
+    assert_eq!(
+        input.window_event(pointer(MouseEventKind::Up(Left), x, allow), &mut window),
+        None
+    );
+    assert_eq!(input.selection(), initial);
+    let area = window.area();
+    let buttons = usize::from(area.bottom() - 1 - input.button_rows);
+    let y = first
+        .iter()
+        .position(|row| row.contains("Previous output"))
+        .unwrap() as u16;
+    let click = |kind| pointer(kind, area.x + 4, y);
+    for kind in [
+        MouseEventKind::Down(Left),
+        MouseEventKind::Drag(Left),
+        MouseEventKind::Up(Left),
+    ] {
+        assert_eq!(input.window_event(click(kind), &mut window), None);
+    }
+    assert_eq!(render(&mut input, &mut window, 102, height), first);
+    for kind in [MouseEventKind::Down(Left), MouseEventKind::Up(Left)] {
+        assert_eq!(input.window_event(click(kind), &mut window), None);
+    }
+    let both = render(&mut input, &mut window, 102, height).join("\n");
+    assert!(
+        both.contains("bash task") && both.contains("attempt 1 EXIT=126"),
+        "{both}"
+    );
+    assert_eq!(
+        input.window_event(click(MouseEventKind::ScrollDown), &mut window),
+        None
+    );
+    assert_eq!(input.scroll, 1);
+    for _ in 0..20 {
+        assert_eq!(
+            input.window_event(key(KeyCode::PageDown), &mut window),
+            None
+        );
+    }
+    let last = render(&mut input, &mut window, 102, height);
+    assert!(last.join("\n").contains("attempt 60 EXIT=126"), "{last:?}");
+    assert_eq!(&first[buttons..], &last[buttons..]);
+    assert_eq!(input.window_event(key(KeyCode::F(3)), &mut window), None);
+    assert_eq!(render(&mut input, &mut window, 102, height), first);
+    assert_eq!(input.window_event(key(KeyCode::F(6)), &mut window), None);
+    assert!(window.folded());
+    assert_eq!(input.window_event(key(KeyCode::Enter), &mut window), None);
+    assert!(!window.folded());
+    render(&mut input, &mut window, 102, height);
+    assert_eq!(input.selection(), initial);
+    assert_eq!(
+        input.window_event(key(KeyCode::Enter), &mut window),
+        Some(PromptLine::Line("deny".into()))
+    );
+}
+
+#[test]
+fn a_short_command_reserves_only_the_space_its_sections_need() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let mut request = retry();
+    request.pending_command.as_mut().unwrap().output = vec!["EXIT=126".to_owned()].into();
+    let mut input = ModalInput::new(&request);
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    let height = requested_rows(&request, (102, 57));
+    assert!(height < 25, "a short command took {height} out of 57 rows");
+    let first = render(&mut input, &mut window, 102, height).join("\n");
+    assert!(
+        first.contains("1 line") && !first.contains("1 lines"),
+        "{first}"
+    );
+    assert_eq!(input.window_event(key(KeyCode::F(3)), &mut window), None);
+    let opened = render(&mut input, &mut window, 102, height).join("\n");
+    assert!(
+        opened.contains("one invocation") && opened.contains("EXIT=126"),
+        "{opened}"
+    );
+}
+
+#[test]
+fn an_offscreen_section_shortcut_reveals_the_requested_body() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let mut request = retry();
+    request.pending_command.as_mut().unwrap().command = "printf '%s' item\n".repeat(60);
+    let mut input = ModalInput::new(&request);
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    render(&mut input, &mut window, 80, 23);
+    assert_eq!(input.window_event(key(KeyCode::F(3)), &mut window), None);
+    let open = render(&mut input, &mut window, 80, 23).join("\n");
+    assert!(
+        open.contains("Previous output") && open.contains("attempt 1 EXIT=126"),
+        "{open}"
+    );
+    assert_eq!(input.window_event(key(KeyCode::F(2)), &mut window), None);
+    let closed = render(&mut input, &mut window, 80, 23).join("\n");
+    assert!(
+        closed.contains("Command") && !closed.contains("printf"),
+        "{closed}"
+    );
+}
+
+#[test]
+fn a_script_approval_shows_the_actual_command_and_keeps_inspection_separate() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let mut request = interpreter();
+    request.command_review = Some(CommandReview::Script(
+        newt_policy::permissions::ScriptReview {
+            browse_dir: None,
+            path: "check.sh".into(),
+            cwd: "project".into(),
+            command: "bash check.sh '**literal**' 2>&1".into(),
+            source: Ok("printf 'testing'".into()),
+        },
+    ));
+    let mut input = ModalInput::new(&request);
+    let initial = input.selection();
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    let rows = render(&mut input, &mut window, 102, 36);
+    let text = rows.join("\n");
+    assert!(text.contains("bash check.sh '**literal**' 2>&1"), "{text}");
+    assert!(
+        text.contains("F2") && text.contains("F4 review script"),
+        "{text}"
+    );
+    assert_eq!(input.window_event(key(KeyCode::F(2)), &mut window), None);
+    let closed = render(&mut input, &mut window, 102, 36).join("\n");
+    assert!(
+        !closed.contains("**literal**") && closed.contains("interpreter"),
+        "{closed}"
+    );
+    assert_eq!(input.window_event(key(KeyCode::F(4)), &mut window), None);
+    assert!(input.inspection.is_some());
+    assert_eq!(input.selection(), initial);
+}
+
 /// A four-way interpreter prompt in a 102 by 57 pane used six body
 /// rows and repeated the clipped footer choices inside the scroller.
 #[test]

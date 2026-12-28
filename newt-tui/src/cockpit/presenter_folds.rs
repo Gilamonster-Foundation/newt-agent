@@ -18,7 +18,7 @@ use std::sync::Arc;
 use newtui::Key;
 
 use super::*;
-use crate::cockpit::folds::{excerpts, Window, MIN_WINDOW};
+use crate::cockpit::folds::{excerpts, Lines, Window, MIN_WINDOW};
 use crate::cockpit::session::Disclosure;
 
 /// Body lines for a spill handle, if the archive still retains them.
@@ -241,7 +241,7 @@ impl<W: Write> Screen<W> {
 
     /// Open a window over `lines` where the excerpt at `idx` sits. `false`
     /// when the screen has no room to show more than the excerpt already does.
-    fn unfold(&mut self, frame: &Frame, lines: Arc<[String]>) -> io::Result<bool> {
+    fn unfold(&mut self, frame: &Frame, lines: Lines) -> io::Result<bool> {
         let (idx, len) = (frame.idx, frame.len);
         let (first, ys) = self.on_screen();
         if idx < first {
@@ -263,11 +263,7 @@ impl<W: Write> Screen<W> {
         if body < MIN_WINDOW.min(lines.len()) {
             return Ok(false);
         }
-        let window = if let Kind::Entry(Disclosure::Prompt(prompt)) = &frame.kind {
-            Window::prompt(lines, body, prompt.color)
-        } else {
-            Window::new(lines, body)
-        };
+        let window = Window::new(lines, body);
         // Expanding can push an earlier window into history just like new
         // output. Folding those windows moves this excerpt, but leaves the
         // rows from here to the end of the transcript unchanged.
@@ -375,18 +371,28 @@ impl<W: Write> Screen<W> {
                 Ok(true)
             }
             Kind::Committed(handle) => match lines(handle) {
-                Some(lines) => self.unfold(frame, lines),
+                Some(lines) => self.unfold(frame, Lines::Spill(lines)),
                 None => Ok(false),
             },
-            Kind::Entry(Disclosure::Initialization | Disclosure::Decision(_)) => Ok(false),
+            Kind::Entry(Disclosure::Initialization | Disclosure::Activity(_)) => Ok(false),
             Kind::Entry(Disclosure::Prompt(tail)) => {
                 let width = usize::from(self.cols.saturating_sub(5).max(1));
-                let rest = tail
-                    .remaining(width)
-                    .unwrap_or_else(|| Arc::from(["[prompt expired]".into()]));
-                self.unfold(frame, rest)
+                self.unfold(frame, Lines::Prompt(tail.rows(width)))
             }
         }
+    }
+
+    pub(super) fn prompt_at(&self, at: u64) -> Option<&crate::cockpit::prompt::PromptRow> {
+        self.open
+            .iter()
+            .find_map(|open| open.window.prompt_at(at.checked_sub(open.at)? as usize))
+            .or_else(|| {
+                self.scrollback
+                    .documents
+                    .iter()
+                    .rev()
+                    .find_map(|doc| doc.prompt_at(at))
+            })
     }
 
     /// Unfold and focus the newest excerpt on the screen. `false` when there
@@ -691,21 +697,21 @@ impl Presenter {
                     }
                     let lines = self.spill_lines();
                     if let Some(entry) = self.screen.fold_click(row, &lines)? {
-                        if let Some(session) = &mut self.session {
-                            session.expand_entry(&entry);
-                        }
+                        self.reveal_history(&entry)?;
                     }
                     Ok(())
                 }
                 Release::Copy(text) => self.copy(&text),
                 Release::Nothing => Ok(()),
             },
-            MouseEventKind::ScrollUp => match self.screen.fold_wheel(mouse.row, -3)? {
-                true => Ok(()),
-                false => self.hand_back_mouse(),
-            },
-            MouseEventKind::ScrollDown => self.screen.fold_wheel(mouse.row, 3).map(drop),
-            _ => Ok(()),
+            kind => {
+                if let Some(delta) = crate::reading::wheel(kind) {
+                    if !self.screen.fold_wheel(mouse.row, delta)? && delta < 0 {
+                        return self.hand_back_mouse();
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

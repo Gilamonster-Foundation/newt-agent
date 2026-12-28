@@ -658,7 +658,7 @@ install-hooks:
 
 # PIPELINE PARITY for the `formal` recipe below: it mirrors two workflows, and
 # both name it back:
-#   * .github/workflows/formal.yml          — `lake build` + check-libraries.sh
+#   * .github/workflows/formal.yml          — Lean build, terminal cases and library guard
 #                                             + the guard's own regression suite
 #   * .github/workflows/behavior-formal.yml — the NAMED formal/tla models
 # When you edit either workflow, edit this recipe to match.
@@ -672,6 +672,8 @@ install-hooks:
 # Re-check the machine-checked core: Lean proofs + TLA+ models.
 formal:
     cd formal && lake build
+    # Recheck include_str even on a cache hit after a fixture-only change.
+    cd formal && lake env lean ./NewtInteraction.lean
     bash formal/check-libraries.sh
     bash formal/test-check-libraries.sh
     TLA_SPEC_DIR="$PWD/formal/tla" bash spec/tla/check.sh ContentAddressableLog

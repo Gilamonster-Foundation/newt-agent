@@ -76,6 +76,10 @@ impl Stream {
 }
 
 impl LiveOutput for Call {
+    fn activity_id(&self) -> Option<&str> {
+        Some(&self.id)
+    }
+
     fn start(&self, generation: u64) {
         let mut state = self.stream.lock();
         if self.closed.load(Ordering::Acquire) || state.generation.is_some_and(|n| generation <= n)

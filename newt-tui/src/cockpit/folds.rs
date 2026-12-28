@@ -14,6 +14,8 @@
 
 use std::sync::Arc;
 
+use super::prompt::PromptRow;
+#[cfg(test)]
 use newt_core::ColorMode;
 use newtui::components::fold_list::{thumb, FoldLimits, FoldList};
 use newtui::{Component as _, Key};
@@ -97,14 +99,27 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
 
 /// An open window over one retained body.
 pub(crate) struct Window {
-    lines: Arc<[String]>,
+    lines: Lines,
     fold: FoldList,
-    prompt_color: Option<ColorMode>,
+}
+
+pub(super) enum Lines {
+    Spill(Arc<[String]>),
+    Prompt(Vec<PromptRow>),
+}
+
+impl Lines {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Spill(lines) => lines.len(),
+            Self::Prompt(lines) => lines.len(),
+        }
+    }
 }
 
 impl Window {
     /// Open `lines` in a window of at most `rows` body rows.
-    pub(crate) fn new(lines: Arc<[String]>, rows: usize) -> Self {
+    pub(super) fn new(lines: Lines, rows: usize) -> Self {
         let rows = rows.max(1);
         let mut fold = FoldList::new(
             [lines.len()],
@@ -115,18 +130,14 @@ impl Window {
             },
         );
         fold.set_expanded(0, true);
-        Self {
-            lines,
-            fold,
-            prompt_color: None,
-        }
+        Self { lines, fold }
     }
 
-    pub(crate) fn prompt(lines: Arc<[String]>, rows: usize, color: ColorMode) -> Self {
-        Self {
-            prompt_color: Some(color),
-            ..Self::new(lines, rows)
-        }
+    pub(super) fn prompt_at(&self, row: usize) -> Option<&PromptRow> {
+        let Lines::Prompt(lines) = &self.lines else {
+            return None;
+        };
+        lines.get(self.shown().nth(row)?)
     }
 
     /// The body lines in view.
@@ -142,7 +153,7 @@ impl Window {
     /// Spill controls lead the result. A prompt keeps its quoted text
     /// contiguous, with its only control just below the last visible line.
     pub(crate) fn control_row(&self) -> usize {
-        if self.prompt_color.is_some() {
+        if matches!(self.lines, Lines::Prompt(_)) {
             self.shown().len()
         } else {
             0
@@ -168,14 +179,15 @@ impl Window {
         let shown = self.shown();
         let total = self.lines.len();
         let bar = thumb(total, shown.len(), shown.start);
-        let ascii = self.prompt_color.is_some_and(ColorMode::is_mono);
+        let prompt = self.prompt_at(0);
+        let ascii = prompt.is_some_and(|row| row.color.is_mono());
         let keys = if focused {
             " · ↑↓ scroll · Space fold · Tab next · Esc prompt"
         } else {
             " · F4 focuses"
         };
         let mut rows = Vec::with_capacity(self.height());
-        if self.prompt_color.is_none() {
+        if prompt.is_none() {
             let head = format!(
                 "▾ lines {}-{} of {total}{keys}",
                 (shown.start + 1).min(total),
@@ -190,19 +202,22 @@ impl Window {
         // Indent, text, one blank, the scrollbar, and the last column left
         // free: a glyph there is where a miscounted width would wrap.
         let text_cols = cols.saturating_sub(5).max(1);
-        for (at, line) in shown.clone().zip(&self.lines[shown.clone()]) {
-            let safe: String = line
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let mut row = if self.prompt_color.is_some() {
-                b"| "
-            } else {
-                b"  "
-            }
-            .to_vec();
-            row.extend(clip_to_width(safe.as_bytes(), text_cols));
-            if bar.is_some() || self.prompt_color.is_none() {
+        for at in shown.clone() {
+            let mut row = match &self.lines {
+                Lines::Prompt(lines) => lines[at]
+                    .render(if bar.is_some() { text_cols + 3 } else { cols })
+                    .into_bytes(),
+                Lines::Spill(lines) => {
+                    let safe: String = lines[at]
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    let mut row = b"  ".to_vec();
+                    row.extend(clip_to_width(safe.as_bytes(), text_cols));
+                    row
+                }
+            };
+            if bar.is_some() || prompt.is_none() {
                 let pad = (text_cols + 3).saturating_sub(visible_width(&row));
                 row.extend(std::iter::repeat_n(b' ', pad));
             }
@@ -216,7 +231,7 @@ impl Window {
             }
             rows.push(row);
         }
-        if self.prompt_color.is_some() {
+        if prompt.is_some() {
             rows.push(clip_to_width(
                 if ascii {
                     b"v less..."
@@ -242,6 +257,17 @@ mod tests {
         (1..=n).map(|i| format!("line {i}")).collect()
     }
 
+    fn prompt(n: usize, color: ColorMode) -> Lines {
+        Lines::Prompt(
+            body(n)
+                .iter()
+                .flat_map(|line| {
+                    PromptRow::wrap(line, 40, color, false, super::super::ansi::Join::Newline)
+                })
+                .collect(),
+        )
+    }
+
     fn text(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|r| plain(r)).collect()
     }
@@ -250,23 +276,23 @@ mod tests {
     /// half and append key hints even after focus returned to the draft.
     #[test]
     fn prompt_window_keeps_the_quote_together_and_ends_with_less() {
-        let mut w = Window::prompt(body(3), 2, ColorMode::Never);
+        let mut w = Window::new(prompt(3, ColorMode::Never), 2);
         for focused in [true, false] {
             let rows = text(&w.rows(80, focused));
-            assert!(rows[0].starts_with("| line 1"));
-            assert!(rows[1].starts_with("| line 2"));
+            assert!(rows[0].starts_with("  line 1"));
+            assert!(rows[1].starts_with("  line 2"));
             assert_eq!(rows[2], "▾ less...");
         }
         assert!(w.key(Key::End));
         let rows = text(&w.rows(80, true));
-        assert!(rows[1].starts_with("| line 3"));
+        assert!(rows[1].starts_with("  line 3"));
         assert_eq!(rows[2], "▾ less...");
     }
 
     /// #3794. The open quote uses the same controls as its preview.
     #[test]
     fn mono_quotes_use_ascii_for_the_scrollbar_and_the_fold_control() {
-        let mut window = Window::prompt(body(5), 2, ColorMode::Mono);
+        let mut window = Window::new(prompt(5, ColorMode::Mono), 2);
         for key in [Key::Home, Key::End] {
             window.key(key);
             let rows = window.rows(50, true);
@@ -355,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_window_shows_a_bounded_slice_with_a_thumb_and_scrolls() {
-        let mut window = Window::new(body(100), 6);
+        let mut window = Window::new(Lines::Spill(body(100)), 6);
         assert_eq!(window.height(), 7);
         let drawn = text(&window.rows(40, false));
         assert_eq!(drawn[0], "▾ lines 1-6 of 100 · F4 focuses");
@@ -381,7 +407,7 @@ mod tests {
     fn a_body_that_fits_has_no_scrollbar_and_control_bytes_never_reach_the_row() {
         let lines: Arc<[String]> =
             ["plain".to_string(), "bell\u{7}here\u{1b}[2J".to_string()].into();
-        let window = Window::new(lines, 6);
+        let window = Window::new(Lines::Spill(lines), 6);
         assert_eq!(window.height(), 3);
         let drawn = window.rows(40, false);
         assert_eq!(text(&drawn)[1].trim_end(), "  plain");
@@ -396,7 +422,7 @@ mod tests {
     #[test]
     fn a_long_line_is_clipped_to_one_row() {
         let lines: Arc<[String]> = ["x".repeat(500)].into();
-        let drawn = Window::new(lines, 6).rows(20, false);
+        let drawn = Window::new(Lines::Spill(lines), 6).rows(20, false);
         assert!(drawn.iter().all(|row| visible_width(row) < 20));
     }
 }

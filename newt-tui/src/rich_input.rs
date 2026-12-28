@@ -64,7 +64,7 @@ use command::{
 };
 
 mod composer;
-mod geometry;
+pub(crate) mod geometry;
 use geometry::{draw_overhang, overhang_rows, wrap_segments};
 
 mod gutter;
@@ -359,7 +359,10 @@ fn prompt_line_with_focus(editor: &Editor, ex_inline: bool, focused: bool) -> Li
     // the way out of it looked like backing out of a command rather than
     // pressing `i`. The mode is carried where vi carries it: the status line
     // (`vi --NORMAL--` in the header) and the mode hint.
-    Line::from(Span::styled("❯ ", Style::default().fg(accent)))
+    Line::from(Span::styled(
+        newt_core::tty::MODAL_INPUT_GLYPH,
+        Style::default().fg(accent),
+    ))
 }
 
 /// The `:`-command text to render on a dedicated **bottom** row (vi-style) —

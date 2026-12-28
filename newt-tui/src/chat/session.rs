@@ -38,6 +38,8 @@ pub(super) struct Surface<'a> {
     pub(super) open_permission_panel: &'a dyn Fn(u16) -> Option<crate::session_worker::PanelWindow>,
     #[cfg(all(unix, feature = "rich-tui"))]
     pub(super) configure_frame: &'a mut dyn FnMut(&newt_core::Config),
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(super) signal: &'a dyn Fn(crate::cockpit::session::Signal),
     pub(super) show_resume: &'a dyn Fn(crate::resume_preview::Notice),
     pub(super) show_conversation: &'a dyn Fn(anyhow::Result<crate::ConversationReply>),
 }

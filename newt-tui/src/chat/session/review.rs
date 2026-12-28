@@ -7,6 +7,12 @@ macro_rules! ask_plan_approval {
         let ledger_now: &newt_core::PlanSnapshot = $ledger_now;
         let ledger_plan: Option<&str> = $ledger_plan;
         let member_caveats = $member_caveats;
+        #[cfg(all(unix, feature = "rich-tui"))]
+        let mount = {
+            let mount = $session.stores.step_ledger.display_plan().0;
+            ($session.ui.signal)(crate::cockpit::session::Signal::ProposedPlan(mount));
+            mount
+        };
         // Members landed part of this plan on a
         // branch: what is left goes to members
         // too, however little it is.
@@ -148,6 +154,18 @@ macro_rules! ask_plan_approval {
             },
             member_caveats,
         );
+        #[cfg(all(unix, feature = "rich-tui"))]
+        if effects.approved {
+            // A shepherded plan can remain clamped while members run.
+            // Even automatic approval can precede the first repaint.
+            $session
+                .preferences
+                .conversation_mode_states
+                .plan
+                .drafting
+                .store(false, std::sync::atomic::Ordering::Release);
+            ($session.ui.signal)(crate::cockpit::session::Signal::ApprovedPlan(mount));
+        }
         if let Some(start) = start {
             $session.plans.pending_shepherd = Some(start);
         }
@@ -163,14 +181,20 @@ macro_rules! ask_plan_approval {
             newt_core::operating_mode::set_session_operating_mode(OperatingMode::Chat);
             $session.preferences.active_operating_mode = OperatingMode::Chat;
         }
-        if effects.abandoned {
-            // #3648: what an explicit `/mode` selection clears, so the
-            // next plan does not resume the abandoned one's branch.
+        if let Err(error) = effects.apply_abandonment(
+            &$session.preferences.conversation_mode_states,
+            $session.stores.step_ledger,
             $session
-                .preferences
-                .conversation_mode_states
-                .set_stopped_run(None);
-            $session.preferences.conversation_mode_states.auto.clear();
+                .history
+                .conversation_store
+                .as_ref()
+                .map(|store| (store, $session.history.active_conversation_id.as_str())),
+        ) {
+            print_newt(
+                &format!("Could not clear the saved plan: {error}"),
+                $session.ui.color,
+                $session.ui.verbose,
+            );
         }
         if let Some(queued) = effects.queued {
             $session.plans.pending_plan_turn = Some(queued);

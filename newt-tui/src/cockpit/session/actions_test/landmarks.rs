@@ -87,7 +87,7 @@ fn folding_a_past_decision_with_the_mouse_returns_the_keys_to_chat() {
     let (_, decision) = s
         .take_disclosures()
         .into_iter()
-        .find(|(_, entry)| matches!(entry, Disclosure::Decision(_)))
+        .find(|(_, entry)| matches!(entry, Disclosure::Activity(_)))
         .unwrap();
     s.expand_entry(&decision);
     let text = frame(&mut s, 88, 30);
@@ -154,7 +154,7 @@ fn a_prompt_precedes_work_it_wakes_and_never_becomes_a_spill_choice() {
 /// A disclosure used to cover the end of the third line. Its own row
 /// must replace that whole line, in the live view and the transcript.
 #[test]
-fn a_long_prompt_has_two_quoted_lines_and_a_separate_more_row() {
+fn a_long_prompt_has_one_chevron_and_a_separate_more_row() {
     let (mut s, archive) = setup(4);
     assert_eq!(
         archive
@@ -163,7 +163,7 @@ fn a_long_prompt_has_two_quoted_lines_and_a_separate_more_row() {
         Submission::Recorded
     );
     let folded = frame(&mut s, 50, 20);
-    let expected = "| one\n| two\n▸ more...";
+    let expected = "❯ one\n  two\n▸ more...";
     assert!(
         folded
             .lines()
@@ -212,10 +212,10 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
             Disclosure::Prompt(tail) => {
                 assert_eq!(rows[i], "> more...");
                 let rest = tail.remaining(80).unwrap();
-                assert_eq!(rest[0], if i == 3 { "first" } else { "second" });
-                assert!(view.contains(&rest[0]), "{view}");
+                assert_eq!(rest[0].text, if i == 3 { "first" } else { "second" });
+                assert!(view.contains(&rest[0].text), "{view}");
             }
-            Disclosure::Decision(_) => panic!("the fixture contains only prompts"),
+            Disclosure::Activity(_) => panic!("the fixture contains only prompts"),
         }
         press(&mut s, KeyCode::Left);
         press(&mut s, KeyCode::Esc);
@@ -264,7 +264,7 @@ fn two_preview_lines_expand_reflow_reopen_and_expire() {
     assert_eq!(log.prompt(&body, || true), Submission::Recorded);
     let folded = frame(&mut s, 60, 20);
     assert!(
-        folded.contains("|   line 001") && folded.contains("▸ more..."),
+        folded.contains("❯   line 001") && folded.contains("▸ more..."),
         "{folded}"
     );
     assert!(!folded.contains("line 004"));
@@ -287,6 +287,11 @@ fn two_preview_lines_expand_reflow_reopen_and_expire() {
         .trim();
     let narrow = frame(&mut s, 34, 12);
     assert!(narrow.contains(top), "{top}: {narrow}");
+    // Keeping the three-row banner leaves seven body rows. The old
+    // fifteen-row page now spans three pages, anchored at its first line.
+    press(&mut s, KeyCode::PageDown);
+    let middle = frame(&mut s, 34, 12);
+    assert!(middle.contains("line 193"), "{middle}");
     press(&mut s, KeyCode::PageDown);
     assert!(frame(&mut s, 34, 12).contains("line 200"));
     press(&mut s, KeyCode::Left);

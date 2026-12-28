@@ -51,6 +51,11 @@ impl Assembly<'_, '_> {
         // Step 26.3/26.4: resolve the per-turn feature set once (used
         // for the <state> injection here and the ChatCtx fields below).
         let turn_disposition = prompt_intake.disposition();
+        #[cfg(all(unix, feature = "rich-tui"))]
+        self.preferences
+            .conversation_mode_states
+            .plan
+            .begin_plan_display(turn_disposition);
         // Plan-before-act: what the ledger held before this turn,
         // so the turn-end hook can tell a plan set now from one
         // carried over.

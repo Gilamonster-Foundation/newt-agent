@@ -3,7 +3,7 @@
 #[cfg(feature = "live-spill")]
 mod actions;
 #[cfg(feature = "live-spill")]
-pub(super) use actions::Disclosure;
+pub(super) use actions::{Detail, Disclosure};
 #[cfg(all(test, feature = "live-spill"))]
 mod actions_test;
 mod banner;
@@ -12,14 +12,14 @@ mod inspect;
 mod layout;
 #[cfg(test)]
 mod layout_test;
-mod paint;
+pub(super) mod paint;
 pub(crate) mod plan;
 #[cfg(test)]
 mod plan_test;
 #[cfg(test)]
 mod tests;
 
-use super::ansi::{plain_cells, wrap_row, Row};
+use super::ansi::{plain_cells, Row};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use newt_core::ColorMode;
 use newtui::{
@@ -64,6 +64,8 @@ impl Phase {
 #[derive(Debug)]
 pub(crate) enum Signal {
     Plan(plan::Reader),
+    ProposedPlan(u64),
+    ApprovedPlan(u64),
     Configure {
         sticky: bool,
         header: newt_core::config::HeaderSize,
@@ -113,11 +115,11 @@ impl Preamble {
         self.width = Some(width);
         self.rows.clear();
         let mut start = self.omitted;
+        let width = usize::from(width.saturating_sub(3)).max(1);
         for line in &self.lines {
-            for bytes in wrap_row(line.as_bytes(), usize::from(width.saturating_sub(3))) {
-                let len = bytes.len();
-                self.rows
-                    .push((start, String::from_utf8_lossy(&bytes).into_owned()));
+            for (_, part) in crate::rich_input::geometry::wrap_segments(line, width, width) {
+                let len = part.len();
+                self.rows.push((start, part));
                 start += len;
             }
             start += 1;
@@ -190,6 +192,12 @@ impl Session {
     pub(super) fn signal(&mut self, signal: Signal) {
         match signal {
             Signal::Plan(read) => self.plan.read = Some(read),
+            Signal::ProposedPlan(mount) => self.plan.pending = Some(mount),
+            Signal::ApprovedPlan(mount) => {
+                if self.plan.pending == Some(mount) {
+                    self.plan.pending = None;
+                }
+            }
             Signal::Configure {
                 sticky,
                 header,
@@ -211,6 +219,12 @@ impl Session {
         self.phase == Phase::Starting
     }
 
+    /// The same sanitized rows as the progress panel, held for review.
+    pub(super) fn pending_plan(&self) -> Option<&[String]> {
+        (self.plan.pending.is_some() && !self.plan.rows.is_empty())
+            .then_some(self.plan.rows.as_slice())
+    }
+
     /// A blocking window has the keys. Until it closes the frame is laid out
     /// as at the prompt, so the newest output is in view.
     pub(super) fn window_opened(&mut self) {
@@ -222,6 +236,8 @@ impl Session {
 
     /// The operator is back in the history or the plan, as they left it.
     pub(super) fn window_closed(&mut self) {
+        #[cfg(feature = "live-spill")]
+        self.return_command();
         if let Some(view) = self.before_window.take() {
             (self.ui, self.suspended_frame) = view;
         }
@@ -280,7 +296,7 @@ impl Session {
         let first = !self.committed;
         if first {
             self.committed = true;
-            if self.phase == Phase::Ready {
+            if self.phase == Phase::Ready && !self.preamble.lines.is_empty() {
                 lines.push(format!(
                     "{} {}",
                     paint::collapsed(self.color),
@@ -300,7 +316,7 @@ impl Session {
             &mut lines,
         );
         #[cfg(feature = "live-spill")]
-        if first && self.phase == Phase::Ready {
+        if first && self.phase == Phase::Ready && !self.preamble.lines.is_empty() {
             self.actions
                 .disclosures
                 .push((0, Disclosure::Initialization));
@@ -435,7 +451,7 @@ impl Session {
             && self.ui.list(HISTORY).is_some_and(|l| {
                 l.selected_id() == Some(START) && l.reading(START).is_some_and(|r| r.expanded)
             });
-        let banner = if folded || (self.reading_history() && !initialization) {
+        let banner = if folded {
             1
         } else {
             self.brand.height(cols, rows, self.header)

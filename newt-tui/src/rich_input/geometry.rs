@@ -16,7 +16,7 @@ use tui_textarea::TextArea;
 /// breaking space ends its segment, nothing is dropped) so the cursor maps back
 /// cleanly. Each entry is `(char_index_where_the_segment_starts, segment_text)`;
 /// there is always at least one segment (empty for an empty line).
-pub(super) fn wrap_segments(text: &str, first_w: usize, cont_w: usize) -> Vec<(usize, String)> {
+pub(crate) fn wrap_segments(text: &str, first_w: usize, cont_w: usize) -> Vec<(usize, String)> {
     if text.is_empty() {
         return vec![(0, String::new())];
     }
@@ -203,7 +203,7 @@ pub(super) fn draw_overhang(
 
 /// A left crop skips a partially visible cluster. A click on the second
 /// cell of a wide glyph still lands at the beginning of that glyph.
-pub(super) fn cell_offset(text: &str, target: usize, crop: bool) -> usize {
+pub(crate) fn cell_offset(text: &str, target: usize, crop: bool) -> usize {
     if text.is_ascii() {
         return target.min(text.len());
     }

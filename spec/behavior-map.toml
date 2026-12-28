@@ -1345,6 +1345,165 @@ symbol = "resolution::the_store_refuses_a_reused_idempotency_key"
 path = "newt-core/src/interaction_resolution.rs"
 symbol = "resolve"
 
+[BHV-TERMINAL-001]
+description = "A wheel tick in a transcript or an open scrollable detail moves one row toward older or newer content, clamped at the edges. Opening history keeps the configured banner at fixed dimensions."
+[BHV-TERMINAL-001.status]
+lean = "proven"
+rust = "tested"
+tla = "none"
+trace = "none"
+conformance = "partial"
+[[BHV-TERMINAL-001.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "wheel_is_one_row"
+[[BHV-TERMINAL-001.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "wheel_round_trip"
+[[BHV-TERMINAL-001.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "shared_rail_preserves_fit"
+[[BHV-TERMINAL-001.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "reading_keeps_context"
+[[BHV-TERMINAL-001.refs.rust_tests]]
+path = "newt-tui/src/cockpit/presenter_terminal_laws.rs"
+symbol = "lean_terminal_witnesses_match_the_presenter"
+[[BHV-TERMINAL-001.refs.rust_tests]]
+path = "newt-tui/src/cockpit/session/actions_test.rs"
+symbol = "wheel_over_open_detail_advances_one_row_without_changing_occurrence_at_the_edges"
+[[BHV-TERMINAL-001.refs.rust_tests]]
+path = "newt-tui/src/cockpit/presenter_actions.rs"
+symbol = "rich_actions_hold_the_draft_and_commit_once"
+[[BHV-TERMINAL-001.refs.rust_tests]]
+path = "newt-tui/src/cockpit/presenter_actions.rs"
+symbol = "inline_history_keeps_the_banner_and_scroll_direction"
+[[BHV-TERMINAL-001.refs.production]]
+path = "newt-tui/src/cockpit/presenter_scrollback.rs"
+symbol = "scroll_event"
+[[BHV-TERMINAL-001.refs.production]]
+path = "newt-tui/src/cockpit/presenter_scrollback.rs"
+symbol = "overflows"
+[[BHV-TERMINAL-001.refs.production]]
+path = "newt-tui/src/cockpit/session/inspect.rs"
+symbol = "wheel"
+[[BHV-TERMINAL-001.refs.production]]
+path = "newt-tui/src/cockpit/session/mod.rs"
+symbol = "lay_out"
+
+[BHV-TERMINAL-002]
+description = "Only expandable entries carry a disclosure control. A selection of retained prompt or detail text preserves source breaks, spaces and literal symbols across soft wraps, excluding display cues and padding."
+[BHV-TERMINAL-002.status]
+lean = "proven"
+rust = "tested"
+tla = "none"
+trace = "none"
+conformance = "partial"
+[[BHV-TERMINAL-002.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "only_bodies_have_controls"
+[[BHV-TERMINAL-002.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "payload_excludes_chrome"
+[[BHV-TERMINAL-002.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "wrapping_preserves_copy"
+[[BHV-TERMINAL-002.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "hard_breaks_survive"
+[[BHV-TERMINAL-002.refs.rust_tests]]
+path = "newt-tui/src/cockpit/presenter_scrollback_test.rs"
+symbol = "a_prompt_drag_preserves_the_submitted_text_across_wraps"
+[[BHV-TERMINAL-002.refs.rust_tests]]
+path = "newt-tui/src/cockpit/presenter_scrollback_test.rs"
+symbol = "a_detail_opens_in_place_and_copy_ignores_wrapping_and_gutters"
+[[BHV-TERMINAL-002.refs.rust_tests]]
+path = "newt-tui/src/cockpit/session/actions_test.rs"
+symbol = "a_fold_has_one_control_and_preserves_the_command_source"
+[[BHV-TERMINAL-002.refs.production]]
+path = "newt-tui/src/cockpit/presenter_pointer.rs"
+symbol = "pointer_up"
+[[BHV-TERMINAL-002.refs.production]]
+path = "newt-tui/src/cockpit/presenter_scrollback.rs"
+symbol = "toggle_history"
+[[BHV-TERMINAL-002.refs.production]]
+path = "newt-tui/src/reading.rs"
+symbol = "disclosure"
+
+[BHV-TERMINAL-003]
+description = "Only approval of the current proposal releases that checklist to the progress panel. Abandoning it removes the proposal and a late approval cannot restore it."
+[BHV-TERMINAL-003.status]
+lean = "proven"
+rust = "tested"
+tla = "none"
+trace = "none"
+conformance = "partial"
+[[BHV-TERMINAL-003.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "release_requires_same_plan"
+[[BHV-TERMINAL-003.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "abandoned_stays_absent"
+[[BHV-TERMINAL-003.refs.rust_tests]]
+path = "newt-tui/src/cockpit/session/plan_test.rs"
+symbol = "proposed_steps_belong_to_review_until_this_plan_is_approved"
+[[BHV-TERMINAL-003.refs.rust_tests]]
+path = "newt-tui/src/cockpit/session/plan_test.rs"
+symbol = "drafting_never_flashes_new_steps_in_the_progress_panel"
+[[BHV-TERMINAL-003.refs.rust_tests]]
+path = "newt-tui/src/chat_tests/plan_approval.rs"
+symbol = "abandoning_clears_live_and_resumable_steps_without_removing_the_explanation"
+[[BHV-TERMINAL-003.refs.production]]
+path = "newt-tui/src/chat.rs"
+symbol = "apply_abandonment"
+[[BHV-TERMINAL-003.refs.production]]
+path = "newt-tui/src/cockpit/session/plan.rs"
+symbol = "measure"
+[[BHV-TERMINAL-003.refs.production]]
+path = "newt-tui/src/cockpit/session/mod.rs"
+symbol = "signal"
+
+[BHV-TERMINAL-004]
+description = "Reviewing the command, earlier output or plan never arms a choice. Sections toggle independently and the outer approval keeps its selected response."
+[BHV-TERMINAL-004.status]
+lean = "proven"
+rust = "tested"
+tla = "none"
+trace = "none"
+conformance = "partial"
+[[BHV-TERMINAL-004.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "toggling_twice_restores"
+[[BHV-TERMINAL-004.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "reading_preserves_confirmation"
+[[BHV-TERMINAL-004.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "reading_cannot_arm"
+[[BHV-TERMINAL-004.refs.lean]]
+module = "NewtInteraction.Terminal"
+symbol = "hidden_choice_cannot_confirm"
+[[BHV-TERMINAL-004.refs.rust_tests]]
+path = "newt-tui/src/interaction_view/terminal/decision_tests.rs"
+symbol = "lean_review_traces_match_the_decision_window"
+[[BHV-TERMINAL-004.refs.rust_tests]]
+path = "newt-tui/src/interaction_view/terminal/decision_tests.rs"
+symbol = "nested_command_and_output_leave_the_permission_alone"
+[[BHV-TERMINAL-004.refs.rust_tests]]
+path = "newt-tui/src/cockpit/session/actions_test.rs"
+symbol = "approval_lends_only_its_own_live_output_and_returns_it_on_close"
+[[BHV-TERMINAL-004.refs.production]]
+path = "newt-tui/src/interaction_view/terminal/details.rs"
+symbol = "sections"
+[[BHV-TERMINAL-004.refs.production]]
+path = "newt-tui/src/reading.rs"
+symbol = "toggle"
+[[BHV-TERMINAL-004.refs.production]]
+path = "newt-tui/src/interaction_view.rs"
+symbol = "window_event"
+[[BHV-TERMINAL-004.refs.production]]
+path = "newt-tui/src/cockpit/session/actions.rs"
+symbol = "review_command"
+
 # ───────────────────────── Esc precedence / the escape hatch ──────────────────
 
 # #2005. The ADR is docs/decisions/esc_and_vi_contract.md §4 (the policy) and
