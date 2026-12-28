@@ -257,6 +257,7 @@ mod permissions_panel;
 mod settings_panel;
 // #2932: the `/settings tools` checklist — edits the `[tool_exposure]` policy
 // through the settings form's one mutation path.
+mod caveats_panel;
 #[cfg(feature = "rich-tui")]
 mod components_panel;
 #[cfg(feature = "rich-tui")]
@@ -6300,7 +6301,7 @@ fn build_system_prompt_with_persona(
     sink: Option<&newt_core::agentic::request_report::ReportSink>,
 ) -> String {
     let cfg = test_session_config();
-    build_system_prompt_for(workspace, context, persona, plan_path, &cfg, sink)
+    build_system_prompt_for(workspace, context, persona, plan_path, &cfg, sink, None)
 }
 
 /// The config of a test session: what the sandbox's files resolve to.
@@ -6319,6 +6320,7 @@ fn build_system_prompt_for(
     plan_path: &str,
     cfg: &newt_core::Config,
     sink: Option<&newt_core::agentic::request_report::ReportSink>,
+    scope: Option<&newt_core::ExposureSettings>,
 ) -> String {
     // FR-5 (#999): the active persona's ALTITUDE selects the soul's component SET:
     // the doer's, or the coach's ADVISE-first one, so a coaching persona's overlay
@@ -6334,7 +6336,8 @@ fn build_system_prompt_for(
     // #2932: the soul names only the tools the operator lets the model see: the same
     // `[tool_exposure]` policy that selects the catalog, so the prompt cannot steer
     // the model at a tool the wire never carries.
-    let exposure = newt_core::ExposureSettings::from(cfg.tool_exposure());
+    let configured = newt_core::ExposureSettings::from(cfg.tool_exposure());
+    let exposure = scope.unwrap_or(&configured);
     // The accepted config was validated when it was resolved, so this holds.
     let components = cfg.prompt_components().unwrap_or_else(|e| {
         debug_assert!(false, "accepted config has invalid components: {e}");
@@ -6374,7 +6377,7 @@ fn build_system_prompt_for(
                 .ok()
                 .map(|text| (name, text))
         });
-    let assembled = newt_core::assemble_system_prompt(&newt_core::PromptParts {
+    let parts = newt_core::PromptParts {
         identity: &identity,
         coach_identity: coach,
         context,
@@ -6392,6 +6395,9 @@ fn build_system_prompt_for(
             .as_ref()
             .map(|(file_name, text)| newt_core::ReadmePart { file_name, text }),
         components: &components,
+    };
+    let assembled = newt_core::system_prompt::assemble_with_tools(&parts, &|name| {
+        scope.is_none_or(|policy| policy.operator_visible(name))
     });
     if let Some(s) = sink {
         for n in &assembled.notes {
@@ -6492,7 +6498,7 @@ fn rebuild_system_prompt_for(
         }
         return found.text;
     }
-    assemble_session_prompt(workspace, memory, persona, conversation_id, cfg, sink)
+    assemble_session_prompt(workspace, memory, persona, conversation_id, cfg, sink, None)
 }
 
 /// The assembled prompt (no `[prompt] file` override) from the session's providers
@@ -6505,6 +6511,7 @@ fn assemble_session_prompt(
     conversation_id: &str,
     cfg: &newt_core::Config,
     sink: Option<&newt_core::agentic::request_report::ReportSink>,
+    scope: Option<&newt_core::ExposureSettings>,
 ) -> String {
     let components = cfg.prompt_components().unwrap_or_default();
     // #2934: separate the soul/identity from the project-context additions so
@@ -6538,6 +6545,7 @@ fn assemble_session_prompt(
         &plan_path.to_string_lossy(),
         cfg,
         sink,
+        scope,
     )
 }
 
@@ -6592,7 +6600,7 @@ pub async fn headless_system_prompt(
             session_id: session.clone(),
         })
         .await;
-    assemble_session_prompt(workspace, &memory, None, &session, cfg, sink)
+    assemble_session_prompt(workspace, &memory, None, &session, cfg, sink, None)
 }
 
 /// Keep the active posture's preloaded skill in step with `[skills] off`: a posture binds
@@ -10887,4 +10895,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:03 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
