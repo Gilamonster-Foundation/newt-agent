@@ -67,6 +67,16 @@ pub struct AssembledPrompt {
 /// Join `parts` into the session's system prompt.
 #[must_use]
 pub fn assemble_system_prompt(parts: &PromptParts<'_>) -> AssembledPrompt {
+    assemble_with_tools(parts, &|_| true)
+}
+
+/// Keep the workspace anchor when the active tools exclude the shell. The report
+/// and the model see the same text.
+#[must_use]
+pub fn assemble_with_tools(
+    parts: &PromptParts<'_>,
+    visible: &dyn Fn(&str) -> bool,
+) -> AssembledPrompt {
     let mut notes = Vec::new();
     let mut note = |label: &str, text: &str| {
         notes.push(Annotation {
@@ -96,14 +106,20 @@ pub fn assemble_system_prompt(parts: &PromptParts<'_>) -> AssembledPrompt {
     }
     if on("workspace-header") {
         let header_start = out.len();
-        out.push_str(&format!(
-            "\n\nWorkspace: {}\n\
-             This is the current runtime root. Relative tool paths resolve here; \
-             run_command starts here unless its cwd or command selects another directory. \
-             Other requested paths remain governed by the session's permissions. \
-             Historical notes do not redefine this root.\n",
-            parts.workspace
-        ));
+        out.push_str(&format!("\n\nWorkspace: {}\n", parts.workspace));
+        if visible("run_command") {
+            out.push_str(
+                "This is the current runtime root. Relative tool paths resolve here; \
+                 run_command starts here unless its cwd or command selects another directory. \
+                 Other requested paths remain governed by the session's permissions. ",
+            );
+        } else {
+            out.push_str(
+                "Relative tool paths resolve here. Use the exact relative paths listed by each \
+                 tool when it offers a choice. ",
+            );
+        }
+        out.push_str("Historical notes do not redefine this root.\n");
         note("workspace-header", &out[header_start..]);
     }
 
@@ -184,3 +200,5 @@ pub fn assemble_system_prompt(parts: &PromptParts<'_>) -> AssembledPrompt {
 
     AssembledPrompt { text: out, notes }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
