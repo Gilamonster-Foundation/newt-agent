@@ -4074,6 +4074,28 @@ async fn execute_authorized_tool(
         plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
     );
 
+    let project_scope = hidden_tools.and_then(HiddenTools::project);
+    let limited;
+    let caveats = if let Some(scope) = &project_scope {
+        // The policy also applies to stale calls and provider aliases.
+        // Project file tools cannot ask to widen beyond the chosen roots.
+        if !scope.permits_arguments(name, args)
+            || hidden_tools.is_some_and(|tools| tools.is_operator_hidden(name))
+            || mcp.handles(name)
+        {
+            return host_return(format!(
+                "Tool {name:?} is not available under the current project preset."
+            ));
+        }
+        if !matches!(name, "lifecycle" | "request_user_input") {
+            permission_gate = None;
+        }
+        limited = scope.clamp(caveats.clone());
+        &limited
+    } else {
+        caveats
+    };
+    let build_check_cmd = build_check_cmd.filter(|_| project_scope.is_none());
     let (raw_name, raw_args) = (name, args);
 
     // Persona preferences affect discovery only. Evidence turns can request a
@@ -5670,7 +5692,14 @@ async fn execute_authorized_tool(
             // Several toolchains may each contribute a command; join with `&&`
             // so the confined shell runs them in sequence and short-circuits on
             // the first failure (the safe-subset engine supports `&&`).
-            let cmds = crate::tooling::resolved_phase_commands(effective_path, phase);
+            let cmds = if let Some(scope) = &project_scope {
+                let Some(commands) = scope.commands(workspace, args) else {
+                    return host_return("That project phase or directory is not available under the current preset.".to_owned());
+                };
+                commands.to_vec()
+            } else {
+                crate::tooling::resolved_phase_commands(effective_path, phase)
+            };
             if cmds.is_empty() {
                 // #1972: root(-or-`dir`)-level detection found nothing — before
                 // giving up, name any first-level subdirectory that DOES have
@@ -7133,4 +7162,4 @@ mod path_alias_attacks;
 #[path = "tools_tests/host_timeout_tree_tests.rs"]
 mod host_timeout_tree_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:09 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27

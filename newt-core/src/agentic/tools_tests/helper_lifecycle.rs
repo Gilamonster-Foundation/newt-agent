@@ -1376,4 +1376,165 @@ fn toolchain_evidence_survives_timeout_trimming_and_forged_child_text() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:48 EST | Date: 2026-12-25
+/// #2960. A stale call cannot choose another phase, directory or checker.
+/// The same frozen command reaches discovery and real dispatcher listing.
+#[tokio::test]
+async fn project_preset_controls_discovery_and_lifecycle_dispatch() {
+    use crate::agentic::NoMcp;
+    use crate::project_caveats::Selection;
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let config: crate::Config =
+        toml::from_str("[lifecycle]\ncheck='cargo check --all-targets'\nclean='cargo clean'\n")
+            .unwrap();
+    let bound = Selection::DEVELOPER.bind(&root, &config);
+    let settings = ExposureSettings::default().with_project(Some(std::sync::Arc::new(bound)));
+    let catalog = json!([lifecycle_tool_definition()]);
+    let (offered, hidden) = select_exposed(
+        catalog.clone(),
+        &settings,
+        None,
+        &Default::default(),
+        crate::tokens::TokenEstimation::default(),
+    );
+    let grant = newt_policy::caveats::Caveats::top();
+    for (args, expected) in [
+        (
+            json!({"phase":"check","action":"list"}),
+            "cargo check --all-targets",
+        ),
+        (json!({"phase":"clean","action":"list"}), "not available"),
+        (
+            json!({"phase":"check","dir":".","action":"list"}),
+            "not available",
+        ),
+        (
+            json!({"phase":"check","command":"change","action":"list"}),
+            "not available",
+        ),
+    ] {
+        let answer = execute_tool_with_collaborators(
+            "lifecycle",
+            &args,
+            root.to_str().unwrap(),
+            false,
+            20,
+            &grant,
+            &mut NoMcp,
+            ToolCollaborators {
+                hidden_tools: Some(&hidden),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(answer.contains(expected), "{answer}");
+    }
+    let mut search = catalog;
+    hidden.scope_search(&mut search);
+    assert_eq!(search, offered);
+}
+
+/// #2960. A project write must not request an implicit module extraction
+/// and its independent compiler invocation, even through tool discovery.
+#[test]
+fn project_preset_keeps_implicit_checks_out_of_writes() {
+    use crate::project_caveats::Selection;
+    let tmp = tempfile::tempdir().unwrap();
+    let scope = Selection::DEVELOPER.bind(tmp.path(), &crate::Config::default());
+    let mut defs = tool_definitions();
+    let w = defs
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|d| d["function"]["name"] == "write_file")
+        .unwrap();
+    assert!(w.to_string().contains("move_from"));
+    scope.shape(w);
+    assert!(!w.to_string().contains("move_from"));
+    let fields = &w["function"]["parameters"]["properties"];
+    assert!(fields.get("path").is_some() && fields.get("content").is_some());
+    let args = serde_json::json!({"path":"out.rs","content":"","move_from":{"path":"src.rs","items":["item"]}});
+    assert!(!scope.permits_arguments("write_file", &args));
+}
+
+/// #2960. A displayed project check still needs the prepared build
+/// authority. Exercise the operator decision without starting a process.
+#[test]
+fn project_preset_preserves_the_exact_build_approval() {
+    use crate::project_caveats::Selection;
+    use crate::{Caveats, Scope};
+
+    struct Decision {
+        calls: usize,
+        answer: PermissionDecision,
+    }
+    impl PermissionGate for Decision {
+        fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+            panic!("a build decision needs its prepared caveats")
+        }
+        fn ask_with_caveats(
+            &mut self,
+            prepared: &Caveats,
+            requests: &[PermissionRequest],
+        ) -> PermissionDecision {
+            self.calls += 1;
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            assert_eq!(request.kind, DenialKind::Build);
+            assert_eq!(request.tool, "lifecycle");
+            assert!(request.reason.contains("cargo test --lib"));
+            assert!(!request.reason.contains("cargo clean"));
+            assert_ne!(prepared.exec, Scope::none());
+            std::mem::replace(&mut self.answer, PermissionDecision::Deny)
+        }
+        fn ask_dependency_fetch(
+            &mut self,
+            _: &Caveats,
+            _: &PermissionRequest,
+        ) -> PermissionDecision {
+            panic!("no dependency fetch")
+        }
+        fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+            panic!("no free text")
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let cfg: crate::Config =
+        toml::from_str("[lifecycle]\ntest='cargo test --lib'\nclean='cargo clean'\n").unwrap();
+    let scope = Selection::DEVELOPER.bind(&root, &cfg);
+    let session = scope.clamp(Caveats::top());
+    let args = serde_json::json!({"phase":"test","action":"build"});
+    let command = scope
+        .commands(root.to_str().unwrap(), &args)
+        .unwrap()
+        .join(" && ");
+    let build = crate::confined_exec::build_tool_caveats(&root);
+    assert!(!build_authorized(
+        &root, &command, &build, &session, &mut None, None
+    ));
+    for (answer, expected) in [
+        (PermissionDecision::Deny, false),
+        (PermissionDecision::Allow(session.clone()), false),
+        (PermissionDecision::Allow(build.clone()), true),
+    ] {
+        let mut gate = Decision { calls: 0, answer };
+        let mut channel: Option<&mut dyn PermissionGate> = Some(&mut gate);
+        assert_eq!(
+            build_authorized(&root, &command, &build, &session, &mut channel, None),
+            expected
+        );
+        assert_eq!(gate.calls, 1);
+    }
+    assert_eq!(session.exec, Scope::none());
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
