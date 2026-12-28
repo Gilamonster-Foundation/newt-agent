@@ -7824,7 +7824,7 @@ fn session_body(
                                             decision_notes: "",
                                         },
                                     );
-                                    let (exposure, tools) = session_catalog(plan_active, disposition, true, None);
+                                    let (exposure, tools) = session_catalog(Some(&caveats), plan_active, disposition, true, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
@@ -13088,4 +13088,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:15 EST | Date: 2026-12-27
