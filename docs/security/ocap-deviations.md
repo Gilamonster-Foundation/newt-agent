@@ -67,8 +67,8 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 |---|---|---|---|
 | `governed-push-macos-copy-fence-path-bound` | the confined copy's read fence anchors on the held root objects | 🟠 ACTIVE (macos) | (macOS-only, residual #8: Seatbelt admits paths, so a root swapped between the identity check and the profile may be read by the confined fetch; what is pushed is fixed by oid. Linux anchors on the held descriptors) |
 | `confine-off-build` | compiled backend available for confinement | 🟠 ACTIVE (explicit optional build) | confined executor and shell routes unavailable; host bypass remains explicitly authorized |
-| `b1-os-isolation` | OS isolation + egress proxy | 🟡 GATED | live credentials, untrusted-remote voices (UNREACHABLE) |
-| `local-deputy-egress` | no indirect egress via a host AF_UNIX / Windows named-pipe deputy | 🟠 ACTIVE (linux/windows) / 🟢 DENIED (macos) | (a confinement limitation on run_command/build/crew — not a gated capability) |
+| `b1-os-isolation` | OS isolation and exclusive mediation | 🟡 GATED | generic credential seeding and untrusted remote admission |
+| `local-deputy-egress` | no indirect network access through a local service | 🟠 ACTIVE (Windows) / restricted on denied-network Linux and macOS routes | ordinary confinement limitation |
 | `mach-xpc-ambient-deputy` | no indirect authority via an ambient host Mach/XPC service (macOS) | 🟡 NARROWED (macos: deny-all/direct-denied net closed) / 🟠 ACTIVE (macos: loopback/host-grant net) | (a Seatbelt confinement limitation on run_command/build/crew — not a gated capability) |
 | `windows-inheritable-handle-leak` | no ambient inherited OS object handles cross into an AppContainer child | 🟠 ACTIVE (Windows) | (a Windows confinement limitation on attacker-exec children — not a gated capability) |
 | `windows-shelltool-env-inheritance` | confined Windows `run_command` children start from an explicit env allow-list, not the Newt parent's ambient env | ✅ CLOSED (agent-bridle 0.8.0-rc.4) | — |
@@ -125,103 +125,54 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   owner: confinement maintainers; review-by: any feature or shell-route change.
 
 ### b1-os-isolation
-- **Invariant (ideal):** uid-namespace + Landlock fs + seccomp + default-deny netns + an
-  egress proxy that is the *only* egress (DNS included).
-- **Practical caveat (now):** the DIRECT-egress floor is **complete on every live attacker
-  path** — `run_command` (agent-bridle 0.7.15 `ChildNetworkPolicy::DenyDirect`) and the
-  `ConstrainedExecutor` callers (build_check / crew, `NetGrant::DenyAll`) both spawn under the
-  seccomp `socket()`-family egress deny (TCP+UDP+DNS+raw) beneath the Landlock fs fence, **by
-  default and fail-closed**. TWO gaps remain, both closed by the deferred netns / mediated-egress
-  floor (#1599): (1) the CREDENTIAL-bearing broker (a seeded token presented to authorized outbound
-  requests, the box unable to exfiltrate it) — gated here; and (2) INDIRECT egress via a host
-  AF_UNIX deputy (the seccomp floor allows AF_UNIX and Landlock does not govern unix-socket
-  `connect`) — a REACHABLE residual tracked as `local-deputy-egress`.
-- **Residual:** 🟡 — a hostile child can no longer create a DIRECT off-box socket (denied on every
-  path); it can still reach a local AF_UNIX deputy (`local-deputy-egress`);
-  the residual is only the unbuilt broker that would make seeding a LIVE credential safe.
-- **Disabled while open:** seeding a **live scoped credential** into the box; running a
-  **genuinely-untrusted / foreign remote voice** that holds anything sensitive.
-- **Compensating controls:** trusted-code-only tasks on trusted hosts; the credential stays
-  *out of the box* (a broker presents it to outbound requests — the model never sees the
-  value).
-- **Closure criterion:** `verify_b1()` confirms the full stack present + fail-closed at
-  session seed (kernel floor: Landlock-net 6.7; else a real egress proxy / netns).
-- **Ratchet guard:** `seed_live_credential()` / `admit_untrusted_remote()` refuse unless
-  `verify_b1()` passes; `ocap-check` asserts no caller bypasses; the verifier is re-run per
-  session (no COW-cloned-pod skip).
-- **Seccomp egress floor — real, PROVEN, now DEFAULT on every live path (b1 slices 1a/1b/2).** A
-  seccomp `socket()`-family deny kernel-denies TCP+UDP+DNS+raw egress for a confined child — the
-  UDP/DNS/raw gap Landlock (TCP-only) leaves open — beneath the Landlock fs fence. Two prior gaps
-  are now closed: (a) the deployment coupling — the guard rides IN the shipped `newt` via the hidden
-  `newt __net-guard` self-exec (slice 1a), so `NetGrant::DenyAll` no longer needs a separately
-  packaged helper; and (b) the primary attacker path — `run_command` routes through agent-bridle's
-  ShellTool, whose spawn newt cannot filter, so the floor is installed AT the spawn owner: published
-  **agent-bridle 0.7.15** adds `ChildNetworkPolicy::DenyDirect`, which installs the same seccomp deny
-  on bridle's confining thread; `run_command` opts every shell engine into it (slice 2). The
-  `ConstrainedExecutor` callers (build_check / crew) default to `NetGrant::DenyAll` (slice 1b). So
-  every live attacker-exec path now denies direct egress by default, fail-closed. `verify_network_
-  confinement()` reports this floor **Verified** (grounded by `net_guard_executor.rs` + the
-  run_command socket-denial proof). The credential-bearing `b1` (`verify_b1`, still `Absent`) is
-  UNCHANGED and STILL gates `seed_live_credential` / `admit_untrusted_remote` — it additionally
-  requires the mediated-egress broker (#1599), which is deliberately deferred.
-- **0.8.0 disposition:** does not block v0.8.0 — being closed on the still-unreleased **0.8.0** line
-  (OCAP enforcement-floor epic #749). The dangerous capabilities it gates (`seed_live_credential`,
-  `admit_untrusted_remote`) are fail-closed OFF while it is open; **basic egress is now fully denied**
-  (TCP+UDP+DNS+raw via seccomp — #1599's socket-level goal met on Linux; the netns/egress-proxy form
-  remains for the credential-bearing floor). Bounded confinement-hardening follow-ons, each tracked and
-  NONE blocking v0.8.0: **#1599** (mediated egress proxy / netns for the credential floor). **#1600
-  (SafeSubset/confined-shell env inheritance) is CLOSED** (step-8.9) for Newt's env-seam input:
-  `venv_env_map` is an allowlist — `ConfinedCommand::env_clear` + a narrow name passthrough
-  (default `HOME`/`USER`) + explicit `~/.newt/shell-env/` file imports — never an ambient copy; a
-  regression test proves a parent-only secret (non-allowlisted name) never reaches that env seam.
-  Windows #1633 separately grounds the actual `run_command` child path and exposes a shared
-  agent-bridle `ShellTool` Windows spawn residual: the child process still inherits the parent's
-  ambient environment, including provider-shaped secrets, before Newt can observe it. That was tracked
-  under `windows-shelltool-env-inheritance` and is CLOSED by agent-bridle 0.8.0-rc.4; no Newt-local
-  compatibility shim was ever installed.
-  **#1601 (inherited-fd hygiene) is CLOSED** (step-8.8):
-  `newt-net-guard` calls `close_inherited_fds()` (`close_range(3, ~0)`) before exec, so every
-  attacker-influenced child has all fds ≥ 3 closed — an inherited fd (a capability that bypasses
-  pathname confinement) cannot cross the fence (`net_guard_fd_hygiene.rs`: a control proves the fd is
-  otherwise inherited; the guarded child cannot read it). Remaining follow-ons are bounded by `b1`'s OS
-  sandbox as the eventual backstop.
-- **Unreachable-guard-symbols:** `seed_live_credential`, `admit_untrusted_remote` — the two
-  capabilities this entry gates. `ocap-check` proves (`check_state_proofs`) that neither is CALLED
-  anywhere outside its defining file + tests, so a future contributor who wires either (e.g. a
-  `pa login`) trips CI until `verify_b1` flips `Verified`.
-- **Status:** GATED — this entry is scoped to the **CREDENTIAL-bearing** floor only: seeding a live
-  scoped credential / admitting an untrusted remote. Both are UNREACHABLE (guard-symbols above,
-  machine-checked), fail-closed (`require(verify_b1())` refuses; `verify_b1` is `Absent`), and
-  forward-ratcheted (the OCAP-DANGER/GATE gate is required at every site). They need the deliberately
-  deferred mediated-egress broker (#1599); CLOSES when it lands + `verify_b1` flips.
-  **Scope note (do not over-read):** the DIRECT off-box socket floor (AF_INET/AF_INET6/AF_PACKET) is
-  complete + Verified (`verify_network_confinement`), but that is NOT the same as complete network
-  confinement — a confined child can still reach a host AF_UNIX deputy (pathname **and** abstract;
-  Landlock does not govern unix-socket `connect`, proven by `af_unix_deputy.rs`). That INDIRECT-egress
-  residual is REACHABLE and is tracked as its own **ACTIVE** deviation `local-deputy-egress` (below),
-  closed by the same deferred netns/#1599. owner: — · review-by: #1599 / epic #749
+- **Invariant (ideal):** only a trusted broker may use a scoped credential.
+  All egress including DNS belongs to the approved request. The child
+  cannot access the value or choose a destination.
+- **Practical caveat (now):** the [isolated Linux
+  broker](../../newt-core/src/ocap/broker.rs) accepts a single approved
+  HTTPS GET. Its caller supplies a live Bridle session, the exact target,
+  label and grant, a host-only journal and a credential resolver. It
+  refuses unsupported setups. See the [design and
+  validation](../design/ocap-enforcement.md) for the trust boundary.
+- **Residual:** this evidence applies only to that request. Ordinary
+  shells, private builds, arbitrary remote peers and general credential
+  seeding have no such evidence. The broker supplies no package-fetch
+  proxy. See `dependency-fetch-egress` and `local-deputy-egress`.
+- **Disabled while open:** generic live credential seeding and admission
+  of untrusted remote voices.
+- **Compensating controls:** the host records an intent before resolution,
+  checks the active session and disclosure guard again before dispatch,
+  and restricts the reply to a fixed filtered status. Content IDs bind
+  the approval, request, fence and outcome in the event journal.
+- **Closure criterion:** any additional route must establish every
+  [required property](../../newt-core/src/ocap.rs) for its own live
+  execution. A past result or a host capability check grants nothing.
+- **Ratchet guard:** [gate tests](../../newt-core/src/ocap_tests/verifier_gate.rs)
+  verify the two general refusals. The [broker fixture](../../newt-core/src/ocap/broker/session_tests.rs)
+  exercises the supported Linux contract with an isolated child,
+  synthetic credentials and a mock transport. These tests do not
+  establish delivery to any external service.
+- **Unreachable-guard-symbols:** `seed_live_credential`, `admit_untrusted_remote`
+- **Status:** GATED — admission without live evidence remains disabled.
+  `verify_network_confinement()` reports the narrower direct guard.
 
 ### local-deputy-egress
 - **Invariant (ideal):** a confined attacker-exec child cannot cause network egress by ANY path —
   neither a direct off-box socket NOR an indirect relay through an ambient local deputy (a host
   process reachable over local IPC that performs network on the child's behalf).
-- **Practical caveat (now):** the ordinary DenyDirect floor enforces the DIRECT half by denying
-  `socket(AF_INET/AF_INET6/AF_PACKET)`. The INDIRECT half is NOT enforced: the floor
-  deliberately allows `AF_UNIX`, and Landlock's `AccessFs` rights include no unix-socket-connect
-  right, so a confined child can `connect()` to ANY host AF_UNIX socket it can address — BOTH pathname
-  (outside the fs fence) AND abstract-namespace. Proven by `af_unix_deputy.rs` (control: an
-  out-of-fence file read is EACCES-denied while both socket forms CONNECT) and, on the run_command
-  route, `run_command_child_can_reach_an_af_unix_abstract_deputy`. On Windows the analogous local
-  deputy is a host named pipe whose DACL admits `ALL APPLICATION PACKAGES`: direct AppContainer
-  loopback is denied, but `appcontainer_named_pipe_deputy`
-  (`newt-core/tests/windows_appcontainer_adversarial.rs`) proves the child can send a payload to the
-  pipe and cause the host deputy to relay over loopback. If a network-relaying local deputy is
-  reachable (e.g. an exposed container-runtime socket or pipe), indirect egress is possible.
+- **Practical caveat (now):** with network denied, the Linux shell,
+  confined stdio MCP and ordinary executor select `DenyDirectAndLocal`.
+  The independent [net guard](../../newt-policy/src/netguard.rs) also
+  denies socket creation including both Unix address forms. Anonymous
+  stream and sequenced-packet pairs remain available for internal IPC.
+  The credential-bearing broker has a stricter, separate session and
+  does not grant those pairs. macOS retains `DenyDirect` and Seatbelt.
+  Windows named-pipe isolation remains a separate open obligation.
 - **Build-only exception (#3297, #3314, #3320):** deny-all Linux builds attempt private user/network/mount
   namespaces before installing their fences. Success allows AF_INET/AF_INET6 within that namespace, initially
   containing only loopback, without a host interface or external route; AF_PACKET and io_uring stay
-  denied. Host abstract Unix sockets are isolated too. Private tmpfs mounts hide host `/tmp` and
-  `/dev/shm`; pathname Unix deputies outside those roots remain reachable. Host writes remain limited
+  denied. `PrivateBuildNoLocal` also denies host Unix sockets. Private
+  tmpfs mounts hide host `/tmp` and `/dev/shm`. Host writes remain limited
   to their admitted roots, including the workspace and the owned build scratch run. The additional temporary read/write rules bind
   only handles opened on the private mounts after mounting, never host temporary roots. Limits are
   2 GiB/65,536 inodes for `/tmp` and 256 MiB/16,384 inodes for `/dev/shm`, charged to the build's
@@ -261,8 +212,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   exec, and the descriptor guard closes ambient inherited terminals and sockets in either mode.
   The devpts limit is per instance, also subject to the kernel's global PTY pool; it does not
   reserve 64 pairs or impose an aggregate budget across builds. Failed namespace/mount setup
-  retries in a fresh child with the original DenyDirect floor and its existing IPC limitations.
-  This narrows the build route's abstract-socket surface; it does not close this deviation.
+  retries in a fresh child with direct and local socket denial.
   The Brush worker's stdout and stderr are one-way socketpairs on Linux and macOS
   (#3321), which cannot be opened again by pathname. The host only drains output;
   this channel provides no I/O service. Framing, bounded stderr diagnostics and
@@ -311,40 +261,26 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   resource totals and hostname. The worker's spent nonce remains readable in its
   environment; its result sockets cannot be reopened by pathname. This stage
   does not enable the switch on any additional production route.
-- **Residual:** 🟠 REACHABLE — the public claim must name the direct mechanism (socket-family
-  denial or private-loopback isolation), NOT "hostile code cannot exfiltrate over the network".
-- **Disabled while open:** nothing — this is a confinement LIMITATION on the always-reachable
-  `run_command` / build_check / crew paths, not a gated capability: there is no fail-closed toggle
-  (the child runs with the incomplete confinement). It is therefore honestly **ACTIVE**, not
-  GATED/BOUNDED — reachable, and not bounded by any CLOSED invariant (the fs fence does not govern
-  socket connect, so it cannot bound which deputies the child reaches).
-- **Compensating controls:** the DIRECT-egress floor stands (no self-opened off-box socket); the
-  child is fs- and exec-fenced, limiting what it can DO with a deputy but not stopping it reaching
-  one; a hardened host removes ambient network-relaying deputies (not a hard guarantee). FD-hygiene
-  note (agent-bridle 0.8+): the run_command route's safe-subset spawner now closes ambient
-  descriptors before exec (`agent-bridle-fdguard`'s `deny_inherited_fds`,
-  `CLOSE_RANGE_CLOEXEC`-based), the same guarantee the DenyAll `newt-net-guard` route's explicit
-  `close_range(3,~0)` gives (`run_command_route_fd_hygiene_is_cloexec_based_via_fdguard`) — a
-  non-CLOEXEC network fd is now closed on both routes, not just inherited-and-CLOEXEC'd. The
-  asymmetry this note previously recorded is closed as of the 0.8.0-rc.4 upgrade.
-- **Closure criterion:** a network namespace (unprivileged netns — blocked by host policy on Ubuntu
-  ≥ 23.10) or an equivalent that isolates BOTH the abstract unix namespace AND pathname reachability
-  — the mediated-egress / netns floor of #1599 — plus the Windows named-pipe/local-IPC deputy
-  surface, making the only egress an explicit broker capability.
-- **Ratchet guard:** `af_unix_deputy.rs` and `appcontainer_named_pipe_deputy` PIN the current
-  reachability, so a future fence that closes either platform's local-deputy path trips CI and
-  forces this entry + the `verify_network_confinement` claim to widen honestly.
-- **Platform scope (macOS — #1632):** `macos: DENIED`. Unlike Linux (seccomp allows AF_UNIX,
-  Landlock does not govern unix-socket connect), macOS Seatbelt's `(deny network*)` governs the
-  AF_UNIX `connect` **itself**, so a confined child cannot reach a pathname host deputy at all —
-  a STRONGER guarantee than the fs fence alone. Proven on real `sandbox-exec` by
-  `macos_seatbelt_adversarial::seatbelt_pathname_af_unix_deputy` (macOS 26.5.2). This does NOT
-  close the entry: the **Linux** residual is unfixed, so the overall status stays OPEN. See
-  `docs/security/platform/macos-evidence.md`.
-- **Status:** OPEN — reachable + unbounded ON LINUX AND WINDOWS; the netns / mediated-egress floor
-  (#1599) closes the Linux half, while Windows requires an equivalent local-IPC boundary. This is a
-  genuine ACTIVE deviation on Linux and Windows; on macOS it is DENIED (above). A macOS result must
-  not cosmetically close either residual. owner: — · review-by: #1599 / epic #749.
+- **Residual:** Windows named-pipe access remains active. Linux coverage
+  here is limited to the specified denied-network routes. This entry
+  makes no claim about a process with an explicit network grant.
+- **Disabled while open:** nothing. This is a limitation on reachable
+  confined routes. It cannot authorize a credential-bearing session.
+- **Compensating controls:** Bridle's safe-subset spawner closes ambient
+  descriptors, and the independent net guard closes inherited descriptors.
+  The macOS Seatbelt policy for denied network covers pathname access.
+  See [macOS evidence](platform/macos-evidence.md) and the separate
+  `mach-xpc-ambient-deputy` entry.
+- **Closure criterion:** a comparable boundary for Windows local IPC,
+  preserving the existing Linux and macOS restrictions.
+- **Ratchet guard:** [Linux helper](../../newt-policy/tests/netguard_egress_deny.rs),
+  [executor](../../newt-core/tests/af_unix_deputy.rs),
+  [shell](../../newt-core/src/agentic/tools_tests/helper_shell_authority.rs)
+  (`run_command_denies_new_local_sockets_under_net_none`)
+  and [Windows evidence](../../newt-core/tests/windows_appcontainer_adversarial.rs).
+  The existing `appcontainer_named_pipe_deputy` result remains in force.
+- **Status:** OPEN — the Windows obligation remains. Review on any
+  change to the platform IPC boundaries.
 
 ### mach-xpc-ambient-deputy
 - **Invariant (ideal):** a confined child reaches NO ambient host service (Mach/XPC) that could act
@@ -1316,11 +1252,12 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   links or files outside the copied workspace fail closed. This protects against writers confined to
   the source workspace, not a trusted same-user process with authority over the private temporary root.
   A refusal identifies the actual permission or setup failure.
-- **Closure criterion:** the fetch reaches the network only through a harness egress broker (#1599's mediated
-  egress) that admits the crates.io hosts, so the child itself can run under `NetGrant::DenyAll`.
+- **Closure criterion:** a broker must handle package downloads for the
+  approved crates.io hosts while the child runs under `NetGrant::DenyAll`.
+  The single HTTPS request verified in #1599 does not cover Cargo downloads.
 - **Ratchet guard:** `confined_exec::tests::dependency_fetch_is_online_to_crates_io_only_and_never_writes_credentials`
   pins the fence; `dependency_fetch::tests` pin the screens and the fail-closed gate.
-- **Status:** OPEN. owner: — · review-by: #1599.
+- **Status:** OPEN. owner: — · review-by: the next change to dependency fetching.
 
 ### flock-member-authority-snapshot
 - **Invariant (ideal):** narrowing a session's authority narrows every agent it delegated to, before that agent's next tool call.
@@ -1566,7 +1503,8 @@ bundled Python script. `ConstrainedExecutor::spawn_piped`
 (`newt-core/src/confined_exec/executor.rs`) starts the host-fixed
 `python3 -I -B -X utf8 -c <script>` with `fs_write` none, `net` none,
 `exec` python3 only, and `fs_read` the interpreter's prefix. It uses
-`DenyDirect` and pipes stdio to the host. It is minted as `BrokerMediated`:
+`DenyDirectAndLocal` on Linux and `DenyDirect` with Seatbelt on macOS.
+The host pipes stdio. It is minted as `BrokerMediated`:
 fs and net need `Kernel` and refuse when they cannot have it, and exec
 accepts `Interceptor`. That is the same exec relaxation as
 `native-git-broker-exec-floor`. Under Landlock, the scalar `AgentInfluenced`
@@ -1586,13 +1524,8 @@ host runs the `python3` in the selected developer tool directory
 only its framework prefix (#3545). The `BrokerMediated`
 floor is accepted for the bundled script only.
 
-Three residuals remain before an operator- or model-supplied script may run:
+Two residuals remain before an operator- or model-supplied script may run.
 
-- **Abstract AF_UNIX sockets.** `DenyDirect` leaves AF_UNIX open. A socket
-  with no path is outside the fs fence
-  (Gilamonster-Foundation/agent-bridle#548). Measured for #3545: on Linux
-  the script can also connect to a pathname socket outside its `fs_read`;
-  under Seatbelt on macOS that connect is denied.
 - **No tree kill.** `ConfinedTokioChild` kills and reaps the direct child
   only. A descendant that leaves its group survives
   (Gilamonster-Foundation/agent-bridle#549; same contract as #420 there).
@@ -1637,4 +1570,4 @@ When you must cut a corner to get function:
 5. `ocap-check` then holds the line; closing the deviation later is a single ratchet click
    that unlocks the capability — convergence back to the proper OCAP vision, by construction.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:25 EST | Date: 2026-12-27
