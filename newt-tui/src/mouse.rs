@@ -24,7 +24,7 @@
 //! KNOWN GAP: a signal-driven death (SIGTERM / SIGHUP) runs neither `Drop` nor
 //! any hook, so it leaves the terminal in mouse-reporting mode. Signal handling
 //! is out of scope for #1303; this is the same follow-on gap the pre-existing
-//! `CbreakGuard` raw-mode restore already carries (a SIGTERM/SIGHUP mid-turn
+//! `RawModeGuard` raw-mode restore already carries (a SIGTERM/SIGHUP mid-turn
 //! already leaves raw mode un-restored), so the mouse tier only adds an
 //! incremental symptom on the same signal, not a new failure class.
 //!
@@ -70,6 +70,11 @@ const DISABLE_HOVER_CAPTURE: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 /// tests; a future signal-safe restore path would read it too.)
 static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+// Each nested window inherits the enclosing session's reporting mode.
+// Keep its actual output handle too. A lent panel may use a saved TTY while
+// the process stdout goes to a capture PTY.
+static CAPTURES: std::sync::Mutex<Vec<std::sync::Arc<Capture>>> = std::sync::Mutex::new(Vec::new());
+
 /// Where the capture escape sequences are written. Production writes stdout; a
 /// test injects a shared buffer so the guard's `Drop` side effect is observable
 /// WITHOUT touching any renderer writer (the rule-7 abandon acceptance test
@@ -109,13 +114,10 @@ impl MouseSink {
 
 /// RAII: `EnableMouseCapture` on construction, `DisableMouseCapture` on drop —
 /// on normal return, `?`, and panic-unwind alike.
-pub(crate) struct MouseCaptureGuard {
+pub(crate) struct MouseCaptureGuard(std::sync::Arc<Capture>);
+
+struct Capture {
     sink: MouseSink,
-    /// What turned capture on, so [`Self::reassert`] turns on the same modes.
-    #[cfg_attr(
-        not(all(unix, feature = "rich-tui", feature = "live-spill")),
-        allow(dead_code)
-    )]
     enable: &'static [u8],
     release: &'static [u8],
 }
@@ -126,13 +128,21 @@ impl MouseCaptureGuard {
     }
 
     fn with_modes(sink: MouseSink, enable: &'static [u8], release: &'static [u8]) -> Self {
-        sink.emit(enable);
-        CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
-        Self {
+        let mut owners = CAPTURES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(outer) = owners.last() {
+            outer.sink.emit(outer.release);
+        }
+        let mode = std::sync::Arc::new(Capture {
             sink,
             enable,
             release,
-        }
+        });
+        mode.sink.emit(mode.enable);
+        owners.push(mode.clone());
+        CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
+        Self(mode)
     }
 
     /// A lent window inherits the session's mouse preference. A standalone
@@ -155,7 +165,15 @@ impl MouseCaptureGuard {
     /// enabled. Idempotent.
     #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
     pub(crate) fn reassert(&self) {
-        self.sink.emit(self.enable);
+        let owners = CAPTURES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owners
+            .last()
+            .is_some_and(|active| std::sync::Arc::ptr_eq(active, &self.0))
+        {
+            self.0.sink.emit(self.0.enable);
+        }
     }
 
     /// Turn-scoped stdout guard when `on` is true; `None` leaves the terminal
@@ -171,8 +189,23 @@ impl Drop for MouseCaptureGuard {
         // The single release point: fires on normal return, `?`, and while the
         // stack unwinds on a propagating panic. A caught/recovered panic does
         // NOT run this, so mid-turn recovery leaves capture (and the flag) on.
-        self.sink.emit(self.release);
-        CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
+        let mut owners = CAPTURES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(at) = owners
+            .iter()
+            .position(|mode| std::sync::Arc::ptr_eq(mode, &self.0))
+        else {
+            return;
+        };
+        owners.remove(at);
+        if at == owners.len() {
+            self.0.sink.emit(self.0.release);
+            if let Some(outer) = owners.last() {
+                outer.sink.emit(outer.enable);
+            }
+        }
+        CAPTURE_ACTIVE.store(!owners.is_empty(), Ordering::SeqCst);
     }
 }
 
@@ -190,7 +223,7 @@ impl Drop for MouseCaptureGuard {
 /// FATAL panic propagates through [`MouseCaptureGuard`]'s scope and its `Drop`
 /// releases capture during the unwind — so the hook has nothing to add and must
 /// stay byte-silent. (A double-panic → `abort` bypasses `Drop`, a rare gap
-/// shared with the `CbreakGuard` raw-mode restore; see the module docs.)
+/// shared with the `RawModeGuard` raw-mode restore; see the module docs.)
 pub fn install_panic_release_hook() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
@@ -211,6 +244,27 @@ mod tests {
     fn shared() -> (MouseSink, Arc<Mutex<Vec<u8>>>) {
         let buf = Arc::new(Mutex::new(Vec::new()));
         (MouseSink::Shared(buf.clone()), buf)
+    }
+
+    /// #1416. A temporary button-only owner used to switch the outer
+    /// session's hover reporting off on return, including during unwinding.
+    #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+    #[serial_test::serial(mouse_capture_active)]
+    #[test]
+    fn a_nested_button_reader_restores_its_hover_owner_on_unwind() {
+        let (outer, output) = shared();
+        let inner = MouseSink::Shared(output.clone());
+        let owner = MouseCaptureGuard::enable_hover(outer);
+        let result = std::panic::catch_unwind(move || {
+            let _nested = MouseCaptureGuard::enable(inner);
+            panic!("inner reader failed");
+        });
+        assert!(result.is_err());
+        assert!(CAPTURE_ACTIVE.load(Ordering::SeqCst));
+        assert!(output.lock().unwrap().ends_with(ENABLE_HOVER_CAPTURE));
+        drop(owner);
+        assert!(!CAPTURE_ACTIVE.load(Ordering::SeqCst));
+        assert!(output.lock().unwrap().ends_with(DISABLE_HOVER_CAPTURE));
     }
 
     /// #3474: the cockpit's session guard reports motion, re-asserts the same
@@ -336,3 +390,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

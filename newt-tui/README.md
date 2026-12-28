@@ -26,6 +26,21 @@ the Rich prompt or enter `/transcript` to read the full conversation.
 Press **q** to return to your draft. The preview and pager run locally
 and do not send a message to the model. Piped input gets no preview.
 
+## Write a multiline prompt
+
+In the Rich prompt, **Enter** sends your draft. **Shift+Enter** adds a line
+when the terminal reports the modifier. If both keys send the same input,
+use **Ctrl+O** in Emacs or Nano. In Vi, press **Esc** then **o** to open a
+line below the cursor.
+
+Use `/info` to see the keyboard mode. On Unix, the Rich editor asks the
+terminal about keyboard support while drawing the prompt. It selects `kitty`
+when the terminal reports keyboard flags, tries `modifyOtherKeys` when only
+the device answers, and keeps `legacy` for silent terminals. Builds without
+the extended terminal reader also use `legacy`. The editor releases its
+keyboard mode for shell commands and on exit. Lean chat and pipes send no
+keyboard query.
+
 ## Edit the Rich session layout
 
 On Unix, the Rich cockpit uses NewtUI 0.2 to arrange the status banner,

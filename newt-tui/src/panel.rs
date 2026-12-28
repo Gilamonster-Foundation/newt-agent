@@ -362,13 +362,13 @@ pub(crate) fn drive(
                 // A poll rather than a blocking read: the panel repaints on a
                 // cadence so a status line or a spinner can change without a
                 // keypress, and a timed-out poll is not an event.
-                if !event::poll(Duration::from_millis(250))? {
+                let Some(event) = newt_core::tty::input::next(Duration::from_millis(250))? else {
                     continue;
-                }
+                };
                 // `Some(rows)`: lay out again at a new requested height;
                 // `Some(None)`: again at the same request (a terminal resize).
                 let area = dialog.area();
-                let input = classify(event::read()?);
+                let input = classify(event);
                 if !matches!(input, Input::Mouse(_)) {
                     dialog.cancel_press();
                     mouse = pointer::Mouse::default();

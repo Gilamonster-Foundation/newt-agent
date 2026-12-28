@@ -463,7 +463,7 @@ pub(crate) fn with_live_spill_watch<T>(
     if !enabled {
         return f();
     }
-    let _cbreak = match CbreakGuard::enter() {
+    let _cbreak = match newt_core::tty::raw_mode::RawModeGuard::cbreak() {
         Ok(guard) => guard,
         Err(err) => {
             // Losing the watcher silently is how "Esc/Ctrl-C does nothing"
@@ -618,16 +618,8 @@ pub(crate) fn watch_for_interrupt_fd(
         spill,
         decoder,
         (poll_timeout_ms, escape_grace_ms),
-        |timeout| {
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let n = unsafe { libc::poll(&mut pfd, 1, timeout) };
-            (n, pfd.revents)
-        },
-        |buf| unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) },
+        |input, timeout| input.poll_bytes(fd, timeout),
+        |input, buf| input.read_bytes(fd, buf),
     );
 }
 
@@ -640,8 +632,8 @@ fn watch_for_interrupt_input(
     spill: Option<&dyn SpillInput>,
     mut decoder: TurnKeyDecoder,
     (poll_timeout_ms, escape_grace_ms): (libc::c_int, libc::c_int),
-    mut poll: impl FnMut(libc::c_int) -> (libc::c_int, libc::c_short),
-    mut read: impl FnMut(&mut [u8]) -> isize,
+    mut poll: impl FnMut(&newt_core::tty::input::Watch, libc::c_int) -> (libc::c_int, libc::c_short),
+    mut read: impl FnMut(&newt_core::tty::input::Watch, &mut [u8]) -> isize,
 ) {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -650,15 +642,15 @@ fn watch_for_interrupt_input(
         if let Some(spill) = spill {
             spill.refresh_geometry();
         }
-        let Some(_stdin) = try_watch_stdin() else {
+        let Some(input) = newt_core::tty::input::watch() else {
             std::thread::sleep(Duration::from_millis(10));
             continue;
         };
-        let (n, revents) = poll(poll_timeout_ms);
+        let (n, revents) = poll(&input, poll_timeout_ms);
         if n <= 0 || revents & libc::POLLIN == 0 {
             continue; // timeout or spurious — re-check `stop`
         }
-        let r = read(&mut buf);
+        let r = read(&input, &mut buf);
         if r <= 0 {
             continue;
         }
@@ -668,7 +660,7 @@ fn watch_for_interrupt_input(
             // Guard against a split escape sequence (Esc arriving in a separate
             // read from its `[A` tail under load): wait briefly for a
             // continuation. None arriving → a real Esc press.
-            let (m, _) = poll(escape_grace_ms);
+            let (m, _) = poll(&input, escape_grace_ms);
             if m <= 0 {
                 // A real lone Esc press. #1704: if the spill viewport is in
                 // explore mode (scrolled back off the tail), the FIRST Esc
@@ -686,7 +678,7 @@ fn watch_for_interrupt_input(
                 // Feed Esc and its continuation through one persistent decoder;
                 // `[A`/`[B` may themselves be split across later reads.
                 dispatch_turn_keys(&mut decoder, bytes, spill);
-                let r2 = read(&mut buf);
+                let r2 = read(&input, &mut buf);
                 if r2 > 0 {
                     dispatch_turn_keys(&mut decoder, &buf[..r2 as usize], spill);
                 }
@@ -719,43 +711,4 @@ fn watch_for_interrupt_input(
     type_ahead::push_bytes(&decoder.take_text());
 }
 
-/// RAII cbreak: ICANON + ECHO + ISIG off (per-keystroke, no echo, and Ctrl-C
-/// delivered as a raw `0x03` byte rather than a SIGINT) so the keyboard watcher
-/// can treat Ctrl-C as a tiered *interrupt* (#530-followup) instead of letting
-/// it kill the process mid-turn. OPOST stays ON so streamed output keeps CR-NL
-/// translation. Restores the saved attributes on drop.
-#[cfg(unix)]
-struct CbreakGuard {
-    fd: libc::c_int,
-    orig: libc::termios,
-}
-
-#[cfg(unix)]
-impl CbreakGuard {
-    fn enter() -> io::Result<Self> {
-        let fd = libc::STDIN_FILENO;
-        unsafe {
-            let mut orig: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(fd, &mut orig) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut raw = orig;
-            raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
-            raw.c_cc[libc::VMIN] = 0;
-            raw.c_cc[libc::VTIME] = 0;
-            if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self { fd, orig })
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for CbreakGuard {
-    fn drop(&mut self) {
-        unsafe {
-            libc::tcsetattr(self.fd, libc::TCSANOW, &self.orig);
-        }
-    }
-}
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

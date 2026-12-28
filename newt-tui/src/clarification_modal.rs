@@ -14,7 +14,7 @@
 use std::io;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use newt_core::tty::raw_mode::RawModeGuard;
 use newt_core::tty::OnCollision;
 use ratatui::layout::Rect;
@@ -458,10 +458,10 @@ fn read_until_resize(
     loop {
         let mut page = Page::default();
         terminal.draw(|f| page = draw_window(f, window, batch, input))?;
-        if !event::poll(Duration::from_millis(250))? {
+        let Some(event) = newt_core::tty::input::next(Duration::from_millis(250))? else {
             continue;
-        }
-        match event::read()? {
+        };
+        match event {
             Event::Resize(..) => {
                 input.pressed = None;
                 window.cancel_press();
@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(first.scroll(&key(KeyCode::PageDown)), Some(2));
         assert_eq!(page.scroll(&key(KeyCode::Enter)), None);
         let wheel = |kind, row| {
-            Event::Mouse(event::MouseEvent {
+            Event::Mouse(crossterm::event::MouseEvent {
                 kind,
                 row,
                 column: body.x,
@@ -884,3 +884,5 @@ mod tests {
         assert_eq!(input.answer.text(), "");
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

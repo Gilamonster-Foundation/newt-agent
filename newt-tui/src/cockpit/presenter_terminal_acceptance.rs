@@ -439,7 +439,7 @@ pub(crate) fn cockpit_buffered_input_case() {
     let prefetch = |bytes: &[u8]| {
         let _stdin = newt_core::tty::try_watch_stdin().expect("prefetch owns stdin");
         tty.type_bytes(bytes);
-        assert!(event::poll(Duration::from_secs(1)).unwrap());
+        assert!(crossterm::event::poll(Duration::from_secs(1)).unwrap());
         let mut fd = libc::pollfd {
             fd: libc::STDIN_FILENO,
             events: libc::POLLIN,
