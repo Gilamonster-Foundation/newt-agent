@@ -288,6 +288,29 @@ fn approval_intake_resumes_as_act_even_when_the_text_quotes_a_plan() {
     );
 }
 
+/// A full ledger fits the intake budget. A step's status and ordinal
+/// describe that step and must not count as a second request.
+#[test]
+fn approving_thirty_steps_counts_each_step_once() {
+    use newt_core::{SessionStepLedger, StepLedger};
+    let ledger = SessionStepLedger::default();
+    let steps: Vec<_> = (1..=30)
+        .map(|i| format!("Check display fixture {i}"))
+        .collect();
+    assert_eq!(ledger.set_plan(&steps), steps.len());
+    assert_eq!(ledger.advance(), Some(steps[1].clone()));
+    let plan = newt_core::plan_block(&ledger).unwrap();
+    let guidance = newt_core::agentic::exit_plan_mode_result(Default::default());
+    let lexicon = newt_core::agentic::DispositionLexicon::default();
+    let intake = |plan: &str| {
+        plan_approval_intake(&plan_approval_seed_text(Some(plan), &guidance), &lexicon)
+    };
+    let approved = intake(&plan);
+    assert_eq!(approved.disposition(), PromptDisposition::Act);
+    let plain = intake(&format!("<plan>\n{}\n</plan>", steps.join("\n")));
+    assert_eq!(approved.atomic_asks(), plain.atomic_asks());
+}
+
 /// The same decision holds when the seeded text itself opens collaboratively
 /// (the one wording intake reads as Plan on its own): approval is the
 /// operator's decision, so `resume_with` keeps Act rather than re-clamping

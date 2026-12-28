@@ -1477,9 +1477,18 @@ fn extract_atomic_asks_with(prompt: &str, lexicon: &DispositionLexicon) -> (Vec<
 
 fn strip_list_marker(line: &str) -> &str {
     let line = line.trim_start_matches(['-', '*', '•', ' ']);
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    // build_plan_block writes "→ 1. step". Count the step once, before
+    // sentence splitting mistakes the status and number for another ask.
+    let step = line
+        .strip_prefix(['✓', '→', '☐'])
+        .and_then(|s| s.strip_prefix(' '));
+    let numbered = step.unwrap_or(line);
+    let digits = numbered.bytes().take_while(u8::is_ascii_digit).count();
     if digits > 0 {
-        let rest = &line[digits..];
+        let rest = &numbered[digits..];
+        if step.is_some() {
+            return rest.strip_prefix(". ").unwrap_or(line);
+        }
         if let Some(rest) = rest.strip_prefix(['.', ')']) {
             return rest.trim_start();
         }

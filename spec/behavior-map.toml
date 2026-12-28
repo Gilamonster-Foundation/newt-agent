@@ -1449,6 +1449,12 @@ symbol = "proposed_steps_belong_to_review_until_this_plan_is_approved"
 [[BHV-TERMINAL-003.refs.rust_tests]]
 path = "newt-tui/src/cockpit/session/plan_test.rs"
 symbol = "drafting_never_flashes_new_steps_in_the_progress_panel"
+[[BHV-TERMINAL-003.refs.rust_tests]]
+path = "newt-tui/src/chat_tests/plan_approval.rs"
+symbol = "abandoning_clears_live_and_resumable_steps_without_removing_the_explanation"
+[[BHV-TERMINAL-003.refs.production]]
+path = "newt-tui/src/chat.rs"
+symbol = "apply_abandonment"
 [[BHV-TERMINAL-003.refs.production]]
 path = "newt-tui/src/cockpit/session/plan.rs"
 symbol = "measure"

@@ -62,6 +62,21 @@ fn unresolved_choice_becomes_a_bounded_ask_then_explicit_answer_acts() {
 }
 
 #[test]
+fn numbered_ledger_rows_keep_the_actual_decisions() {
+    let prompt = "☐ 12. Implement either SQLite or Postgres. Inspect the fixtures.";
+    let intake = PromptIntake::analyze(prompt);
+    assert_eq!(intake.disposition(), PromptDisposition::Ask);
+    assert_eq!(intake.atomic_asks().len(), 2);
+    assert_eq!(
+        intake.atomic_asks()[0].text(),
+        "Implement either SQLite or Postgres"
+    );
+    for literal in ["→ 3.14 seconds", "✓ finished", "☐ 6 results"] {
+        assert_eq!(strip_list_marker(literal), literal);
+    }
+}
+
+#[test]
 fn multiple_decisions_require_explicit_ordinal_mapping() {
     let intake = PromptIntake::analyze(
         "Choose either SQLite or Postgres. Select either staging or production.",
