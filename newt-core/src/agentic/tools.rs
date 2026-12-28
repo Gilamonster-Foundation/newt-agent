@@ -128,8 +128,7 @@ pub(crate) use catalog::{
     merged_tool_definitions, resolve_tool_alias, AliasOutcome,
 };
 use catalog::{
-    disposition_tool_denied_message, is_mcp_tool_name, run_command_creates_shell_git_commit,
-    run_command_redirect, unknown_tool_message,
+    disposition_tool_denied_message, is_mcp_tool_name, run_command_redirect, unknown_tool_message,
 };
 pub use catalog::{
     effective_disposition, filter_advertised_tools, filter_tools_for_disposition,
@@ -5044,15 +5043,10 @@ async fn execute_authorized_tool(
             // commit it names, as for a session without a commit policy.
             #[cfg(not(feature = "confine"))]
             let commit_broker = None;
-            // #3146: the lexical check misses a commit behind a shell keyword (`then git
-            // commit`), and a source the inspector cannot read gets no broker, so the
-            // bare-word trigger sends that source to the same refusal.
-            let commit_named = run_command_creates_shell_git_commit(cmd) || git_words::commit_in_an_uninspectable_source(cmd);
-            // Without `confine` the preflight that refuses a commit this lexical check misses,
-            // such as a quoted `'git' 'commit'`, is not compiled, so a commit the inspector
-            // resolves is refused here too (#3160).
-            #[cfg(not(feature = "confine"))]
-            let commit_named = commit_named || commit_requested;
+            // Early operator handoff for a known unsupported request
+            // (#3102). Only final argv can admit the actual Git invocation.
+            // This also preserves the lean build's refusal without a broker.
+            let commit_named = git_words::requests_commit_support(cmd);
             if governed_git && commit_named && commit_broker.is_none() {
                 let reason = match crate::shell_inspect::inspect_shell(cmd) {
                     Err(error) => format!("shell inspection failed: {error}"),

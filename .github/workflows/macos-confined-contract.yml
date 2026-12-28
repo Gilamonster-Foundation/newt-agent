@@ -65,6 +65,14 @@ jobs:
       - name: Verify an attributed commit with regular and absent file read grants
         # HOOK PARITY: explicit Seatbelt regression is CI-only in .githooks/pre-push.
         run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --file-read-root
+      - name: Governed worktree commits and typed publication failure (#3784)
+        # HOOK PARITY: native Git and Seatbelt, CI-only in .githooks/pre-push.
+        shell: bash
+        run: |
+          set -eo pipefail
+          nice -n 10 cargo test --locked -p newt-core --test native_git_broker_pipeline \
+            -- --confined-contract --governed-commits 2>&1 | tee "$RUNNER_TEMP/governed-commits.log"
+          grep -Fxq GOVERNED_COMMIT_CASES_CONFIRMED "$RUNNER_TEMP/governed-commits.log"
       - name: Review existing commits and PRs, run hooks offline and isolate object copies
         shell: bash
         run: |
@@ -114,4 +122,4 @@ jobs:
             macos-linked-build-brush.log
             macos-native-git-commit.log
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

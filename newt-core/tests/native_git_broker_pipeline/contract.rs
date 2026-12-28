@@ -5,6 +5,8 @@
 mod chat;
 #[path = "contract_diagnostics.rs"]
 mod diagnostics;
+#[path = "governed_commits.rs"]
+mod governed_commits;
 #[path = "pr_merge.rs"]
 mod pr_merge;
 #[path = "pre_push.rs"]
@@ -128,6 +130,8 @@ pub fn run() {
                 approved_creation_from_read_only_workspace().await;
             } else if std::env::args().any(|arg| arg == "--pre-push") {
                 pre_push::run().await;
+            } else if std::env::args().any(|arg| arg == "--governed-commits") {
+                governed_commits::run().await;
             } else if std::env::args().any(|arg| arg == "--publication") {
                 governed_publication().await;
             } else {
@@ -1293,4 +1297,4 @@ fn replaced_worker_regression() {
     assert!(session.wait().unwrap().success());
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

@@ -42,10 +42,33 @@ pub async fn dispatch_gated(
     git_tool: Option<&dyn GitTool>,
     gate: Option<&mut dyn PermissionGate>,
 ) -> String {
+    dispatch_recorded(
+        session,
+        workspace,
+        caveats,
+        &serde_json::json!({"command": command}),
+        git_tool,
+        gate,
+        None,
+    )
+    .await
+}
+
+/// Collect the host's typed tool outcomes independently of the rendered result.
+pub(super) async fn dispatch_recorded(
+    session: &WorktreeSession,
+    workspace: &Path,
+    caveats: &Caveats,
+    arguments: &serde_json::Value,
+    git_tool: Option<&dyn GitTool>,
+    gate: Option<&mut dyn PermissionGate>,
+    events: Option<&mut Vec<newt_core::ToolEvent>>,
+) -> String {
+    let command = arguments["command"].as_str().unwrap();
     let server = MockServer::start().await;
     let round = Arc::new(AtomicUsize::new(0));
     let seen = round.clone();
-    let args = serde_json::json!({"command": command}).to_string();
+    let args = arguments.to_string();
     Mock::given(method("POST")).and(path("/v1/chat/completions"))
         .respond_with(move |req: &Request| {
             let mut message = if seen.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -72,6 +95,7 @@ pub async fn dispatch_gated(
     context.workspace = workspace.to_str().unwrap();
     context.worktree_session = Some(session);
     context.git_tool = git_tool;
+    context.tool_events = events;
     // `&mut dyn` is invariant in its object lifetime; the coercion shortens it to the context's.
     context.permission_gate = gate.map(|gate| gate as &mut dyn PermissionGate);
     chat_complete(context, &mut NoMcp)
@@ -102,3 +126,5 @@ fn ctx<'a>(server_uri: &'a str, messages: &'a [MemMessage], caveats: &'a Caveats
         ..fixture::chat_ctx(server_uri, messages, caveats)
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

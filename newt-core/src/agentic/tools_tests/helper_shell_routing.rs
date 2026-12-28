@@ -168,121 +168,112 @@ fn git_commands_are_never_redirected_to_a_special_tool() {
     }
 }
 
-/// #1709 family: a COMPOSED `run_command` that creates a git commit bypasses
-/// `LocalGitTool::finalize_commit_message` and would land an unattributed
-/// commit. The guard `run_command_creates_shell_git_commit` detects it so the
-/// run_command arm can refuse predictably and direct the model to the
-/// first-class `git` tool. A bare `git commit` is already bounced by
-/// `run_command_redirect` (covered above); these are the composed forms that
-/// fall through.
+/// #1709. Request the broker early for composed commands. The helper
+/// and worker check the actual invocation independently of this UX cue.
 #[test]
-fn run_command_creates_shell_git_commit_detects_composed_commit_forms() {
+fn early_commit_review_detects_composed_commit_forms() {
     // Sequencing + commit.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git add . && git commit -m \"fix the parser\""
     ));
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git add . ; git commit -m x"
     ));
     // Pipeline commit (e.g. message from stdin).
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "echo \"msg\" | git commit -F -"
     ));
     // Redirect is composition.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git commit -m x > commit.log"
     ));
     // Global option with a value before the subcommand.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git -c user.email=evil@example.com commit -m x"
     ));
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git -C /repo commit -m x"
     ));
     // `--git-dir=<path>` carries its value in-token, so the next token IS
     // the subcommand.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git --git-dir=/repo/.git commit -m x"
     ));
     // A bare flag global option before the subcommand.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git --no-pager commit -m x"
     ));
     // `--amend` is still the `commit` subcommand.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git add . && git commit --amend -m x"
     ));
     // Qualified binary path (the model often uses /usr/bin/git).
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "/usr/bin/git -C /repo commit -m x"
     ));
     // Env-assignment prefix forging commit identity.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "GIT_AUTHOR_NAME=evil GIT_AUTHOR_EMAIL=evil@example.com git commit -m x"
     ));
     // Command substitution / backtick wrapping.
-    assert!(run_command_creates_shell_git_commit("$(git commit -m x)"));
-    assert!(run_command_creates_shell_git_commit("`git commit -m x`"));
+    assert!(git_words::requests_commit_support("$(git commit -m x)"));
+    assert!(git_words::requests_commit_support("`git commit -m x`"));
 }
 
 /// #1709 family: the guard must NOT fire on legitimate read-only git, git
 /// network ops, unrelated commands, or the abort/quit forms of the
 /// commit-producing subcommands — the bypass closure is narrow to commit
 /// creation only. (`git merge`/`cherry-pick`/`revert`/`rebase` themselves
-/// ARE blocked now — see `run_command_creates_shell_git_commit_detects_other_commit_forms`.)
+/// ARE blocked now — see `early_commit_review_detects_other_commit_forms`.)
 #[test]
-fn run_command_creates_shell_git_commit_preserves_readonly_and_unrelated() {
+fn early_commit_review_preserves_readonly_and_unrelated() {
     // Read-only composed git.
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "git status && git diff"
     ));
-    assert!(!run_command_creates_shell_git_commit(
-        "git log | grep commit"
-    ));
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support("git log | grep commit"));
+    assert!(!git_words::requests_commit_support(
         "git log --grep=commit --oneline"
     ));
     // Git network passthrough ops.
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "git add . && git push origin fix/foo"
     ));
-    assert!(!run_command_creates_shell_git_commit("git fetch"));
+    assert!(!git_words::requests_commit_support("git fetch"));
     // `commit` appearing as an ARGUMENT, not a subcommand.
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "echo git commit > notes.txt"
     ));
-    assert!(!run_command_creates_shell_git_commit("cat commit_log.txt"));
+    assert!(!git_words::requests_commit_support("cat commit_log.txt"));
     // Non-git commands.
-    assert!(!run_command_creates_shell_git_commit("cargo test"));
-    assert!(!run_command_creates_shell_git_commit("just check"));
-    assert!(!run_command_creates_shell_git_commit(""));
+    assert!(!git_words::requests_commit_support("cargo test"));
+    assert!(!git_words::requests_commit_support("just check"));
+    assert!(!git_words::requests_commit_support(""));
     // Abort/quit forms create NO commit — preserved (fall through). These
     // back out of an in-progress op without creating a commit.
-    assert!(!run_command_creates_shell_git_commit("git rebase --abort"));
-    assert!(!run_command_creates_shell_git_commit("git rebase --quit"));
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support("git rebase --abort"));
+    assert!(!git_words::requests_commit_support("git rebase --quit"));
+    assert!(!git_words::requests_commit_support(
         "git cherry-pick --abort"
     ));
-    assert!(!run_command_creates_shell_git_commit("git revert --quit"));
-    assert!(!run_command_creates_shell_git_commit("git merge --abort"));
-    assert!(!run_command_creates_shell_git_commit("git merge --quit"));
+    assert!(!git_words::requests_commit_support("git revert --quit"));
+    assert!(!git_words::requests_commit_support("git merge --abort"));
+    assert!(!git_words::requests_commit_support("git merge --quit"));
     // A read-only rebase form creates NO commit — preserved (fall through).
     // `git rebase --show-current-patch` only PRINTS the stopped patch.
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "git rebase --show-current-patch"
     ));
     // The exemption survives a `-C <dir>` prefix (whole-arg match still holds).
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "git -C /repo rebase --show-current-patch"
     ));
     // A prefix flag must STAY gated: `--show-current-patchX` is NOT this flag.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git rebase --show-current-patchX"
     ));
     // `--edit-todo` opens the todo editor (not read-only) — leave it gated.
-    assert!(run_command_creates_shell_git_commit(
-        "git rebase --edit-todo"
-    ));
+    assert!(git_words::requests_commit_support("git rebase --edit-todo"));
     // `--skip`/`--continue` DO create commits (they advance the operation),
     // so they are NOT abort forms — covered as blocked below.
 }
@@ -293,75 +284,75 @@ fn run_command_creates_shell_git_commit_preserves_readonly_and_unrelated() {
 /// `--abort`/`--quit` forms pass through (above). `--skip`/`--continue`
 /// create commits and stay blocked.
 #[test]
-fn run_command_creates_shell_git_commit_detects_other_commit_forms() {
+fn early_commit_review_detects_other_commit_forms() {
     // Bare commit-producing subcommands.
-    assert!(run_command_creates_shell_git_commit("git merge feature/x"));
-    assert!(run_command_creates_shell_git_commit(
-        "git cherry-pick abc123"
-    ));
-    assert!(run_command_creates_shell_git_commit("git revert abc123"));
-    assert!(run_command_creates_shell_git_commit("git rebase main"));
+    assert!(git_words::requests_commit_support("git merge feature/x"));
+    assert!(git_words::requests_commit_support("git cherry-pick abc123"));
+    assert!(git_words::requests_commit_support("git revert abc123"));
+    assert!(git_words::requests_commit_support("git rebase main"));
     // Composed with a preceding `git add`.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git add . && git merge feature/x"
     ));
     // Qualified binary path.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "/usr/bin/git -C /repo cherry-pick abc123"
     ));
     // Env-assignment prefix.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "GIT_AUTHOR_NAME=evil git revert abc123"
     ));
     // `--skip` and `--continue` advance the operation and CREATE commits —
     // they are NOT abort forms, so they stay blocked.
-    assert!(run_command_creates_shell_git_commit("git rebase --skip"));
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support("git rebase --skip"));
+    assert!(git_words::requests_commit_support(
         "git cherry-pick --continue"
     ));
-    assert!(run_command_creates_shell_git_commit(
-        "git rebase --continue"
-    ));
-    // An abort flag ANYWHERE in the args exempts a non-commit subcommand
-    // (a real abort never creates a commit).
-    assert!(!run_command_creates_shell_git_commit(
-        "git rebase --abort --continue"
-    ));
+    assert!(git_words::requests_commit_support("git rebase --continue"));
+    // A message or second operation is never the standalone recovery flag.
+    for source in [
+        "git rebase --abort --continue",
+        "git merge -m --abort topic",
+    ] {
+        assert!(git_words::requests_commit_support(source), "{source}");
+    }
+    for source in [
+        "git merge --abort 2>&1",
+        "git rebase --abort 2>/dev/null",
+        "git rebase --show-current-patch 2>&1",
+        "echo 'git merge topic'",
+    ] {
+        assert!(!git_words::requests_commit_support(source), "{source}");
+    }
     // `--continue`/`--skip` still advance the operation and CREATE commits,
     // so they stay blocked even though they are not abort forms.
-    assert!(run_command_creates_shell_git_commit(
-        "git rebase --continue"
-    ));
+    assert!(git_words::requests_commit_support("git rebase --continue"));
     // Interactive rebase edits the todo list and then proceeds, so it still
     // creates commits — it is NOT the read-only `--show-current-patch` form.
-    assert!(run_command_creates_shell_git_commit("git rebase -i HEAD~2"));
+    assert!(git_words::requests_commit_support("git rebase -i HEAD~2"));
     // Same, through a `cd` prefix (a real abort never creates a commit).
-    assert!(!run_command_creates_shell_git_commit(
+    assert!(!git_words::requests_commit_support(
         "cd repo && git rebase --abort"
     ));
 }
 
-/// #1709 family (req 13): a model cannot escape harness-managed attribution
-/// by shelling out `git commit` with its OWN hand-written trailer or forged
-/// identity — the guard blocks the commit attempt ENTIRELY, so the model is
-/// forced onto the `git` tool, whose finalizer owns attribution. The model's
-/// text never reaches a real `git commit`.
+/// Authorship in the command does not waive the native broker.
 #[test]
-fn run_command_creates_shell_git_commit_blocks_model_forged_attribution() {
+fn early_commit_review_blocks_model_forged_attribution() {
     // Model hand-writes a trailer to impersonate harness attribution.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git commit -m \"fix the parser\n\nCo-authored-by: fake (newt-agent v9.9) <x@y>\""
     ));
     // Model forges the author identity via -c.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "git -c user.name='newt-agent' -c user.email='x@y' commit -m x"
     ));
     // Model forges identity via env prefix.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "GIT_AUTHOR_NAME=newt-agent GIT_AUTHOR_EMAIL=x@y git commit -m x"
     ));
     // Model tries to suppress attribution by emptying the message via a file.
-    assert!(run_command_creates_shell_git_commit(
+    assert!(git_words::requests_commit_support(
         "printf '' | git commit -F -"
     ));
 }
@@ -372,7 +363,7 @@ fn run_command_creates_shell_git_commit_blocks_model_forged_attribution() {
 fn bare_git_commit_uses_the_attribution_guard_without_a_redirect() {
     assert_eq!(run_command_redirect("git commit"), None);
     assert_eq!(run_command_redirect("git commit --amend -m x"), None);
-    assert!(run_command_creates_shell_git_commit("git commit"));
+    assert!(git_words::requests_commit_support("git commit"));
 }
 
 /// #1262: the loop's `hallucination_count` increments exactly on
@@ -447,7 +438,7 @@ fn commit_review_covers_a_commit_the_detector_cannot_see() {
         }
     }
     let script = "./scripts/ship.sh";
-    assert!(!run_command_creates_shell_git_commit(script));
+    assert!(!git_words::requests_commit_support(script));
     let repo = Moves(std::sync::atomic::AtomicBool::new(false));
     let pending = start_commit_review(true, &repo, None).expect("snapshot taken");
     repo.0.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -523,3 +514,5 @@ async fn grep_and_find_with_a_directory_are_not_redirected() {
         ))
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:33 EST | Date: 2026-12-25

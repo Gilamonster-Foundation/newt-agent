@@ -31,11 +31,10 @@
 //! refusing to spawn: Exec axis requires Kernel but the governing backend
 //! delivers only Interceptor (governing sandbox: Landlock) (program:
 //! \"/usr/bin/git\")"` — under the EXACT session caveats
-//! (`exec: Scope::only(["git"])`) that the EXISTING, passing
-//! `an_orphan_detached_commit_through_the_full_dispatch_reports_a_typed_failure_not_passed`
-//! fixture also uses. That existing fixture never actually proves the hook
-//! engaged (it asserts only the ref-publish refusal, never the commit
-//! message content), so it never reached this. [`governed_commit_carries_the_attribution_trailer`]
+//! of the original orphan-publication fixture, with execution limited to
+//! Git. That libtest fixture checked the ref refusal alone. Since #3784
+//! the typed outcome runs here under --confined-contract --governed-commits.
+//! [`governed_commit_carries_the_attribution_trailer`]
 //! detects this SPECIFIC refusal and reports it loudly rather than either
 //! hiding it behind a weaker assertion or leaving the test permanently red
 //! in the weekly/release real-resource gate — ruled out as the cause, with
@@ -262,7 +261,7 @@ mod native {
     use newt_core::{Caveats, NoMcp, Scope};
 
     const MARKER: &str = "NATIVE_GIT_BROKER_PIPELINE_CONFIRMED";
-    const TRAILER: &str =
+    pub(super) const TRAILER: &str =
         "Co-Authored-By: native-git-broker-pipeline-fixture <fixture@example.invalid>";
 
     /// #3276: real Brush, xargs and wc ground the mocked child-grant preflight.
@@ -636,7 +635,7 @@ mod native {
     /// `native_commit_policy` keeps the trait's DEFAULT (`None`) — the
     /// negative control: no policy means no broker, which `tools.rs`'s `run_command`
     /// arm refuses outright rather than falling back to an unmanaged commit
-    /// (`run_command_creates_shell_git_commit(cmd) && commit_broker.is_none()`).
+    /// (`git_words::requests_commit_support(cmd) && commit_broker.is_none()`).
     struct NoBrokerGitTool;
     impl GitTool for NoBrokerGitTool {
         fn dispatch(
@@ -821,4 +820,4 @@ mod native {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:50 EST | Date: 2026-12-27

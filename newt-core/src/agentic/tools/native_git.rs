@@ -1616,15 +1616,11 @@ fn inspect_commands(
         }
         match verb.as_str() {
             "commit" if native_commit_broker => continue,
-            // Complement the preexisting lexical attribution guard for
-            // quoted executable/verb spellings resolved by the shell inspector.
+            // Keep a native launcher's delegated operations on the same
+            // conservative preflight. Direct Git spawns also pass through
+            // the worker after redirection and expansion (#3784).
             "commit" | "merge" | "rebase" | "cherry-pick" | "revert" => {
-                let aborting = verb != "commit"
-                    && args
-                        .iter()
-                        .filter_map(|arg| literal(arg))
-                        .any(|arg| matches!(arg.as_str(), "--abort" | "--quit"));
-                if !aborting {
+                if !super::git_words::recovery(&verb,args) {
                     return Err("refused: native commit creation requires harness-managed attribution and signing integration".into());
                 }
                 continue;
@@ -3224,6 +3220,18 @@ mod tests {
             assert_eq!(
                 git(repo.path(), &["diff", "--cached", "--name-only"]).trim(),
                 "pending.txt"
+            );
+        }
+        // #3784. Redirections are not recovery arguments. The read-only
+        // stopped patch, like an abort, needs no commit integration.
+        for command in [
+            "git rebase --show-current-patch 2>/dev/null",
+            "git merge --abort 2>&1",
+            "git rebase --abort 2>/dev/null",
+        ] {
+            assert!(
+                preflight(command, repo.path(), &Caveats::top(), &mut None, false).is_ok(),
+                "{command}"
             );
         }
         for verb in ["merge", "rebase", "cherry-pick", "revert"] {
@@ -6496,4 +6504,4 @@ mod governed_push_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:33 EST | Date: 2026-12-25
