@@ -6,11 +6,11 @@ impl Launch<'_> {
     pub(in crate::chat) fn members(
         &self,
         surface: &mut dyn InputSurface,
+        roster: Arc<newt_core::agentic::roster::Roster>,
         shepherd_host: Option<crate::ShepherdHost>,
         worker_feedback: Option<newt_core::agentic::flock::triage::Triage>,
         flock_gate: crate::flock_intake::FlockTurnGate,
     ) -> Members {
-        let roster = newt_core::agentic::roster::Roster::monotonic();
         #[cfg(all(unix, feature = "rich-tui"))]
         surface.set_agents(crate::session_view::SessionMembers::new(roster.clone()));
         // #3569: durable sub-agents, where the host can confine one.

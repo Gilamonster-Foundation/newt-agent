@@ -784,6 +784,9 @@ pub struct HeadlessPromptArgs {
     /// Shepherd member lane: this member is a reviewer, offered `submit_verdict`.
     #[arg(long, hide = true, requires = "member")]
     member_verdict: bool,
+    /// Send a redacted projection on the private one-shot member pipe.
+    #[arg(long, hide = true, requires_all = ["member","events"], conflicts_with="member_durable")]
+    member_context: bool,
     /// Shepherd member lane (#3370): report each tool call on stderr as it
     /// starts, and end the trace with one `member_end` record.
     #[arg(long, hide = true)]
@@ -2119,6 +2122,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member_tools: prompt.member_tools,
                 member_discovery: prompt.member_discovery,
                 member_verdict: prompt.member_verdict,
+                member_context: prompt.member_context,
                 member: prompt.member,
                 member_durable: prompt.member_durable,
                 launch,

@@ -1105,6 +1105,31 @@ async fn a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first() {
     assert_eq!(trial.diff, RawContentId::from_content(diff.as_bytes()));
 }
 
+/// #3834. A completed trial can outlive the diff and the reviewer's
+/// reply. Its landing alone cannot replace either missing record.
+#[tokio::test]
+async fn reopened_trial_marks_a_missing_diff_and_reviewer_verdict() {
+    let roster = roster();
+    let (runner, _) = runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete, "{run:?}");
+    let (lines, _) = runner.trials();
+
+    // Retain only the actual journal entry in a fresh session.
+    let history = crate::agentic::context_history::ContextHistory::default();
+    history.record_trial("work", &lines[0], "");
+    let result = history.result(None).unwrap();
+    assert!(result.text.contains("Landed · "), "{}", result.text);
+    assert!(result.text.contains("Diff missing"), "{}", result.text);
+    assert!(
+        result.text.contains("Reviewer verdict missing"),
+        "{}",
+        result.text
+    );
+    assert!(result.inputs.is_empty());
+}
+
 both!(an_unclear_or_unfinished_review_never_lands_its_step);
 async fn an_unclear_or_unfinished_review_never_lands_its_step() {
     for (review, error, why) in [
@@ -3496,7 +3521,7 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
             roster.start("holder", None, "");
         });
         held.wait();
-        let a = scope.spawn(|| runner.journal(&step, "ws", trial("a", 2), "last"));
+        let a = scope.spawn(|| runner.journal(&step, "ws", trial("a", 2), "last", ""));
         while runner.trials().0.is_empty() {
             std::thread::yield_now();
         }
@@ -3541,6 +3566,73 @@ async fn an_edit_only_leaf_leaves_the_approved_check_with_the_host() {
     assert!(state.repairs.iter().all(|&repair| !repair));
 }
 
+/// #3834. An edit-only coder used to hear two owners for the check
+/// and on retry got a recovery command it could never run.
+#[test]
+fn assigned_file_brief_keeps_checks_and_recovery_with_the_harness() {
+    let step = Step {
+        id: "repair",
+        task: "Fix the parser",
+        base: "HEAD",
+        verify: None,
+        member_check: None,
+        team_calls: crate::CountBound::Unlimited,
+        step_calls: crate::CountBound::Unlimited,
+        scope: Some(MemberWrites::new(["src/parser.rs".into()]).unwrap()),
+    };
+    for feedback in [None, Some("still fails")] {
+        let brief = coder_brief(&step, &["cargo test".into()], feedback, false, false);
+        assert!(brief.contains(r#"Change only: ["src/parser.rs"]"#));
+        assert!(brief.contains("write_file") && brief.contains("complete contents"));
+        assert!(brief.contains("workspace-relative") && brief.contains("exactly"));
+        assert!(brief.contains("Only the harness") && brief.contains("`cargo test`"));
+        // #3834. A tool name beside a run cue used to become a fake check.
+        let detected = crate::agentic::self_verify::detect_checks(&[], &brief);
+        assert!(
+            detected.iter().all(|c| !c.label.contains("write_file")),
+            "writer mistaken for acceptance command"
+        );
+        assert!(!brief.contains("git checkout"));
+        if let Some(reason) = feedback {
+            assert!(brief.contains(reason));
+        }
+    }
+    let read = coder_brief(&step, &[], None, false, true);
+    assert!(read.contains("read-only") && !read.contains("write_file"));
+    let open = coder_brief(
+        &Step {
+            scope: None,
+            ..step
+        },
+        &[],
+        Some("fix"),
+        false,
+        false,
+    );
+    assert!(open.contains("git checkout") && !open.contains("Only the harness"));
+}
+
+/// #3834. The role and the assignment arrive together in the same request.
+/// A role must leave a file-only check to the host, including in TDD steps.
+#[test]
+fn assigned_file_roles_condition_checks_on_permission() {
+    let mut roles = vec![Roles::bundled().coder];
+    roles.extend(
+        BUNDLED_STEP_ROLES
+            .iter()
+            .filter(|(name, _)| name.starts_with("tdd-"))
+            .map(|(_, text)| RoleProfile::parse(text).unwrap()),
+    );
+    for role in roles {
+        assert!(
+            role.prompt.contains("If you can run checks"),
+            "{:?}",
+            role.role
+        );
+        assert!(!role.prompt.contains("Operator:"));
+    }
+}
+
 both!(an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check);
 /// #2955. A brief used to mention its file while handing the coder a whole checkout.
 async fn an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check() {
@@ -3580,6 +3672,13 @@ async fn an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check() {
     assert_eq!(grant.max_calls, crate::CountBound::AtMost(2));
     assert_eq!(state.seats[1].1.max_calls, crate::CountBound::AtMost(1));
     assert_eq!(state.seats[1].1.fs_write, Scope::none());
+    // #3834. Neither member can run a check. Even a discovered check
+    // belongs to the host and must not send the member back for more edits.
+    for vars in &state.verify_env {
+        assert_eq!(vars[0], ("NEWT_SELF_VERIFY", Some("0".into())));
+        assert_eq!(vars[1], ("NEWT_VERIFY_OUTCOMES", Some("0".into())));
+        assert_eq!(vars[2].1, None);
+    }
     assert_eq!(state.seats[1].1.exec, Scope::none());
     assert!(state.repairs.iter().all(|&repair| !repair));
     assert_eq!(
@@ -3592,6 +3691,27 @@ async fn an_assigned_file_reaches_only_the_coder_and_the_host_owns_the_check() {
         ["check cargo check"]
     );
     assert_eq!(runner.trials().0[0].node.payload.checks[0].exit, Some(0));
+}
+
+both!(scoped_coding_requires_a_nonblank_host_check);
+/// #3834. A reviewer alone used to approve a file-limited coding step
+/// when both the plan and the host lacked a usable check.
+async fn scoped_coding_requires_a_nonblank_host_check() {
+    for (explicit, default) in [(None, None), (Some("  "), None), (None, Some(" \t"))] {
+        let roster = roster();
+        let mut fake = FakeHost::new(&roster);
+        fake.coder = vec![Coder::WritesFile("src/parser.rs")];
+        fake.default_check = default.map(str::to_owned);
+        let (runner, host) = runner(fake, &roster);
+        let specs = steps(1, explicit);
+        let runner = runner.with_approved_checks(approved_checks(&specs));
+        let mut plan = plan_from_steps(None, &specs);
+        plan.subtasks[0].context = vec!["src/parser.rs".into()];
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+        assert!(!run.complete, "{run:?}");
+        assert!(host.state.lock().unwrap().landed.is_empty());
+        assert!(!host.roles_seen().iter().any(|role| role == "reviewer"));
+    }
 }
 
 both!(a_file_assignment_cannot_expand_a_narrower_team_grant);
@@ -3657,4 +3777,4 @@ async fn malformed_file_assignments_never_turn_into_unrestricted_briefs() {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27

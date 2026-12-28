@@ -496,3 +496,25 @@ fn status_names_the_step_member_not_a_durable_member() {
     assert!(status[1].contains("coder"));
     assert!(!status[1].contains("flock:scout"));
 }
+
+/// #3834. Only the pending host check is visible to the prompt, and
+/// dropping a cancelled check must clear it, even if no process exited.
+#[test]
+fn pending_check_is_read_only_and_expires_on_drop() {
+    let roster = Roster::monotonic();
+    let view = roster.check_reader();
+    assert_eq!(view.current(), None);
+    {
+        let _in_flight = roster.check_in_flight("check parser\ncheck result");
+        assert_eq!(
+            view.current().as_deref(),
+            Some(r"check parser\ncheck result")
+        );
+        assert_eq!(
+            view.current().as_deref(),
+            Some(r"check parser\ncheck result")
+        );
+        assert!(!roster.halted());
+    }
+    assert_eq!(view.current(), None);
+}

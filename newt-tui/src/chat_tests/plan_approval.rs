@@ -1451,6 +1451,92 @@ fn repaired_seats_still_need_a_resolved_checkout_before_flock_approval() {
     assert!(turn.text.contains("the PR head is not available locally"));
 }
 
+/// #3834. The approval window used to hide the repository default behind
+/// "no explicit check", even when the host would run it after approval.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn scoped_coding_dialog_names_the_bound_hosts_command() {
+    use newt_core::agentic::shepherd::{Roles, SeatRoutes};
+    let states = ConversationModeStates::default();
+    let parent = objective("trim parser");
+    presented_plan(&states, &parent, "# trim parser");
+    let mut request = awaiting_flock(&states, &parent);
+    request.file_limited = true;
+    let mut gate = ScriptedGate::new([answer("n")]);
+    let plan: newt_core::PlanSnapshot = serde_json::from_value(serde_json::json!({
+        "target_paths":["f"],
+        "steps":[
+            {"description":"Edit f","status":"Active"},
+            {"description":"Finish f","status":"Todo","verify":"test -f f"}
+        ]
+    }))
+    .unwrap();
+    let (_, start) = finish_plan_approval(
+        Some(&mut gate),
+        request,
+        PlanApprovalRoute::Flock(Box::new((Roles::bundled(), vec![], SeatRoutes::default()))),
+        || {
+            crate::shepherd_run::checkout_for_approval(
+                crate::shepherd_run::approved_test_checkout().host,
+                std::path::Path::new("/ws"),
+                &plan,
+                &parent,
+                &newt_core::Caveats::top(),
+                None,
+                &Roles::bundled().coder,
+            )
+        },
+        newt_core::Caveats::top,
+    );
+    assert!(start.is_none());
+    assert_eq!(gate.asked.len(), 1);
+    assert!(gate.asked[0].contains(r#"Step 1 · "just test --lib""#));
+    assert!(gate.asked[0].contains(r#"Step 2 · "test -f f""#));
+}
+
+/// #3834. A blank step check used to hide the default in the transcript.
+/// The default runs on the host even if it resembles a publication check.
+#[test]
+fn scoped_coding_notices_keep_the_original_step_owners() {
+    let plan: newt_core::PlanSnapshot = serde_json::from_value(serde_json::json!({
+        "target_paths":["f"],
+        "steps":[{"description":"Edit f","status":"Active","verify":"  "}]
+    }))
+    .unwrap();
+    let (lines, _) = plan_check_notices(&plan, Some("git status"), None, true, true);
+    let text = lines.join("\n");
+    assert!(text.contains(r#"step-1: "git status""#), "{text}");
+    assert!(!text.contains("main session"), "{text}");
+}
+
+/// #3834. A missing check belongs to the plan, not to checkout selection.
+/// Correct the command before asking for a decision.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn scoped_coding_missing_check_asks_the_planner_for_a_command() {
+    let states = ConversationModeStates::default();
+    let parent = objective("trim parser");
+    let mut request = awaiting_flock(&states, &parent);
+    request.file_limited = true;
+    let mut gate = ScriptedGate::new([]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        request,
+        PlanApprovalRoute::Flock(Box::new((
+            newt_core::agentic::shepherd::Roles::bundled(),
+            vec![],
+            newt_core::agentic::shepherd::SeatRoutes::default(),
+        ))),
+        || Err("Step 2 needs a verify command.".into()),
+        || panic!("no approval"),
+    );
+    assert!(gate.asked.is_empty() && start.is_none());
+    assert!(states.plan.is_plan_mode());
+    let advice = effects.queued.expect("one correction").text;
+    assert!(advice.contains("Step 2 needs a verify command."));
+    assert!(!advice.contains("checkout"), "{advice}");
+}
+
 /// #3834. A disabled or unavailable worker cannot release a file-limited
 /// task to the general session, even when automatic approval is enabled.
 #[cfg(feature = "rich-tui")]
@@ -1474,4 +1560,4 @@ fn scoped_approval_cannot_fall_through_to_this_session() {
     assert!(effects.notice.contains("No work started"));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27

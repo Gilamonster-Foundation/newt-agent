@@ -481,4 +481,27 @@ clean="cargo clean"
     assert_project_advice(&plain_review);
 }
 
+/// #3834. A session without any retained member trial must not project the
+/// latest chat request as a successful operation or call another model.
+#[tokio::test]
+async fn missing_member_result_stays_missing() {
+    let s = session(
+        "",
+        "/context record on\n/context result\n/context record off\n/context result",
+    )
+    .await;
+    assert_eq!(s.requests, 1, "{}", s.transcript);
+    assert!(
+        s.transcript.contains("No recorded member result"),
+        "{}",
+        s.transcript
+    );
+    assert!(
+        s.transcript
+            .contains("Use /context record on before the next turn."),
+        "{}",
+        s.transcript
+    );
+}
+
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27

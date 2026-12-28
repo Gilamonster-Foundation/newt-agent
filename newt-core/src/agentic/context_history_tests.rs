@@ -129,4 +129,78 @@ fn context_history_includes_provider_tool_schemas_and_structured_summary_labels(
     );
 }
 
+/// #3834. A member's redacted projection must be bound to the approved
+/// session and its own dispatch. Interrupted or changed transfers are missing.
+#[test]
+fn member_projection_is_addressed_before_crossing_the_process_boundary() {
+    let session = ContextHistory::default();
+    let worker = ContextHistory::default();
+    let mut turn = AttemptLedger::recording(&worker);
+    let input = br#"{"messages":[{"role":"user","content":"password=abcdefgh"}]}"#;
+    let key = turn.dispatch("member", "primary", input);
+    turn.observe(AttemptRecord::new(&key, "fixture", "test", None, AttemptState::Ok).unwrap())
+        .unwrap();
+    let (head, packet) = worker.member_packet().unwrap();
+    assert!(!String::from_utf8_lossy(&packet).contains("abcdefgh"));
+    let mut damaged = packet.clone();
+    damaged.push(b'x');
+    assert!(session
+        .receive_member("a", "coder", &head, &damaged)
+        .is_err());
+    assert!(session.turns().is_empty());
+    session
+        .receive_member("b", "reviewer", &head, &packet)
+        .unwrap();
+    let sent = session.read(0).unwrap();
+    assert_eq!(sent.attempt, key);
+    assert_eq!(sent.state, Some(AttemptState::Ok));
+    assert!(sent.entries[0].redacted);
+    assert!(session
+        .receive_member("c", "coder", "wrong", &packet)
+        .is_err());
+    assert_eq!(session.turns(), [1]);
+}
+
+/// #3834. A valid outer packet cannot bless a changed entry in its second
+/// request. Do not leave the first request visible after rejecting the pair.
+#[test]
+fn member_projection_rejects_partial_readdressing() {
+    use super::context_history::Request;
+    use content_addressable::{ContentAddressable, MerkleNode};
+    let worker = ContextHistory::default();
+    let mut turn = AttemptLedger::recording(&worker);
+    let input = br#"{"messages":[{"role":"user","content":"fixture"}]}"#;
+    turn.dispatch("member", "primary", input);
+    turn.dispatch("member", "primary", input);
+    let (head, bytes) = worker.member_packet().unwrap();
+    let mut packet: MerkleNode<Vec<Request>> = serde_json::from_slice(&bytes).unwrap();
+    packet.payload[1].entries[0].text.push('!');
+    let altered = packet.content_id().unwrap().to_string();
+    let session = ContextHistory::default();
+    let mut first = AttemptLedger::recording(&session);
+    first.dispatch("chat", "primary", input);
+    assert!(session
+        .receive_member(
+            "work",
+            "coder",
+            &altered,
+            &serde_json::to_vec(&packet).unwrap()
+        )
+        .is_err());
+    assert_eq!(session.turns(), [1]);
+    assert_eq!(session.missed(), 1);
+    session
+        .receive_member("work", "coder", &head, &bytes)
+        .unwrap();
+    assert_eq!(session.turns(), [1, 2, 2]);
+    assert_eq!(
+        session.read(1).unwrap().previous,
+        Some(session.read(0).unwrap().id)
+    );
+    assert_eq!(
+        session.read(2).unwrap().previous,
+        Some(session.read(1).unwrap().id)
+    );
+}
+
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

@@ -9,10 +9,16 @@ use std::sync::{
 
 pub(crate) struct Reader {
     ledger: Arc<SessionStepLedger>,
+    checks: newt_core::agentic::roster::CheckReader,
     drafting: Option<Arc<AtomicBool>>,
 }
 
 impl Reader {
+    pub(crate) fn with_checks(mut self, checks: newt_core::agentic::roster::CheckReader) -> Self {
+        self.checks = checks;
+        self
+    }
+
     pub(crate) fn watch(mut self, mode: &crate::PlanModeState) -> Self {
         self.drafting = Some(mode.drafting.clone());
         self
@@ -28,6 +34,7 @@ impl std::fmt::Debug for Reader {
 pub(crate) fn reader(ledger: Arc<SessionStepLedger>) -> Reader {
     Reader {
         ledger,
+        checks: Default::default(),
         drafting: None,
     }
 }
@@ -40,6 +47,7 @@ pub(super) struct Plan {
     // A declined or cancelled proposal stays out of the progress panel.
     // A new mount is independent, even when the labels are identical.
     pub(super) pending: Option<u64>,
+    pending_check: Option<String>,
     previous: Option<(u64, Vec<StepStatus>, bool)>,
     dismissed: bool,
     complete: bool,
@@ -66,9 +74,11 @@ impl Plan {
         }
         let pending = self.pending.is_some();
         let next = (mount, steps.iter().map(|s| s.1).collect(), pending);
-        if self.previous.as_ref() == Some(&next) {
+        let command = read.checks.current();
+        if self.previous.as_ref() == Some(&next) && self.pending_check == command {
             return false;
         }
+        self.pending_check = command;
         if replaced {
             self.dismissed = false;
         }
@@ -96,6 +106,9 @@ impl Plan {
             };
             self.rows.push(format!(" [{mark}] {label}"));
         }
+        if let Some(command) = &self.pending_check {
+            self.rows.insert(0, format!(" Pending check · {command}"));
+        }
         self.complete = count > 0 && count == done;
         if !self.complete {
             self.dismissed = false;
@@ -106,7 +119,7 @@ impl Plan {
             let label = format!("Plan {done}/{count} done{active}");
             let item = Item::new(&format!("plan-{mount}"), &label, "")
                 .active(!self.complete)
-                .detail("steps", count);
+                .detail("steps", self.rows.len());
             items.push(Entry::Activity(item));
         }
         self.previous = Some(next);
@@ -122,3 +135,5 @@ impl Plan {
         self.complete
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:08 EST | Date: 2026-12-28

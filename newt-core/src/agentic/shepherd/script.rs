@@ -576,7 +576,10 @@ impl ShepherdRunner {
             self.attempts,
             RETURN_CAP,
         );
-        Ok((self.journal(round.step, workspace, trial, &last)?, last))
+        Ok((
+            self.journal(round.step, workspace, trial, &last, &round.change.diff)?,
+            last,
+        ))
     }
 }
 

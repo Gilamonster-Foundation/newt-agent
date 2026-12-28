@@ -25,6 +25,28 @@ inputs and links to the preceding request. Structured tool calls and results
 remain structured. Newt checks each compaction or tool result against its
 content ID in the current session. A missing source stays unavailable.
 
+## Reopen a member result
+
+Turn on recording before sending a plan. With the plan approval open,
+press F4 to inspect the request and Esc to return. F6 folds a pending
+request. Enter reopens it without approving it. While the host checks
+the worktree, press F7 and Right to see the command. Esc returns to the
+draft.
+
+Use `/context result` for the last recorded attempt or
+`/context result 1` for the first. Look for the reviewed diff, the exact
+check and exit code, the reviewer’s submitted verdict and the harness’s
+decision. Click a member’s input or press Tab and Enter to read the
+actual request. Backspace returns to the result. In plain chat, use
+the `/context browse` command shown next to the member. Inspecting a
+result never reruns a check.
+
+A missing input, diff or verdict stays marked as missing. A single
+member can transfer up to 8 MiB of redacted requests. A partial transfer
+leaves the input unavailable, even if its check succeeded.
+
+## Clear a recording
+
 Recording starts off. Inputs can be sensitive even after Newt masks known
 secrets. The browser keeps up to 64 MiB of encoded content in memory and
 reports requests it could not retain. Type `/context record` to check the

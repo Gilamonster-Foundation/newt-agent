@@ -242,6 +242,7 @@ async fn fire_solve(
         member_tools: None,
         member_discovery: false,
         member_verdict: false,
+        member_context: false,
         member_durable: false,
         member: false,
     };

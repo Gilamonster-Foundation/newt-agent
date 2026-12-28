@@ -46,6 +46,9 @@ mod lost;
 pub mod mechanical;
 mod plan_limits;
 pub(super) mod script;
+mod stopped;
+pub(super) use stopped::restore_stopped_return;
+pub use stopped::{return_turn, RETURN_TURN_CAP};
 pub mod verdict_call;
 pub mod verify;
 pub use build_grant::MemberBuildGrant;
@@ -311,6 +314,43 @@ pub fn split_open_steps(plan: &PlanSnapshot) -> (Vec<StepSpec>, Vec<usize>) {
     (members, main)
 }
 
+/// Bind the host's default to file-limited coding steps before approval.
+/// Split before filling defaults so a check cannot change who owns a step.
+/// Investigations can deliver findings alone. TDD steps need their own checks.
+///
+/// # Errors
+/// An unresolved role or a coding step with no usable check.
+pub fn scoped_member_steps(
+    plan: &PlanSnapshot,
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+    default: Option<&str>,
+) -> Result<Vec<StepSpec>, String> {
+    let (mut members, main) = split_open_steps(plan);
+    let roles = read_step_roles(&members, dir, coder)?;
+    let open = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(i, step)| step.status != StepStatus::Done && !main.contains(i));
+    for (index, ((i, _), step)) in open.zip(&mut members).enumerate() {
+        if step.verify.as_ref().is_some_and(|s| !s.trim().is_empty()) {
+            continue;
+        }
+        step.verify = None;
+        let role = roles.get(&step_id(index));
+        let profile = role.map_or(coder, |r| &r.profile);
+        if expects_findings(&step.description, role, coder) || is_step_kind(profile) {
+            continue;
+        }
+        let check = default
+            .filter(|s| !s.trim().is_empty() && profile.runs_gate(PostGate::Acceptance))
+            .ok_or_else(|| format!("Step {} needs a verify command before a member can edit files. Use update_plan to add it.", i + 1))?;
+        step.verify = Some(check.to_owned());
+    }
+    Ok(members)
+}
+
 /// Upper bound, in characters, of the result a step carries in the ledger.
 pub const STEP_RESULT_CAP: usize = 160;
 
@@ -386,56 +426,6 @@ fn step_result(subtask: &Subtask) -> Option<String> {
 #[must_use]
 pub fn kept_earlier_note(path: &str) -> String {
     format!("the earlier worktree at {path} was kept because it has uncommitted changes")
-}
-
-/// Upper bound, in characters, of the turn `main` is handed after a run.
-pub const RETURN_TURN_CAP: usize = 4_000;
-
-/// What `main` is handed when a run stops at a step: one line per landed
-/// step, the full bounded summary of the step that stopped, and what to do
-/// next. `None` for a run that finished: the planner is consulted when a
-/// step is blocked or out of attempts, and not otherwise. It opens with the
-/// plan-approval prefix because it is that approval's outcome, so compaction
-/// treats it as the harness-owned message it is.
-#[must_use]
-pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
-    if run.complete {
-        return None;
-    }
-    let mut text = format!(
-        "{} Your plan was approved, and separate coder and reviewer agents carried it out \
-         until one step stopped. Do not change files. Read what you need, then do one of two \
-         things: revise the remaining steps with update_plan, or tell the operator what has \
-         to be decided.\n",
-        super::PLAN_APPROVAL_PREFIX,
-    );
-    for subtask in plan
-        .subtasks
-        .iter()
-        .filter(|s| s.status == SubtaskStatus::Done)
-    {
-        let landed = subtask
-            .result
-            .as_deref()
-            .and_then(|r| r.lines().next())
-            .unwrap_or_default();
-        text.push_str(&format!(
-            "\n{}: {} {}",
-            subtask.id,
-            clip(subtask.instruction.lines().next().unwrap_or_default(), 100),
-            clip(landed, 120)
-        ));
-    }
-    if let Some(all) = &run.consolidated {
-        text.push_str(&format!("\n\nall steps: {}", clip(all, 200)));
-    }
-    if let Some(stopped) = &run.failed {
-        text.push_str(&format!("\n\nstopped:\n{stopped}"));
-    }
-    if !run.remaining.is_empty() {
-        text.push_str(&format!("\n\nnot started: {}", run.remaining.join(", ")));
-    }
-    Some(clip(&text, RETURN_TURN_CAP))
 }
 
 /// What `main` is handed when every member step completed: the remaining
@@ -691,6 +681,8 @@ pub fn redact_seat_diagnostic(text: &str) -> String {
 /// One member to run: which seat, as whom, on what, with what authority.
 #[derive(Debug, Clone, Copy)]
 pub struct Seat<'a> {
+    /// Receive redacted inputs only while the approving session is recording.
+    pub recording: Option<&'a super::context_history::ContextHistory>,
     /// `coder` or `reviewer`: the seat, whatever profile fills it.
     pub role: &'a str,
     pub profile: &'a RoleProfile,
@@ -717,6 +709,8 @@ pub struct Seat<'a> {
 /// variables its host sets: `Some` sets one, `None` removes it. A coder with
 /// a check to repair runs result-aware verification on that one command. A
 /// red step runs none: every nudge it could get says to make a check pass.
+/// Members without execution or a build grant leave the check with the
+/// host. Their own loop cannot run a command it guesses from the brief.
 /// Everyone else runs no result-aware verification and no handed check.
 #[must_use]
 pub fn member_verify_env(seat: &Seat<'_>) -> [(&'static str, Option<String>); 3] {
@@ -727,11 +721,15 @@ pub fn member_verify_env(seat: &Seat<'_>) -> [(&'static str, Option<String>); 3]
             ("NEWT_VERIFY_OUTCOMES", Some("1".into())),
             (MEMBER_CHECK_ENV, Some(check.to_string())),
         ],
-        None if seat.profile.names_gate(PostGate::CheckFails) => [
-            ("NEWT_SELF_VERIFY", Some("0".into())),
-            ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
-            (MEMBER_CHECK_ENV, None),
-        ],
+        None if seat.profile.names_gate(PostGate::CheckFails)
+            || (seat.build_grant.is_none() && seat.caveats.exec == Scope::none()) =>
+        {
+            [
+                ("NEWT_SELF_VERIFY", Some("0".into())),
+                ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
+                (MEMBER_CHECK_ENV, None),
+            ]
+        }
         None => [
             ("NEWT_SELF_VERIFY", std::env::var("NEWT_SELF_VERIFY").ok()),
             ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
@@ -1473,6 +1471,7 @@ impl Roles {
 
 /// Runs one shepherd round per `flock` dispatch.
 pub struct ShepherdRunner {
+    recording: Option<super::context_history::ContextHistory>,
     host: Arc<dyn MemberHost>,
     roles: Roles,
     /// What each seat's member runs on ([`Seat::route`]).
@@ -1680,6 +1679,7 @@ impl ShepherdRunner {
             routes,
             host,
             roles,
+            recording: None,
             attempts: DEFAULT_ATTEMPTS,
             established,
             roster,
@@ -1693,6 +1693,16 @@ impl ShepherdRunner {
             base: None,
             script: script::runner_named(&std::env::var(script::RUNNER_ENV).unwrap_or_default()),
         }
+    }
+
+    /// Tie receipts to the recording in effect at this approval.
+    #[must_use]
+    pub fn with_recording(
+        mut self,
+        recording: Option<super::context_history::ContextHistory>,
+    ) -> Self {
+        self.recording = recording;
+        self
     }
 
     /// Run each step with the workflow script (`true`) or with
@@ -1946,7 +1956,7 @@ impl ShepherdRunner {
                 standing = Some(trial.verdict.reasons.clone());
             }
             carry = Some(trial.verdict.reasons.clone());
-            if let Some(ended) = self.journal(step, &workspace, trial, &last)? {
+            if let Some(ended) = self.journal(step, &workspace, trial, &last, &change.diff)? {
                 return ended;
             }
         }
@@ -2093,6 +2103,7 @@ impl ShepherdRunner {
         self.seat(
             step,
             Seat {
+                recording: self.recording.as_ref(),
                 role: "coder",
                 profile: self.coder_for(step.id),
                 route: &self.routes.coder,
@@ -2180,6 +2191,7 @@ impl ShepherdRunner {
         workspace: &str,
         trial: Trial,
         last: &str,
+        diff: &str,
     ) -> Result<Option<Result<String, String>>, String> {
         let host = &*self.host;
         let kind = trial.verdict.kind;
@@ -2197,11 +2209,14 @@ impl ShepherdRunner {
                 .trim(),
             160,
         );
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(trial)
-            .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+        {
+            let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+            log.record(trial)
+                .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+            if let (Some(history), Some(line)) = (&self.recording, log.lines().last()) {
+                history.record_trial(workspace, line, diff);
+            }
+        }
         let place = self.roster.place(step.id);
         Ok(match (kind, landed) {
             (VerdictKind::Complete, Some(landed)) => {
@@ -2522,6 +2537,19 @@ impl ShepherdRunner {
         }
         let no_commands = setup.commands.is_empty();
         let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
+        if step.scope.is_some()
+            && !setup.investigation
+            && !is_step_kind(self.coder_for(step.id))
+            && setup.commands.iter().all(|cmd| cmd.trim().is_empty())
+        {
+            return (
+                Some(verdict(
+                    VerdictKind::Blocked,
+                    "file-limited edits need a host check before review".into(),
+                )),
+                Vec::new(),
+            );
+        }
         let again = |why: String| verdict(VerdictKind::Continue, why);
         if !step.contains_change(change) {
             return (
@@ -2657,7 +2685,10 @@ impl ShepherdRunner {
         checks: &mut Vec<Check>,
         excerpts: &mut Vec<(usize, String)>,
     ) -> CheckRun {
-        let run = self.command(workspace, command).await;
+        let run = {
+            let _pending = self.roster.check_in_flight(command);
+            self.command(workspace, command).await
+        };
         if run.exit != Some(0) {
             excerpts.push((checks.len(), check_excerpt(&run.output)));
         }
@@ -2791,6 +2822,7 @@ impl ShepherdRunner {
             .seat(
                 step,
                 Seat {
+                    recording: self.recording.as_ref(),
                     role: "reviewer",
                     profile: &self.roles.reviewer,
                     route: &self.routes.reviewer,
@@ -2804,6 +2836,9 @@ impl ShepherdRunner {
                 &subject_of(step.task),
             )
             .await;
+        if let Some(history) = &self.recording {
+            history.record_review(workspace, &reviewer);
+        }
         members.push(member_run("reviewer", &reviewer, stopped));
         let problem = if stopped {
             Some("the operator stopped the reviewer")
@@ -3192,6 +3227,16 @@ fn coder_brief(
     if let Some(scope) = &step.scope {
         let names = scope.paths().collect::<Vec<_>>();
         brief.push_str(&format!("Change only: {}\n", serde_json::json!(names)));
+        if !investigation {
+            brief.push_str(
+                "This step is edit-only. Read existing files first. For each change, use \
+                 `write_file` with the complete contents of the file. Copy a workspace-relative \
+                 path from the list above exactly, with no directory prefix. If that tool is \
+                 unavailable, explain why you cannot proceed. \
+                 Read the tool result. Stop once the edits succeed.\n\
+                 Only the harness can run checks for this step.\n",
+            );
+        }
     }
     if investigation {
         brief.push_str("Investigate read-only. Return findings and specific supporting evidence in your closing reply. A reviewer checks that report.\n");
@@ -3218,6 +3263,12 @@ fn coder_brief(
         brief.push_str(&format!(
             "\nAddress this feedback on your report:\n{}\n",
             clip(reasons, CARRY_CAP)
+        ));
+    } else if let Some(reasons) = carry.filter(|r| step.scope.is_some() && !r.trim().is_empty()) {
+        brief.push_str(&format!(
+            "\nThe previous attempt is still in this worktree. Read the assigned files again and \
+             correct the reported problem within the same assignment.\n{}\n",
+            clip(reasons.trim(), CARRY_CAP)
         ));
     } else if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
         brief.push_str(&format!(
@@ -3492,4 +3543,4 @@ fn check_excerpt(text: &str) -> String {
 #[path = "shepherd_tests.rs"]
 mod tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28

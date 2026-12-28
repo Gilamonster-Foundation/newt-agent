@@ -20,6 +20,33 @@ fn write_path(tools: &Value) -> &Value {
     &tool["function"]["parameters"]["properties"]["path"]["enum"]
 }
 
+/// #3834. The generic file tools accept absolute names. A scoped writer
+/// instead requires the literal spelling selected by the operator.
+#[test]
+fn the_scoped_writer_explains_the_exact_relative_path() {
+    let scope = ExposureSettings::default().with_member_writes(files(&["src/parser.rs"]));
+    let (defs, policy) = derive_with(&scope);
+    let writer = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["function"]["name"] == "write_file")
+        .unwrap();
+    let field = &writer["function"]["parameters"]["properties"]["path"];
+    assert_eq!(field["enum"], json!(["src/parser.rs"]));
+    let advice = field["description"].as_str().expect("path instructions");
+    assert!(advice.contains("relative") && advice.contains("exact"));
+    let allowed = |path: &str| {
+        policy.permits_write_arguments(
+            "write_file",
+            &json!({"path":path,"content":"fn parse() {}"}),
+        )
+    };
+    assert!(allowed("src/parser.rs"));
+    assert!(!allowed("/workspace/src/parser.rs"));
+    assert!(!allowed("./src/parser.rs"));
+}
+
 #[test]
 fn offer_and_execution_agree_including_stale_calls() {
     let settings = ExposureSettings::default().with_member_writes(files(&[
@@ -146,4 +173,4 @@ fn a_search_uses_the_briefs_exact_catalog() {
     assert!(!search.lines().any(|line| line.starts_with("- edit_file ")));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:51 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:43 EST | Date: 2026-12-27

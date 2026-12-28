@@ -769,8 +769,7 @@ enum PlanTurnKind {
     /// #3370: members carried out the approved plan; this harness-authored
     /// turn hands the planner the bounded outcome. Read-only for the planner.
     ShepherdReturn,
-    /// #3370: every step landed; the main session is handed one acting turn
-    /// to do what the operator's request asked for after the steps.
+    /// #3370: every member step landed and the main session has a follow-up.
     ShepherdFinished,
 }
 
@@ -890,9 +889,9 @@ impl PlanApprovalEffects {
     }
 }
 
-/// Return an unresolved checkout to the planner once. Repeated failure leaves
-/// the original plan pending so the operator can correct the selection.
-fn unresolved_plan_checkout(
+/// Ask the planner to correct the checkout or checks once. Repeated failure
+/// leaves the original plan pending for the operator.
+fn unresolved_member_plan(
     states: &ConversationModeStates,
     parent: Option<&newt_core::TurnPromptContext>,
     why: &str,
@@ -900,7 +899,7 @@ fn unresolved_plan_checkout(
     use newt_core::agentic::PlanModeControl as _;
     if let Err(error) = states.plan.set_plan_mode(true) {
         return PlanApprovalEffects {
-            notice: format!("Shepherd checkout unresolved. {why} Plan mode failed. {error}"),
+            notice: format!("No members started. {why} Plan mode failed. {error}"),
             ..Default::default()
         };
     }
@@ -909,13 +908,13 @@ fn unresolved_plan_checkout(
         states.set_stopped_run(Some(crate::shepherd_run::Stopped::default()));
     }
     let mut effects = PlanApprovalEffects {
-        notice: format!("Shepherd checkout unresolved. {why}"),
+        notice: format!("No members started. {why}"),
         ..Default::default()
     };
     if first {
         effects.queued = parent.map(|parent| PendingPlanTurn {
             parent: Box::new(parent.clone()),
-            text: format!("Resolve the intended checkout before resubmitting the plan. {why}"),
+            text: format!("Correct the plan before resubmitting it. {why}"),
             kind: PlanTurnKind::ShepherdReturn,
         });
     }
@@ -980,7 +979,7 @@ fn finish_plan_approval(
     let flock = match route {
         PlanApprovalRoute::Flock(seated) => match prepare_checkout() {
             Ok(checkout) => Some((seated, checkout)),
-            Err(why) => return (unresolved_plan_checkout(states, parent, &why), None),
+            Err(why) => return (unresolved_member_plan(states, parent, &why), None),
         },
         PlanApprovalRoute::ThisSession if file_limited => {
             use newt_core::agentic::PlanModeControl as _;
@@ -1005,8 +1004,7 @@ fn finish_plan_approval(
     };
     let brief = flock
         .as_ref()
-        .map(|(_, checkout)| checkout.plan.as_ref())
-        .filter(|plan| plan.target_paths.is_some());
+        .and_then(|(_, checkout)| checkout.scoped_review());
     let auto_approve = auto_approve && brief.is_none();
     let mut effects = run_plan_approval_with(
         gate,
@@ -1017,7 +1015,7 @@ fn finish_plan_approval(
         seed,
         auto_approve,
         shepherd,
-        brief,
+        brief.as_ref(),
     );
     let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), flock) {
         Some(crate::shepherd_run::ShepherdStart {
@@ -1141,8 +1139,9 @@ fn plan_check_notices(
     use newt_core::agentic::shepherd::build_grant;
     use newt_core::agentic::shepherd::verify::{warnings, VerifyWarning};
     use newt_core::role_profile::PostGate;
-    let default_check =
-        default_check.filter(|_| coder.is_none_or(|role| role.runs_gate(PostGate::Acceptance)));
+    let default_check = default_check.filter(|s| {
+        !s.trim().is_empty() && coder.is_none_or(|role| role.runs_gate(PostGate::Acceptance))
+    });
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
     let reports = report_members(&member_steps, coder);
     let steps: std::collections::BTreeMap<_, _> = plan
@@ -1156,7 +1155,10 @@ fn plan_check_notices(
         .map(|(member, (index, step))| {
             (
                 format!("step-{}", index + 1),
-                (step.verify.as_deref(), reports.contains(&member)),
+                (
+                    step.verify.as_deref().filter(|s| !s.trim().is_empty()),
+                    reports.contains(&member),
+                ),
             )
         })
         .collect();
@@ -1546,10 +1548,8 @@ fn run_plan_approval_with(
     effects
 }
 
-/// #3370: a run that landed every member step ends. What approval owed is paid (the
-/// clamp lifts) and the main session is handed `then` as an ordinary acting
-/// turn that is neither a plan turn nor the approval's implementing one. Nothing
-/// is queued when the run left no branch to speak of.
+/// #3370: every member step landed. Lift the clamp, then queue an acting
+/// turn only when the approved run has a follow-up.
 fn finish_run(
     states: &ConversationModeStates,
     then: Option<String>,
@@ -3426,6 +3426,7 @@ fn session_body(
     let mut memory = launch.memory(&mut backend, sum_cfg, smart_config.is_some());
     // Step 26.6b (#586): session-scoped plan ledger for the scheduled view.
     // Task-specific → CLEARED on /new (like the scratchpad).
+    let roster = newt_core::agentic::roster::Roster::monotonic();
     let step_owner = std::sync::Arc::new(newt_core::SessionStepLedger::default());
     let step_ledger = step_owner.as_ref();
 
@@ -3440,7 +3441,8 @@ fn session_body(
     #[cfg(all(unix, feature = "rich-tui"))]
     startup(crate::cockpit::session::Signal::Plan(
         crate::cockpit::session::plan::reader(step_owner.clone())
-            .watch(&preferences.conversation_mode_states.plan),
+            .watch(&preferences.conversation_mode_states.plan)
+            .with_checks(roster.check_reader()),
     ));
     // #1662: `lifecycle_session` (minted above) replaced
     // `SystemTime::now().as_secs()`, so two Newts launched in the same second —
@@ -3546,7 +3548,13 @@ fn session_body(
     )?;
 
     let plans = session::Plans::new(&backend);
-    let members = launch.members(surface.as_mut(), shepherd_host, worker_feedback, flock_gate);
+    let members = launch.members(
+        surface.as_mut(),
+        roster,
+        shepherd_host,
+        worker_feedback,
+        flock_gate,
+    );
     let tools = launch.tools(mcp, smart_config, smart_sessions, devops, herdr_panes);
     surface.set_waker(tools.mcp.login_waker());
     // A completed setup, not a quiet PTY, enables the mounted editor.
@@ -3646,4 +3654,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:08 EST | Date: 2026-12-28

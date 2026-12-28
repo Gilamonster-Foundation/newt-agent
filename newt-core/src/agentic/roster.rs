@@ -247,9 +247,39 @@ impl State {
     }
 }
 
-/// The session's members, shared between the runner that starts them and the
-/// surface that shows them.
+/// A read-only view of the host's pending check command.
+#[derive(Clone, Default)]
+pub struct CheckReader {
+    command: Arc<Mutex<Option<String>>>,
+}
+
+impl CheckReader {
+    /// The pending host request. Reading the projection can never decide a
+    /// prompt, cancel work or alter the plan.
+    #[must_use]
+    pub fn current(&self) -> Option<String> {
+        self.command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+pub(super) struct Checking(CheckReader);
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        *self
+            .0
+            .command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// The runner owns cancellation and mutation. Presenters receive a reader.
 pub struct Roster {
+    checking: CheckReader,
     clock: Clock,
     state: Mutex<State>,
     /// Set by [`Roster::stop_all`]. A watch, so a run can wait on it while
@@ -270,9 +300,27 @@ impl Roster {
     pub fn new(clock: Clock) -> Arc<Self> {
         Arc::new(Self {
             clock,
+            checking: CheckReader::default(),
             state: Mutex::default(),
             halt: watch::channel(false).0,
         })
+    }
+
+    #[must_use]
+    pub fn check_reader(&self) -> CheckReader {
+        self.checking.clone()
+    }
+
+    pub(super) fn check_in_flight(&self, command: &str) -> Checking {
+        // Preserve subsequent lines and make control bytes visible. Showing
+        // only the first line could hide part of a multi-line check.
+        let safe = crate::redact_secrets(command).escape_debug().to_string();
+        *self
+            .checking
+            .command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(safe);
+        Checking(self.check_reader())
     }
 
     /// A roster on the process's monotonic clock.

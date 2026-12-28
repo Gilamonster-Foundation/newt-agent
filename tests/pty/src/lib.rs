@@ -109,6 +109,51 @@ fn drain_read(
     }
 }
 
+// The drain needs the slave paired with this master. Another lookup can
+// overwrite the pointer returned by ptsname before we reach open.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn slave_name(master: RawFd) -> std::ffi::CString {
+    let mut name = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is writable for the entire length passed to libc.
+    let rc = unsafe { libc::ptsname_r(master, name.as_mut_ptr().cast(), name.len()) };
+    assert_eq!(
+        rc,
+        0,
+        "ptsname_r: {}",
+        std::io::Error::from_raw_os_error(rc)
+    );
+    std::ffi::CStr::from_bytes_until_nul(&name)
+        .expect("ptsname_r returned an unterminated name")
+        .to_owned()
+}
+
+// Some Unix targets, including macOS, lack a libc binding for ptsname_r.
+// Keep the lookup and copy together. Opening and using the PTYs can overlap.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn slave_name(master: RawFd) -> std::ffi::CString {
+    static LOOKUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOOKUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: the harness serializes access to the shared name until copied.
+    let name = unsafe { libc::ptsname(master) };
+    assert!(!name.is_null(), "ptsname failed");
+    unsafe { std::ffi::CStr::from_ptr(name) }.to_owned()
+}
+
+fn open_slave(name: &std::ffi::CStr) -> RawFd {
+    // SAFETY: the name stays live through open. No descriptor is shared
+    // with a child until slave_stdio explicitly duplicates it.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let fd = unsafe { libc::open(name.as_ptr(), flags) };
+    assert!(
+        fd >= 0,
+        "opening the pty slave failed: {}",
+        std::io::Error::last_os_error()
+    );
+    fd
+}
+
 impl Pty {
     /// Open a pty pair with a realistic geometry.
     ///
@@ -178,14 +223,7 @@ impl Pty {
                 "unlockpt failed: {}",
                 std::io::Error::last_os_error()
             );
-            let name = libc::ptsname(master);
-            assert!(!name.is_null(), "ptsname failed");
-            let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
-            assert!(
-                slave >= 0,
-                "opening the pty slave failed: {}",
-                std::io::Error::last_os_error()
-            );
+            let slave = open_slave(&slave_name(master));
 
             let ws = libc::winsize {
                 ws_row: 50,
@@ -372,6 +410,34 @@ impl Pty {
     /// [`Pty::screen_to_eof`] that follows.
     pub fn wait_for_screen(&self, needle: &str, timeout: std::time::Duration) -> bool {
         wait_for_bytes(&self.drained, 0, needle, timeout)
+    }
+
+    /// Wait for the current painted cells, including unchanged cells from
+    /// earlier frames. Leave the entire byte stream intact for the next
+    /// delta. Call `screen()` before the first full paint, never between
+    /// partial redraws of the same surface.
+    pub fn wait_for_grid(
+        &self,
+        timeout: std::time::Duration,
+        matches: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        self.wait_for_output(timeout, |text| matches(&screen_grid(text)))
+    }
+
+    /// Observe evidence in the stream even if a later repaint overwrote
+    /// the corresponding cells. A successful wait consumes no bytes.
+    pub fn wait_for_output(
+        &self,
+        timeout: std::time::Duration,
+        matches: impl Fn(&str) -> bool,
+    ) -> bool {
+        wait_for_snapshot(
+            &self.drained,
+            timeout,
+            std::time::Instant::now,
+            || {},
+            matches,
+        )
     }
 
     /// Wait for `needle` strictly after `after`, preserving the whole buffer.
@@ -717,8 +783,21 @@ pub fn wait_for_bytes_with_clock(
     from: usize,
     needle: &str,
     timeout: std::time::Duration,
+    now: impl FnMut() -> std::time::Instant,
+    on_poll: impl FnMut(),
+) -> bool {
+    wait_for_snapshot(buf, timeout, now, on_poll, |text| {
+        text.get(from.min(text.len())..)
+            .is_some_and(|tail| tail.contains(needle))
+    })
+}
+
+fn wait_for_snapshot(
+    buf: &std::sync::Mutex<Vec<u8>>,
+    timeout: std::time::Duration,
     mut now: impl FnMut() -> std::time::Instant,
     mut on_poll: impl FnMut(),
+    matches: impl Fn(&str) -> bool,
 ) -> bool {
     let deadline = now() + timeout;
     loop {
@@ -727,8 +806,7 @@ pub fn wait_for_bytes_with_clock(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let text = String::from_utf8_lossy(&buf);
-            text.get(from.min(text.len())..)
-                .is_some_and(|tail| tail.contains(needle))
+            matches(&text)
         };
         // The hook fires only after THIS iteration's snapshot — a writer it
         // releases can never be observed by an EARLIER check than the one
@@ -843,6 +921,40 @@ mod tests {
     /// otherwise never end. At 2 seconds a loaded CI runner failed a run that
     /// was merely slow, and nobody could tell which.
     const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// #3834. Another test can look up its terminal between our lookup and
+    /// open. A shared name buffer redirected the writer, leaving its own
+    /// reader waiting for EOF. Interleave the lookups without a timing race.
+    #[test]
+    fn a_second_lookup_cannot_redirect_the_first_terminal() {
+        let first = Pty::open();
+        let second = Pty::open();
+        let name = slave_name(first.master);
+        let _other = slave_name(second.master);
+
+        // SAFETY: the file takes sole ownership of the new descriptor.
+        let mut writer = unsafe { std::fs::File::from_raw_fd(open_slave(&name)) };
+        writer.write_all(b"FIRST").unwrap();
+        drop(writer);
+        assert_eq!(first.screen_to_eof(), "FIRST");
+        assert_eq!(second.screen_to_eof(), "");
+    }
+
+    /// #3834. A request ID can share one character with the previous
+    /// screen. No single paint then contains the full ID as a byte string.
+    #[test]
+    fn grid_waits_include_unchanged_cells_and_reject_overwritten_ids() {
+        let pty = Pty::open();
+        let paint = |s: &str| pty.drained.lock().unwrap().extend_from_slice(s.as_bytes());
+        paint("\x1b[1;1Hxxfx\x1b[1;1Hba\x1b[1;4Hk");
+        assert!(!pty.wait_for_screen("bafk", Duration::ZERO));
+        assert!(pty.wait_for_grid(Duration::ZERO, |rows| rows == ["bafk"]));
+        paint("\x1b[1;1Hback");
+        assert!(!pty.wait_for_grid(Duration::ZERO, |rows| rows == ["bafk"]));
+        assert!(pty.wait_for_grid(Duration::ZERO, |rows| rows == ["back"]));
+        assert!(pty.wait_for_output(Duration::ZERO, |text| text.contains("xxfx")));
+        assert!(!pty.screen().is_empty());
+    }
 
     /// #3483: the drain ends only at EOF; an interrupted read is retried.
     #[test]
@@ -1327,3 +1439,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:38 EST | Date: 2026-12-28

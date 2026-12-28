@@ -53,13 +53,33 @@ pub(crate) struct Stopped {
 }
 
 pub(crate) struct ApprovedCheckout {
-    /// The exact file set, checks and seats displayed at approval.
+    /// The original ledger remains the basis for detecting edits.
     pub plan: Box<newt_core::PlanSnapshot>,
+    /// File-limited member steps with exactly the checks shown at approval.
+    pub scoped: Option<Vec<newt_core::agentic::shepherd::StepSpec>>,
+    /// The bound checkout's default for explaining inherited checks.
+    pub default_check: Option<String>,
     pub host: Arc<dyn MemberHost>,
     /// Original plan selection, retained across retries.
     pub anchor: String,
     /// Actual commit members will start from, including prior landed work.
     pub start: String,
+}
+
+impl ApprovedCheckout {
+    pub(crate) fn scoped_review(&self) -> Option<newt_core::PlanSnapshot> {
+        let steps = self.scoped.as_ref()?;
+        let mut view = self.plan.as_ref().clone();
+        let (_, main) = split_open_steps(&view);
+        let open =
+            view.steps.iter_mut().enumerate().filter(|(i, step)| {
+                step.status != newt_core::StepStatus::Done && !main.contains(i)
+            });
+        for ((_, shown), member) in open.zip(steps) {
+            shown.verify.clone_from(&member.verify);
+        }
+        Some(view)
+    }
 }
 
 /// Resolve once, before approval. A continuation keeps its previously
@@ -71,6 +91,7 @@ pub(crate) fn checkout_for_approval(
     parent: &newt_core::TurnPromptContext,
     caveats: &Caveats,
     stopped: Option<&Stopped>,
+    coder: &newt_core::role_profile::RoleProfile,
 ) -> Result<ApprovedCheckout, String> {
     let prompt = parent
         .active_operator_prompt()
@@ -94,8 +115,22 @@ pub(crate) fn checkout_for_approval(
             .unwrap_or_else(|| tip.clone()),
         None => anchor.clone(),
     };
+    let default_check = host.default_check();
+    let scoped = if plan.target_paths.is_some() {
+        let dir = newt_core::Config::user_config_dir().map(|d| d.join("personas"));
+        Some(newt_core::agentic::shepherd::scoped_member_steps(
+            plan,
+            dir.as_deref(),
+            coder,
+            default_check.as_deref(),
+        )?)
+    } else {
+        None
+    };
     Ok(ApprovedCheckout {
         plan: Box::new(plan.clone()),
+        scoped,
+        default_check,
         host,
         anchor,
         start,
@@ -107,12 +142,11 @@ pub(crate) fn checkout_for_approval(
 pub(crate) struct ShepherdEnd {
     /// `Some` when a step stopped: the planner's next input, bounded and
     /// harness-written, never a transcript. `None` when every member step
-    /// completed: the planner is then asked nothing (the ledger shows it where
-    /// each step landed) and `then` carries the main session's turn.
+    /// completed. The ledger shows where each step landed.
     pub consult: Option<String>,
-    /// `Some` when every member step completed: the one turn the main
-    /// session is handed so it can do what the operator's request asked for
-    /// after the members, including remaining approved steps; see `finished_turn`.
+    /// One acting turn after a successful run, for unrestricted plans and
+    /// for approved steps the main session still owes. A completed scoped
+    /// assignment with no further work ends at the notice.
     pub then: Option<String>,
     pub notice: String,
     /// The last commit this run's members landed, or the commit it started
@@ -125,7 +159,9 @@ pub(crate) struct ShepherdEnd {
 
 /// Everything a run needs from the session.
 pub(crate) struct ShepherdDeps<'a> {
+    pub recording: Option<newt_core::agentic::context_history::ContextHistory>,
     pub approved_plan: Box<newt_core::PlanSnapshot>,
+    pub scoped: Option<Vec<newt_core::agentic::shepherd::StepSpec>>,
     /// Base commit pinned before approval, even when HEAD has since advanced.
     pub start_commit: Option<String>,
     pub host: Arc<dyn MemberHost>,
@@ -415,7 +451,8 @@ pub(crate) async fn drive(
             task_worktree: None,
         };
     }
-    let (steps, main_steps) = split_open_steps(&before);
+    let (proposed, main_steps) = split_open_steps(&before);
+    let steps = deps.scoped.unwrap_or(proposed);
     // Each named role is read once, now, and that copy is what the members
     // run as. A role that does not load stops the run before any member
     // starts: a step never quietly runs as the default coder instead.
@@ -479,6 +516,7 @@ pub(crate) async fn drive(
         Presence::Prompt,
         deps.routes,
     )
+    .with_recording(deps.recording)
     .while_on(deps.still_on)
     .with_ledger(&before)
     // Only while the checkout lacks it: an operator who has taken the landed
@@ -571,7 +609,11 @@ pub(crate) async fn drive(
         Some(Ok((path, Some(branch), _))) => Some((PathBuf::from(path), branch.clone())),
         _ => None,
     };
-    let then = run.complete.then(|| {
+    // A finished file assignment authorizes no new acting turn in the
+    // original checkout. Keep the handoff for approved main-session steps
+    // and the usual follow-up for plans without a file list.
+    let handoff = before.target_paths.is_none() || !main_steps.is_empty();
+    let then = (run.complete && handoff).then(|| {
         let (landed, passed) = step_counts(&plan);
         let mut text = finished_turn(
             landed,
@@ -747,4 +789,4 @@ mod tests;
 #[cfg(all(test, feature = "rich-tui"))]
 pub(crate) use tests::approved_test_checkout;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27

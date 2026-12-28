@@ -707,10 +707,10 @@ impl<W: Write> Screen<W> {
         }
         self.primary()?;
         self.uncover()?;
-        self.write_rows(rows)
+        self.write_rows(rows, TranscriptWrite::Append)
     }
 
-    fn write_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
+    fn write_rows(&mut self, rows: Vec<Row>, action: TranscriptWrite) -> io::Result<()> {
         self.moved_cursor()?;
         let cols = self.cols as usize;
         let phys: Vec<Row> = rows.iter().flat_map(|r| wrap_row(r, cols)).collect();
@@ -732,11 +732,22 @@ impl<W: Write> Screen<W> {
         let mut buf = Vec::new();
         self.release_startup_banner(&mut buf)?;
         let push = height.saturating_sub(self.rows - self.top - block_h);
-        let removed = self.consume_padding(&mut buf, self.banner.height(), push)?;
-        let (insert, plan) = self
-            .banner
-            .insert(self.top - removed, block_h, self.rows, &phys)?;
-        buf.extend(insert);
+        let new_top = if matches!(action, TranscriptWrite::Restore) && push == 0 {
+            // The draft borrowed these rows. Restore just those cells, like
+            // an inline approval, without scrolling or appending a new batch.
+            let end = self.top + height;
+            buf.extend(reveal_region(&self.tail, self.cols, self.top..end, 0)?);
+            end
+        } else {
+            // A narrower terminal can rewrap a borrowed row past the bottom.
+            // Use the ordinary scroll calculation for that overflow.
+            let removed = self.consume_padding(&mut buf, self.banner.height(), push)?;
+            let (insert, plan) =
+                self.banner
+                    .insert(self.top - removed, block_h, self.rows, &phys)?;
+            buf.extend(insert);
+            plan.new_top
+        };
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
         if lingering {
@@ -744,8 +755,8 @@ impl<W: Write> Screen<W> {
             self.status_rows = 0;
             self.status_lingers = false;
         }
-        let moved = plan.new_top != self.top;
-        self.top = plan.new_top;
+        let moved = new_top != self.top;
+        self.top = new_top;
         // FORCED: the scroll has already happened on the terminal. See
         // `RegionLease::relocate` — refusing here would not un-scroll it.
         self.region.relocate(
@@ -1174,6 +1185,11 @@ fn queue_chip(queued: usize, cols: usize) -> String {
     } else {
         "+".into()
     }
+}
+
+enum TranscriptWrite {
+    Append,
+    Restore,
 }
 
 /// Where the block goes after `k` physical rows are inserted at `top`.
@@ -5035,4 +5051,4 @@ pub(crate) use migration_acceptance::{
     cockpit_migration_case, persona_migration_case, startup_migration_case,
 };
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:07 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:36 EST | Date: 2026-12-27

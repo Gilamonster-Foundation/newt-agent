@@ -6364,6 +6364,11 @@ fn build_system_prompt_for(
         debug_assert!(false, "accepted config has invalid components: {e}");
         Default::default()
     });
+    let components = if exposure.member_grant.is_some() {
+        components.for_member(&|name| exposure.operator_visible(name))
+    } else {
+        components
+    };
     let identity = exposure.render_soul(&components, coach);
     // The soul is built from components; the report names each by id.
     let soul_pieces = newt_core::prompt_components::soul_parts(
@@ -6604,6 +6609,19 @@ pub async fn headless_system_prompt(
     route: &HeadlessRoute<'_>,
     sink: Option<&newt_core::agentic::request_report::ReportSink>,
 ) -> String {
+    headless_system_prompt_for(workspace, cfg, knowledge_base, route, sink, None).await
+}
+
+/// A member's actual role and file assignment can narrow the catalog after
+/// config resolution. Use those same limits for built-in prompt guidance.
+pub async fn headless_system_prompt_for(
+    workspace: &str,
+    cfg: &newt_core::Config,
+    knowledge_base: bool,
+    route: &HeadlessRoute<'_>,
+    sink: Option<&newt_core::agentic::request_report::ReportSink>,
+    member: Option<&newt_core::ExposureSettings>,
+) -> String {
     let mut memory = newt_core::MemoryManager::new();
     let budget = chat::headless_memory_budget(
         cfg,
@@ -6621,7 +6639,7 @@ pub async fn headless_system_prompt(
             session_id: session.clone(),
         })
         .await;
-    assemble_session_prompt(workspace, &memory, None, &session, cfg, sink, None)
+    assemble_session_prompt(workspace, &memory, None, &session, cfg, sink, member)
 }
 
 /// Keep the active posture's preloaded skill in step with `[skills] off`: a posture binds

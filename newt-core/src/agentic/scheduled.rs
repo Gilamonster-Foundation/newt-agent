@@ -615,7 +615,7 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
                     "base_ref": {"type":"string","description":"Git revision members should start from. For an existing PR use its headRefOid from gh pr view. Members must be able to resolve the commit locally."},
                     "target_paths": {
                         "type": "array", "items": {"type": "string"}, "minItems":1,
-                        "description": "For a file-limited flock assignment, propose the existing project files coders may edit. Only these files will be writable. Name a verify command for each step. The host runs the check."
+                        "description": "List the existing project files a coder may edit. Put target_paths beside plan at the top level. Only these files will be writable. Set verify on each step for the host to run."
                     },
                     "target": {
                         "type": "object",
@@ -775,6 +775,10 @@ pub(crate) fn execute_update_plan(
     let out = match args["plan"].as_array() {
         None => "error: update_plan requires a `plan` array of {\"step\",\"status\"} objects"
             .to_string(),
+        Some(items) if items.iter().any(|item| item.get("target_paths").is_some()) => {
+            "error: put target_paths beside plan at the top level and verify on each step"
+                .to_string()
+        }
         Some(items) => {
             let prior = ledger.snapshot();
             let earlier = &prior.steps;
@@ -1758,6 +1762,33 @@ mod assigned_plan_tests {
     use super::*;
     use serde_json::json;
 
+    /// #3834. A misplaced file list used to open ordinary approval, or
+    /// silently keep a previous assignment when the new plan replaced it.
+    #[test]
+    fn reject_step_local_target_paths_before_changing_the_plan() {
+        let ledger = SessionStepLedger::default();
+        let mut proposal = json!({"plan": [
+            {"step": "Read the test"},
+            {"step": "Fix the parser", "target_paths": ["src/parser.rs"], "verify": "cargo test"}
+        ]});
+        for prior in [false, true] {
+            if prior {
+                let initial = json!({"target_paths": ["src/a.rs"], "plan": ["Fix A"]});
+                assert!(!execute_update_plan(&initial, &ledger, false, 0).starts_with("error:"));
+            }
+            let before = ledger.snapshot();
+            for duplicate in [false, true] {
+                if duplicate {
+                    proposal["target_paths"] = json!(["src/b.rs"]);
+                }
+                let reply = execute_update_plan(&proposal, &ledger, false, 0);
+                assert!(reply.starts_with("error:") && reply.contains("target_paths"));
+                assert_eq!(ledger.snapshot(), before);
+                proposal.as_object_mut().unwrap().remove("target_paths");
+            }
+        }
+    }
+
     /// #2955. Only an explicit file list proposes an editing assignment. A
     /// description, a selected source, and a status tick cannot grant a file.
     #[test]
@@ -1804,4 +1835,4 @@ mod assigned_plan_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:26 EST | Date: 2026-12-27

@@ -17,6 +17,7 @@ fs_read = "all"
 fs_write = "all"
 exec = "all"
 net = "none"
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:53 EST | Date: 2026-12-27
 +++
 
 # Red: write the failing test
@@ -30,8 +31,8 @@ makes it pass; you do not.
 - Add a new test. Leave the tests already there as they are: replacing one
   loses what it checked.
 - The test must compile far enough to run and must fail because the
-  behaviour is missing, not because of a typo. Run the acceptance command
-  from the brief and read why it fails.
+  behaviour is missing, not because of a typo. If you can run checks, run
+  the acceptance command from the brief and read why it fails.
 - The harness accepts this step only when that command FAILS. A test that
   already passes asserts nothing new.
 - Do not commit: the harness commits an accepted step.

@@ -122,9 +122,70 @@ fn context_browser_walks_verified_nested_sources_without_modifying_them() {
 #[test]
 fn context_browser_is_discoverable_beside_the_existing_preview() {
     let help = crate::help::help_lines().join("\n");
-    for command in ["/context record", "/context browse", "/context request"] {
+    for command in [
+        "/context record",
+        "/context browse",
+        "/context request",
+        "/context result",
+    ] {
         assert!(help.contains(command), "{command}");
     }
+}
+
+/// #3834. Only typed links from the verified receipt can open a member
+/// request. The diff can contain arbitrary text, including apparent links.
+#[test]
+fn member_result_links_return_to_the_selected_input() {
+    use newt_core::agentic::context_history::{MemberInput, MemberResult};
+    let source = StoreMemorySource::from_stores(None, None);
+    let history = ContextHistory::default();
+    let panel = |inputs| MemberResult {
+        text: "diff\n+ /context browse 99".to_string(),
+        inputs,
+    };
+    let mut missing = Browser::result(&history, &source, panel(vec![]));
+    assert!(missing.page.links.is_empty());
+    missing.navigate(Move::PreviousTurn).unwrap();
+    missing.navigate(Move::Next).unwrap();
+    assert!(missing.page.text.contains("diff"));
+
+    for question in ["first", "second"] {
+        let mut sent = AttemptLedger::recording(&history);
+        sent.dispatch(
+            "task",
+            "primary",
+            json!({"messages":[{"role":"user","content":question}]})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    let mut browser = Browser::result(
+        &history,
+        &source,
+        panel(vec![
+            MemberInput {
+                role: "coder".into(),
+                turn: 1,
+                count: 1,
+            },
+            MemberInput {
+                role: "reviewer".into(),
+                turn: 2,
+                count: 1,
+            },
+        ]),
+    );
+    assert_eq!(browser.page.links.len(), 2);
+    assert!(browser.plain().contains("coder input · /context browse 1"));
+    browser.navigate(Move::NextLink).unwrap();
+    browser.navigate(Move::Follow).unwrap();
+    assert!(browser.page.text.contains("second"));
+    browser.navigate(Move::Back).unwrap();
+    assert_eq!(browser.selected, 1);
+    assert!(browser.page.text.contains("diff"));
+    browser.follow(0).unwrap();
+    assert!(browser.page.text.contains("first"));
+    assert_eq!(history.turns(), [1, 2]);
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25

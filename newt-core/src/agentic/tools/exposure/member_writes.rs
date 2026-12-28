@@ -76,7 +76,11 @@ impl MemberWrites {
         function["parameters"] = json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "enum": self.0},
+                "path": {
+                    "type": "string",
+                    "description": "Copy one listed workspace-relative path exactly. Add no directory prefix.",
+                    "enum": self.0
+                },
                 "content": {"type": "string"}
             },
             "required": ["path", "content"],
@@ -154,4 +158,4 @@ impl HiddenTools {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:21 EST | Date: 2026-12-27

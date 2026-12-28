@@ -141,6 +141,8 @@ pub struct HeadlessArgs {
     pub member_discovery: bool,
     /// `--member-verdict`: this member is a reviewer, offered `submit_verdict`.
     pub member_verdict: bool,
+    /// Only a one-shot member whose parent requested the private channel.
+    pub member_context: bool,
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
     /// call on stderr and ends its trace with one `member_end` record.
     pub member: bool,
@@ -874,6 +876,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             newt_core::agentic::request_report::ReportSink::prepare_and_dump(path.clone()),
         ));
     }
+    let member_history = (args.member_context && args.member && !args.member_durable)
+        .then(newt_core::agentic::context_history::ContextHistory::default);
+    dc.recording = member_history.clone();
     let read_scope = dc.caveats.fs_read.clone();
     let prompt_override = match &args.system_prompt_file {
         Some(path) => Some(newt_core::SystemPromptOverride::read(path.clone())),
@@ -902,7 +907,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     let sys_msg = match (prompt_override, components) {
         (Some(o), _) => override_system_message(o, dc.report_sink.as_deref()),
         (None, Some((prompt_cfg, _))) => newt_core::MemMessage::system(
-            newt_tui::headless_system_prompt(
+            newt_tui::headless_system_prompt_for(
                 &prompt_workspace,
                 &prompt_cfg,
                 knowledge_base,
@@ -914,6 +919,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                     served_window: args.context_window,
                 },
                 dc.report_sink.as_deref(),
+                args.member.then_some(&dc.exposure),
             )
             .await,
         ),
@@ -1330,6 +1336,10 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             required: &args.require_feature,
         },
     ));
+    let projection = member_history.and_then(|history| history.member_packet().ok());
+    if let Some((head, _)) = &projection {
+        trace_lines.push(serde_json::json!({"kind":"member_context","id":head}));
+    }
     // #3370: the one record a shepherd reads. Typed, so neither end parses prose.
     if args.member {
         // Durable members already issued one receipt per answer. EOF is
@@ -1374,6 +1384,13 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // Always echo the trace to stdout too, so a manual bootstrap run is legible.
     for line in &trace_lines {
         println!("{line}");
+    }
+
+    // No request body ever enters the durable trace. A broken projection
+    // pipe leaves a missing record and cannot fail the approved work.
+    if let Some((_, bytes)) = projection {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&bytes).and_then(|()| writeln!(out));
     }
 
     // Clean completion → 0; any failure (inference error carried on the outcome,
@@ -3659,4 +3676,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:05 EST | Date: 2026-12-27
