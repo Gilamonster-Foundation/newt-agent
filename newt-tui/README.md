@@ -324,20 +324,34 @@ use the bundled layout and the choices offered by the harness.
 These choices apply to chat. [CLI plans](../docs/guide/flock.md) always
 use shepherd when executed.
 
-`/flock shepherd on|off` decides who implements an approved plan. With `on`,
-approving a plan of more than one step hands each step to a coder and a
-reviewer sub-agent while the planner stays read-only. With `off`, the default,
-the planner implements its own plan, and the approval question says what
-shepherding is whenever `on` would hand that plan to the flock. Answer discuss
-and type `/flock shepherd on` in the discussion field: the same plan's question is
-asked again at once. At the chat prompt the command only changes the setting.
-`/flock shepherd` alone shows the state, `/psyche` shows it too, and its rich panel toggles it. A step may carry a `verify` command; the
-commands are shown before the question, and your yes lets the harness run them
+Use `/flock shepherd on` before asking for edits limited to a list of files.
+Even a single step with a file list needs an available flock. Otherwise Newt
+stays in plan mode and starts no work. Turn shepherd on and review the plan
+again.
+
+With shepherd on, a coder and a reviewer handle approved file assignments and
+multi-step plans. The planner stays read-only. With `/flock shepherd off` (the
+default), the planner can implement plans without a file list. To switch at an
+approval prompt, choose Discuss and type `/flock shepherd on`. Newt asks about
+the same plan again. At the chat prompt the command only changes the setting.
+
+`/flock shepherd` alone shows the state, `/psyche` shows it too, and its rich panel toggles it.
+For an ordinary coding step with a file list, the dialog shows the step’s
+`verify` command or the default `shepherd_check` under `[tui]`. If both are missing,
+ask the planner to add a check. Approval lets Newt run the displayed checks
 on the build lane your own builds use, without network. A step that lands
 writes where it landed under that step in the plan; the planner is given a turn
 only when a step is blocked, and a plan it submits then asks for approval
 again. A run you approve after one stopped continues it from the last commit
 that run landed.
+
+For a plan with an explicit file list, check that list and the exact
+commands before approving. F7 and Right show the running command.
+When every file edit lands, Newt returns to your draft. The main session
+continues automatically only if the plan assigned it more work. To read
+the diff and model inputs later, enable `/context record on` before
+planning and open [the result](../docs/guide/context-browser.md#reopen-a-member-result)
+with `/context result`.
 
 `/flock new [name]` starts a durable, confined sub-agent on the session's
 route and model (the answer names it). The member takes the session's
@@ -758,4 +772,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
