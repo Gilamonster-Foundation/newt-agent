@@ -16,8 +16,8 @@
 
 use std::time::Duration;
 
-#[cfg(unix)]
-use newt_core::agentic::roster::Roster;
+#[cfg(all(unix, any(test, feature = "rich-tui")))]
+use crate::session_view::SessionMembers;
 use newt_core::agentic::roster::{fmt_tokens, MemberRow, MemberState};
 use newt_core::tty::{fit_line, str_width};
 
@@ -176,9 +176,13 @@ pub(crate) fn status(row: &MemberRow, now: Duration) -> String {
 /// the last row shown ends with the newest character, which an unwrapped
 /// paragraph would have past the right edge. `None` once the member has
 /// left the roster.
-#[cfg(unix)]
-pub(crate) fn view(roster: &Roster, id: u64, width: usize) -> Option<(String, Vec<String>)> {
-    let row = roster.rows().into_iter().find(|row| row.id == id)?;
+#[cfg(all(unix, any(test, feature = "rich-tui")))]
+pub(crate) fn view(
+    roster: &SessionMembers,
+    id: u64,
+    width: usize,
+) -> Option<(String, Vec<String>)> {
+    let row = roster.row(id)?;
     let mut lines = roster.log(id);
     if let Some((label, crawl)) = roster.crawl(id) {
         lines.push(format!("── {label} ──"));
@@ -404,3 +408,5 @@ impl Focus {
 #[cfg(test)]
 #[path = "agent_list_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:26 EST | Date: 2026-12-25
