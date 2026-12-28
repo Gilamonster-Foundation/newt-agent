@@ -11,13 +11,16 @@
 
 #[test]
 fn chat_loop_wires_the_decision_output_ceiling_into_the_ctx() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/chat.rs");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/chat/session/turn_dispatch.rs");
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     assert!(
         src.contains("output_ceiling: turn_capabilities.output_ceiling(),"),
-        "newt-tui/src/chat.rs no longer wires turn_capabilities.output_ceiling() \
+        "newt-tui/src/chat/session/turn_dispatch.rs no longer wires turn_capabilities.output_ceiling() \
          into the ChatCtx — the card key output_ceiling_tokens would silently \
          stop overriding the retry ceiling in TUI turns"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
