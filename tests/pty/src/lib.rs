@@ -374,6 +374,34 @@ impl Pty {
         wait_for_bytes(&self.drained, 0, needle, timeout)
     }
 
+    /// Wait for the current painted cells, including unchanged cells from
+    /// earlier frames. Leave the entire byte stream intact for the next
+    /// delta. Call `screen()` before the first full paint, never between
+    /// partial redraws of the same surface.
+    pub fn wait_for_grid(
+        &self,
+        timeout: std::time::Duration,
+        matches: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        self.wait_for_output(timeout, |text| matches(&screen_grid(text)))
+    }
+
+    /// Observe evidence in the stream even if a later repaint overwrote
+    /// the corresponding cells. A successful wait consumes no bytes.
+    pub fn wait_for_output(
+        &self,
+        timeout: std::time::Duration,
+        matches: impl Fn(&str) -> bool,
+    ) -> bool {
+        wait_for_snapshot(
+            &self.drained,
+            timeout,
+            std::time::Instant::now,
+            || {},
+            matches,
+        )
+    }
+
     /// Wait for `needle` strictly after `after`, preserving the whole buffer.
     ///
     /// Fixture synchronization, not a terminal-state change. An old prompt
@@ -717,8 +745,21 @@ pub fn wait_for_bytes_with_clock(
     from: usize,
     needle: &str,
     timeout: std::time::Duration,
+    now: impl FnMut() -> std::time::Instant,
+    on_poll: impl FnMut(),
+) -> bool {
+    wait_for_snapshot(buf, timeout, now, on_poll, |text| {
+        text.get(from.min(text.len())..)
+            .is_some_and(|tail| tail.contains(needle))
+    })
+}
+
+fn wait_for_snapshot(
+    buf: &std::sync::Mutex<Vec<u8>>,
+    timeout: std::time::Duration,
     mut now: impl FnMut() -> std::time::Instant,
     mut on_poll: impl FnMut(),
+    matches: impl Fn(&str) -> bool,
 ) -> bool {
     let deadline = now() + timeout;
     loop {
@@ -727,8 +768,7 @@ pub fn wait_for_bytes_with_clock(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let text = String::from_utf8_lossy(&buf);
-            text.get(from.min(text.len())..)
-                .is_some_and(|tail| tail.contains(needle))
+            matches(&text)
         };
         // The hook fires only after THIS iteration's snapshot — a writer it
         // releases can never be observed by an EARLIER check than the one
@@ -843,6 +883,22 @@ mod tests {
     /// otherwise never end. At 2 seconds a loaded CI runner failed a run that
     /// was merely slow, and nobody could tell which.
     const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// #3834. A request ID can share one character with the previous
+    /// screen. No single paint then contains the full ID as a byte string.
+    #[test]
+    fn grid_waits_include_unchanged_cells_and_reject_overwritten_ids() {
+        let pty = Pty::open();
+        let paint = |s: &str| pty.drained.lock().unwrap().extend_from_slice(s.as_bytes());
+        paint("\x1b[1;1Hxxfx\x1b[1;1Hba\x1b[1;4Hk");
+        assert!(!pty.wait_for_screen("bafk", Duration::ZERO));
+        assert!(pty.wait_for_grid(Duration::ZERO, |rows| rows == ["bafk"]));
+        paint("\x1b[1;1Hback");
+        assert!(!pty.wait_for_grid(Duration::ZERO, |rows| rows == ["bafk"]));
+        assert!(pty.wait_for_grid(Duration::ZERO, |rows| rows == ["back"]));
+        assert!(pty.wait_for_output(Duration::ZERO, |text| text.contains("xxfx")));
+        assert!(!pty.screen().is_empty());
+    }
 
     /// #3483: the drain ends only at EOF; an interrupted read is retried.
     #[test]
