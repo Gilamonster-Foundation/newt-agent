@@ -17,6 +17,9 @@
 mod common;
 #[path = "terminal_exit_pty/replay.rs"]
 mod replay;
+#[cfg(all(target_os = "linux", feature = "rich-tui"))]
+#[path = "terminal_exit_pty/scoped/mod.rs"]
+mod scoped;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -195,6 +198,10 @@ fn seed_baseline(pty: &Pty, customized: bool) -> tests_pty::TermiosSnapshot {
     baseline
 }
 
+fn paste(pty: &Pty, text: &str) {
+    pty.type_in(&format!("\x1b[200~{text}\x1b[201~"));
+}
+
 fn exercise_rich_resizes(pty: &Pty, pid: u32, screen: &mut String) -> Result<String, String> {
     let mut expected = String::new();
     for cycle in 0..2 {
@@ -203,7 +210,7 @@ fn exercise_rich_resizes(pty: &Pty, pid: u32, screen: &mut String) -> Result<Str
         let last = format!("TERM_RESIZE_{cycle}_LAST");
         // Bracketed paste grows the draft without submitting any of its lines.
         expected = format!("{first}\n{middle}\n{last}");
-        pty.type_in(&format!("\x1b[200~{expected}\x1b[201~"));
+        paste(pty, &expected);
         let grew = pty.wait_for_screen(&last, BUDGET);
         screen.push_str(&pty.screen());
         if !grew {
@@ -219,7 +226,7 @@ fn exercise_rich_resizes(pty: &Pty, pid: u32, screen: &mut String) -> Result<Str
             pty.resize(rows, cols);
             tests_pty::signal_winch(pid);
             let suffix = format!("__C{cycle}R{step}__");
-            pty.type_in(&format!("\x1b[200~{suffix}\x1b[201~"));
+            paste(pty, &suffix);
             expected.push_str(&suffix);
             let accepted = pty.wait_for_screen(&suffix, BUDGET);
             screen.push_str(&pty.screen());
