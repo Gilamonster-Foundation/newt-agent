@@ -115,6 +115,9 @@ use serde::{Deserialize, Deserializer};
 
 mod error;
 mod fs;
+mod user_tool;
+
+pub use user_tool::{discover_user_tools, ToolCaveats, UserTool, UserToolSource, TOOL_FILE_LIMIT};
 
 pub use error::{NameRejection, Result, SkillError};
 pub use fs::{OsFs, SkillFs};
@@ -826,3 +829,5 @@ fn symlink_dir(_src: &Path, _dest: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

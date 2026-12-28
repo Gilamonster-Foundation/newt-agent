@@ -182,6 +182,8 @@ pub struct ExposureSettings {
     pub read_only: bool,
     /// Finite operator-approved edit scope, never loaded from user presets.
     pub member_writes: Option<MemberWrites>,
+    /// Immutable operator drop-ins, or a specialist's reviewed loadout.
+    pub user_tools: Option<std::sync::Arc<crate::agentic::user_tools::UserTools>>,
     /// The operator's own system prompt file is in force (#2938): the request
     /// carries that text as the only system message, so the harness adds none
     /// of its own (active-prompt card, observed facts, output planning).
@@ -217,6 +219,7 @@ impl Default for ExposureSettings {
             runbook_dir: None,
             runbook_allow_git_worktree: false,
             member_writes: None,
+            user_tools: None,
         }
     }
 }
@@ -238,6 +241,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             runbook_dir: None,
             runbook_allow_git_worktree: false,
             member_writes: None,
+            user_tools: None,
         }
     }
 }
@@ -313,6 +317,7 @@ impl ExposureSettings {
         if let Some(tools) = tools {
             self.restrict_to(tools);
         }
+        self.user_tools = None;
         self.read_only |= caveats.fs_write == newt_policy::caveats::Scope::none();
         self
     }
@@ -462,6 +467,12 @@ impl HiddenTools {
             .defs
             .iter()
             .any(|def| entry_name(def) == Some(name))
+    }
+
+    pub(crate) fn user_tools(
+        &self,
+    ) -> Option<std::sync::Arc<crate::agentic::user_tools::UserTools>> {
+        self.state().policy.user_tools.clone()
     }
 
     /// The operator's DevOps level for an MCP tool this turn (#3547).
@@ -736,6 +747,7 @@ pub fn select_exposed(
     if settings.profile == ExposureProfile::Full
         && settings.allow_list.is_none()
         && settings.member_writes.is_none()
+        && settings.user_tools.is_none()
         && !settings.read_only
     {
         return (defs, HiddenTools::default());

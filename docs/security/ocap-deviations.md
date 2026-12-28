@@ -1600,6 +1600,32 @@ Three residuals remain before an operator- or model-supplied script may run:
   the script are host-fixed. A supplied script is `AgentInfluenced`, and its
   exec floor must be decided again before one runs.
 
+### Read-only user tools (#2955)
+
+The operator enables these separately with `NEWT_USER_TOOLS`. The trusted
+bootstrap runs under `ConstrainedExecutor` with a host-fixed interpreter
+and argv. The operator may choose isolated Python or a restricted set of
+Brush built-ins in the CLI. Runtime proposals are Python only. Bridle must enforce the requested read roots, empty writes and
+empty network in the kernel. The initial interpreter launch uses
+`BrokerMediated`. On Linux the bootstrap installs an additional kernel
+allow-list from `newt_policy::tool_filter` **before reading tool bytes**.
+It permits read-only opens, memory management, basic runtime calls and
+piped I/O. It admits no further program execution, process creation or
+sockets, including local sockets. The bootstrap sets memory, file descriptor
+and CPU limits first. A missing policy, unsupported target or failed
+installation stops the run. No other shell or script inherits this provision.
+
+The operator owns installed sources. A runtime source requires a separate
+reviewer and a typed affirmative verdict. Review is a workflow decision.
+The host enforces the same resource limits for both interpreters.
+A member cannot add a grant, run its reviewer's tools or delegate again.
+
+Keep the feature off on targets without both enforcement layers. The
+`kernel_floor_is_in_force_before_user_code` test grounds the distinction
+between requested reads and undeclared files and checks the child-process
+and local-socket restrictions. Review any new interpreter or syscall
+against that contract.
+
 ## 5. How to use this (for the practical-caveat moments)
 
 When you must cut a corner to get function:
@@ -1611,4 +1637,4 @@ When you must cut a corner to get function:
 5. `ocap-check` then holds the line; closing the deviation later is a single ratchet click
    that unlocks the capability — convergence back to the proper OCAP vision, by construction.
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

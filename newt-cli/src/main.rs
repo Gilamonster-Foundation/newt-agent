@@ -1,5 +1,11 @@
 use anyhow::Result;
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod user_tool_shell;
+
 fn main() -> Result<()> {
     // Carried-coreutils dispatch (agent-bridle #206): if this process was invoked
     // as `newt --invoke-bundled <name> …` (the brush engine's carried-coreutils
@@ -19,6 +25,17 @@ fn main() -> Result<()> {
         if argv.nth(1).as_deref() == Some(std::ffi::OsStr::new("__net-guard")) {
             newt_policy::netguard::run_guard_and_exec(argv);
         }
+    }
+    // A dedicated, already confined child runs only the read-only Brush
+    // helper. It installs the syscall filter before reading any user bytes.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(newt_policy::tool_filter::SHELL_HELPER))
+    {
+        return user_tool_shell::run();
     }
     // Windows' default main-thread stack (~1 MB) overflows on the large clap
     // command tree during `Cli::parse()` before any diagnostics are printed.
@@ -68,3 +85,5 @@ mod tests {
         });
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

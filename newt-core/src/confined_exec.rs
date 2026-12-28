@@ -121,9 +121,10 @@ pub enum ExecOrigin {
     /// model `run_command` (see the module doc's "per-axis exception").
     /// Minted under `agent_bridle::EnforcementFloor::CONFINED`: `fs`/`net`
     /// still require `Kernel` (fail-closed, #10 unchanged), `exec` accepts
-    /// the `Interceptor` tier Landlock actually provides. Currently used only
-    /// by `crate::native_git_broker::NativeGitBroker`'s own `git`
-    /// re-dispatch.
+    /// the `Interceptor` tier Landlock actually provides. The native Git
+    /// broker and fixed shepherd scripts use this floor. A user-tool
+    /// bootstrap must additionally install its kernel filter before
+    /// accepting input (see `newt_policy::tool_filter`).
     BrokerMediated,
 }
 
@@ -177,6 +178,7 @@ pub struct ExecRequest {
     caveats: Caveats,
     fs_bindings: crate::launch_authority::LaunchFsBindings,
     env: Vec<(String, String)>,
+    input: Option<PipedInput>,
     /// The kernel network floor (see [`NetGrant`]).
     net_grant: NetGrant,
     /// Only build_tool_request may select the private build-isolation mechanism.
@@ -207,7 +209,22 @@ pub struct ExecRequest {
     held_read_roots: Vec<crate::sandbox_seam::HeldReadRoot>,
 }
 
+#[derive(Clone)]
+struct PipedInput(std::sync::Arc<[u8]>);
+
+impl std::fmt::Debug for PipedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PipedInput").field(&self.0.len()).finish()
+    }
+}
+
 impl ExecRequest {
+    /// Deliver an already bounded request privately on stdin, never on argv.
+    pub(crate) fn with_input(mut self, bytes: Vec<u8>) -> Self {
+        self.input = Some(PipedInput(bytes.into()));
+        self
+    }
+
     /// A request to run `program` with `args` in `cwd`, confined by `caveats`.
     /// The environment starts empty; add grants with [`env`](Self::env).
     #[must_use]
@@ -228,6 +245,7 @@ impl ExecRequest {
             caveats,
             fs_bindings,
             env: Vec::new(),
+            input: None,
             timeout: None,
             output_tail: None,
             net_grant: NetGrant::Unrestricted,
@@ -860,3 +878,5 @@ mod tests;
 #[cfg(all(test, target_os = "linux", feature = "confine"))]
 #[path = "confined_exec_git_tests.rs"]
 mod git_read_race_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

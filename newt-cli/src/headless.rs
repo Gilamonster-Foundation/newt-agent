@@ -775,6 +775,10 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             );
             dc.exposure = dc.exposure.with_member_writes(files);
         }
+    } else if lane == HeadlessLane::Confined {
+        dc.exposure =
+            dc.exposure
+                .with_operator_tools(&workspace, &dc.caveats, run_allowance.is_none());
     }
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
@@ -3634,4 +3638,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:36 EST | Date: 2026-12-27

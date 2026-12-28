@@ -199,6 +199,8 @@ newt-interaction.workspace = true
 newt-policy.workspace = true
 newt-router.workspace = true
 newt-skills.workspace = true
+# #2955. Compare integer and floating-point bounds without rounding large integers.
+num-cmp = "0.1"
 # `gzip`: `web_fetch` decodes gzip as agent-bridle-tool-web's client does, and that
 # decides whether a body's declared length is refused or its stream is cut (#3160).
 # `charset` and `rustls-tls` preserve decoding and bundled roots currently unified
@@ -371,6 +373,8 @@ ast = ["dep:tree-sitter", "dep:tree-sitter-tags", "dep:tree-sitter-rust"]
 tests-pty.workspace = true
 
 [dev-dependencies]
+# The full validator checks parity with the closed tool parameter subset.
+jsonschema.workspace = true
 # #1786: tests/store.rs re-derives content ids from raw stored bytes the way
 # an independent implementation would — deliberately NOT through the crate's
 # own function, so encoding drift between the two is a test failure, not a
@@ -424,4 +428,4 @@ path = "tests/shell_discovery.rs"
 harness = false
 required-features = ["confine"]
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:49 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:51 EST | Date: 2026-12-27
