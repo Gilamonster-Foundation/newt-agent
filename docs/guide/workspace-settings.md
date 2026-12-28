@@ -88,6 +88,46 @@ a directory from a profile does not remove access granted by another approval.
 Profiles describe startup policy; they are not a ceiling on later operator
 approvals.
 
+## Limit the next turn
+
+Open `/settings caveats` in the Rich interface or press `c` in the
+`/settings tools` panel. Use the arrow keys to select a preset and change a
+setting. Enter applies the draft to the next turn. Esc discards it.
+An active request keeps the tools it started with.
+
+If the tool list has unsaved changes, closing the caveat panel takes you
+back to the same row. Press Enter to apply those checklist changes or Esc
+to discard them. Each panel applies its own choices.
+
+Review and Developer both omit installed tools and `spawn_agent`, even
+when their names appear in the tool list. To use a reviewed Python tool,
+select `/settings caveats session` and check the [tool list](user-tools.md#delegate-to-a-specialist).
+
+| Preset | What it offers within the session's permissions |
+| --- | --- |
+| `review` | Read and search the project. |
+| `developer` | Read and edit project files. Run the project's check, test and lint phases when configured. |
+| `session` | Return to the session's ordinary tool policy. |
+
+The same commands work at a plain prompt. For example, to edit files and
+run checks while leaving tests off, enter these lines separately.
+
+```text
+/settings caveats developer
+/settings caveats test off
+/context request
+```
+
+Use `on` or `off` with `read`, `write`, `check`, `test`, `lint` or
+`web`. Turning off reads closes writes and all three project phases.
+Closing writes also closes those phases. Turn each one back on explicitly.
+
+The project presets leave general shell commands out of the tool list.
+Newt reads the commands from `[lifecycle]` and the project's detected
+tooling. A request can select only a listed phase at the project root.
+Build approval still applies. The preset ID covers the project root,
+switches and resolved commands. The selection lasts for this session.
+
 ## Boundaries that remain
 
 - This is an operator terminal workflow. The model cannot invoke it as a tool,
@@ -128,3 +168,5 @@ approvals.
 
 For one-run flags and trusted-config examples, see
 [full access inside a workspace](full-access.md).
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
