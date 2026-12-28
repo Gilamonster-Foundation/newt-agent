@@ -51,6 +51,7 @@ from . import _newt_agent as _native  # type: ignore[attr-defined]
 # Re-export the native submodules as plain Python attributes and stitch
 # them into ``sys.modules`` so ``import newt_agent.core`` works (Python's
 # import system needs the submodule entries to resolve dotted imports).
+newt_tool = _native.newt_tool
 core = _native.core
 data = _native.data
 tools = _native.tools
@@ -74,6 +75,7 @@ _sys.modules["newt_agent.frame"] = frame
 _sys.modules["newt_agent.harness"] = harness
 
 __all__ = [
+    "newt_tool",
     "core",
     "data",
     "tools",
@@ -85,3 +87,5 @@ __all__ = [
     "frame",
     "harness",
 ]
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

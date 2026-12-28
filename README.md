@@ -36,6 +36,7 @@ binary does; this file is not.
 | The invariants it keeps | [`docs/design-laws.md`](./docs/design-laws.md) |
 | Setup and backends | [`docs/guide/setup.md`](./docs/guide/setup.md) |
 | Plan execution and member migration | [Shepherd and flock](./docs/guide/flock.md) |
+| Install a data tool or delegate one task | [Read-only user tools](./docs/guide/user-tools.md) |
 | Confinement and `--full-access` | [`docs/guide/full-access.md`](./docs/guide/full-access.md) |
 | Saved workspace directories and permissions | [`docs/guide/workspace-settings.md`](./docs/guide/workspace-settings.md) |
 | Resume a saved conversation and read its transcript | [Conversation preview](./newt-tui/README.md#pick-up-a-saved-conversation) |
@@ -51,4 +52,4 @@ binary does; this file is not.
 
 Apache-2.0. See [LICENSE](./LICENSE).
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:16 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

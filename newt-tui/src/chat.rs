@@ -7506,7 +7506,8 @@ fn session_body(
                         announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
                         (intake, style)
                     };
-                    let session_catalog = |plan_active,
+                    let session_catalog = |caveats: Option<&newt_core::Caveats>,
+                                           plan_active,
                                            disposition,
                                            include_lead: bool,
                                            smart_harness: Option<
@@ -7515,9 +7516,16 @@ fn session_body(
                         // The same derivation the wire loops run, with each
                         // presence flag read from the same session state that
                         // fills the turn's `ChatCtx`.
-                        let exposure = newt_core::ExposureSettings::from(cfg.tool_exposure())
+                        let mut exposure = newt_core::ExposureSettings::from(cfg.tool_exposure())
                             .for_operating_mode(active_operating_mode)
                             .with_runbook(active_operating_mode, &cfg.runbook());
+                        if let Some(caveats) = caveats {
+                            exposure = exposure.with_operator_tools(
+                                workspace,
+                                caveats,
+                                run_allowance.is_none(),
+                            );
+                        }
                         let features = context_features(
                             &cfg,
                             context_manager(&cfg, context_manager_override),
@@ -7596,6 +7604,7 @@ fn session_body(
                             .map_err(|e| e.to_string())?;
                             let (intake, _) = next_intake(plan_active);
                             let (_, catalog) = session_catalog(
+                                None,
                                 plan_active,
                                 intake.disposition(),
                                 false,
@@ -7815,7 +7824,7 @@ fn session_body(
                                             decision_notes: "",
                                         },
                                     );
-                                    let (exposure, tools) = session_catalog(plan_active, disposition, true, None);
+                                    let (exposure, tools) = session_catalog(Some(&caveats), plan_active, disposition, true, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
@@ -11941,6 +11950,11 @@ fn session_body(
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure())
                                                 .for_operating_mode(active_operating_mode)
                                                 .with_runbook(active_operating_mode, &runbook)
+                                                .with_operator_tools(
+                                                    workspace,
+                                                    &turn_caveats,
+                                                    run_allowance.is_none(),
+                                                )
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.
@@ -13074,4 +13088,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:15 EST | Date: 2026-12-27

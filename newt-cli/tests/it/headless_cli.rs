@@ -25,6 +25,12 @@ mod member_grants;
 mod read_budget;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "headless_cli/user_tools.rs"]
+mod user_tools;
 
 const NEMOTRON_MODEL: &str = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16";
 
@@ -3234,4 +3240,4 @@ async fn headless_reading_the_ocap_store_never_mints_an_identity_key() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:58 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:36 EST | Date: 2026-12-27
