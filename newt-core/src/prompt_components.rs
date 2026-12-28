@@ -775,6 +775,29 @@ impl ComponentSet {
         }
     }
 
+    /// A member receives an assigned task. The parent keeps the plan and
+    /// decides whether to commit or publish. Preserve the operator's other
+    /// choices, including project instructions and explicit omissions.
+    #[must_use]
+    pub fn for_member(mut self, visible: &dyn Fn(&str) -> bool) -> Self {
+        self.off.extend([
+            "habit-one-change",
+            "habit-read-minimum",
+            "plan-file",
+            "commit-attribution",
+            "publish-guidance",
+        ]);
+        // The general habit assumes the editor reports a build and
+        // tells the operator to check the branch before committing.
+        if !visible("run_command") {
+            self.off.insert("habit-ground-truth");
+        }
+        if !visible("use_skill") {
+            self.off.insert("skills-index");
+        }
+        self
+    }
+
     /// The preset this set started from.
     #[must_use]
     pub fn preset(&self) -> Preset {
@@ -957,6 +980,35 @@ impl ComponentSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3834. Applying a member assignment must keep project instructions
+    /// and never turn a disabled prompt component back on.
+    #[test]
+    fn member_prompt_keeps_the_operators_other_choices() {
+        let configured = ComponentSet::default().with("notes", false).unwrap();
+        let member = configured.clone().for_member(&|_| false);
+        assert!(member.is_on_id("project-instructions"));
+        // #3834. The ordinary verification habit presumes compile and commit access.
+        assert!(!member.is_on_id("habit-ground-truth"));
+        for id in [
+            "notes",
+            "skills-index",
+            "plan-file",
+            "publish-guidance",
+            "habit-one-change",
+            "habit-read-minimum",
+        ] {
+            assert!(!member.is_on_id(id), "{id}");
+        }
+        assert!(configured.is_on_id("plan-file"));
+        let skilled = configured
+            .with("skills-index", true)
+            .unwrap()
+            .for_member(&|_| true);
+        assert!(skilled.is_on_id("skills-index"));
+        assert!(skilled.is_on_id("habit-ground-truth"));
+        assert!(!skilled.is_on_id("notes"));
+    }
 
     fn render_soul(enabled: &dyn Fn(&Component) -> bool, visible: &dyn Fn(&str) -> bool) -> String {
         super::render_soul(enabled, visible, Preset::Default, false)
@@ -1358,3 +1410,5 @@ mod tests {
         assert!(!text.contains("## How to coach"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:43 EST | Date: 2026-12-27
