@@ -32,10 +32,15 @@ impl ExecOrigin {
     /// `BrokerMediated` raises it to the per-axis `CONFINED` floor instead,
     /// which keeps fs/net at `Kernel` but accepts `Interceptor` for exec.
     fn gate(self) -> Gate {
+        let generation = crate::session_generation::current();
         match self {
-            Self::AgentInfluenced => Gate::new(0).with_strength_floor(AxisEnforcement::Kernel),
-            Self::TrustedInfra => Gate::new(0),
-            Self::BrokerMediated => Gate::new(0).with_enforcement_floor(EnforcementFloor::CONFINED),
+            Self::AgentInfluenced => {
+                Gate::new(generation).with_strength_floor(AxisEnforcement::Kernel)
+            }
+            Self::TrustedInfra => Gate::new(generation),
+            Self::BrokerMediated => {
+                Gate::new(generation).with_enforcement_floor(EnforcementFloor::CONFINED)
+            }
         }
     }
 }
@@ -168,9 +173,12 @@ impl ConstrainedExecutor {
         };
         cancel.0.store(stopped_already, Ordering::Release);
         let flag = Arc::clone(&cancel.0);
+        let clock = crate::session_generation::clock();
         let mut run = tokio::task::spawn_blocking(move || {
             let _done = done_tx;
-            Self::run_until_cancelled(&req, Some(&flag))
+            crate::session_generation::scope_sync(clock, || {
+                Self::run_until_cancelled(&req, Some(&flag))
+            })
         });
         let joined = tokio::select! {
             joined = &mut run => joined,
@@ -1029,3 +1037,5 @@ mod tests {
         assert_eq!(tool.required(), Caveats::top());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:35 EST | Date: 2026-12-25

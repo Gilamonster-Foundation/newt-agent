@@ -2,7 +2,7 @@
 //! accepted one particular call, including calls with identical text.
 use super::{ToolDisplay, ToolPresentation};
 use crate::agentic::{
-    ActionOutcome, CompletedSpillRenderer, LiveToolOutput, ToolActivity, ToolOutputStream,
+    ActionOutcome, CompletedSpillRenderer, LiveOutput, LiveOutputStream, ToolActivity,
 };
 use std::sync::{Arc, Mutex};
 
@@ -14,9 +14,9 @@ struct Call {
     started: String,
     events: Arc<Mutex<Vec<String>>>,
 }
-impl LiveToolOutput for Call {
+impl LiveOutput for Call {
     fn start(&self, _: u64) {}
-    fn write(&self, _: u64, _: ToolOutputStream, _: &[u8]) {}
+    fn write(&self, _: u64, _: LiveOutputStream, _: &[u8]) {}
     fn finish(&self, _: u64) {}
     fn abandon(&self, _: u64) {}
 }
@@ -154,3 +154,5 @@ async fn cancellation_before_dispatch_closes_the_original_activity() {
     assert_eq!(events.len(), 2);
     assert!(events[1].starts_with(&events[0]) && events[1].contains("Cancelled"));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

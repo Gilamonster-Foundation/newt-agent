@@ -81,31 +81,7 @@ fn delayed_operator_decision_records_the_actual_permission_tool_result() {
     }
 }
 
-#[derive(Default)]
-pub(super) struct RecordingLiveOutput {
-    pub(in crate::agentic::tools) events: std::sync::Mutex<Vec<String>>,
-}
-
-impl crate::agentic::LiveToolOutput for RecordingLiveOutput {
-    fn start(&self, _generation: u64) {
-        self.events.lock().unwrap().push("start".into());
-    }
-
-    fn write(&self, _generation: u64, stream: crate::agentic::ToolOutputStream, chunk: &[u8]) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(format!("{stream:?}:{}", String::from_utf8_lossy(chunk)));
-    }
-
-    fn finish(&self, _generation: u64) {
-        self.events.lock().unwrap().push("finish".into());
-    }
-
-    fn abandon(&self, _generation: u64) {
-        self.events.lock().unwrap().push("abandon".into());
-    }
-}
+pub(super) use crate::agentic::live_output::tests::RecordingLiveOutput;
 
 #[cfg(test)]
 #[path = "helper_validation.rs"]
@@ -178,3 +154,5 @@ mod file_provenance;
 #[cfg(test)]
 #[path = "helper_collaborators.rs"]
 mod collaborators;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

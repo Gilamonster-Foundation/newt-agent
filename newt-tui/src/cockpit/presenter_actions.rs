@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::test_tty::{modes_equal, termios_of, TestTty};
 use crate::completed_spill::CompletedSpillArchive;
-use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, LiveOutputStream};
 
 /// #3806. Docked keeps the same subject, plan, draft and status while
 /// tools stream into history and an earlier result is being inspected.
@@ -70,7 +70,7 @@ pub(crate) fn rich_actions_case() {
     };
     first.complete(result(101), &"an earlier failure\n".repeat(28), None);
     retry.start(2);
-    let write_progress = |bytes: &[u8]| retry.write(2, ToolOutputStream::Stdout, bytes);
+    let write_progress = |bytes: &[u8]| retry.write(2, LiveOutputStream::Stdout, bytes);
     write_progress(b"retry in progress\n");
     // Ratatui can skip blanks with cursor motion. Inspect the completed
     // terminal grid rather than searching the encoded updates for prose.
@@ -225,4 +225,4 @@ pub(crate) fn rich_actions_case() {
     assert!(modes_equal(&before, &termios_of(0)));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:19 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:06 EST | Date: 2026-12-27

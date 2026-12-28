@@ -68,9 +68,11 @@ mod display;
 mod generation_bounds;
 mod generation_policy;
 mod generation_repetition;
+mod live_output;
 pub mod live_progress;
 mod output_budget;
 mod output_limit_recovery;
+pub use live_output::{LiveOutput, LiveOutputRelay, LiveOutputSession, LiveOutputStream};
 mod output_stream;
 /// Existing occurrence key exposed for display-only action sinks.
 pub use content_addressable::ContentId;
@@ -78,10 +80,7 @@ pub use generation_policy::{
     preview_chat_generation, projected_cognition, validate_output_allowance, ChatGenerationPreview,
 };
 use output_stream::CompletedSpillDismissGuard;
-pub use output_stream::{
-    ActionOutcome, CompletedSpillRenderer, LiveToolOutput, RoundObservation, ToolActivity,
-    ToolOutputStream,
-};
+pub use output_stream::{ActionOutcome, CompletedSpillRenderer, RoundObservation, ToolActivity};
 mod git_tool;
 pub mod openai_sse;
 pub(crate) mod publish_early;
@@ -877,11 +876,11 @@ pub struct ChatCtx<'a> {
     /// ([`attempt_capture::send`]). `None` (every existing caller today) is
     /// bit-for-bit unchanged behavior: no reservation, no refusal.
     pub run_allowance: Option<&'a run_allowance::RunAllowance>,
-    /// Optional live tool-output sink (#1235). Owned in an `Arc` because
+    /// Optional live output sink (#1235). Owned in an `Arc` because
     /// shell stdout/stderr drains may publish from worker threads. `None` on
     /// every headless or non-TTY path but one: a shepherd member's, whose
     /// host shows the output while the member works (#3370).
-    pub live_tool_output: Option<std::sync::Arc<dyn LiveToolOutput>>,
+    pub live_output: Option<std::sync::Arc<dyn LiveOutput>>,
     /// Optional TTY-owned COMPLETED spill renderer for Rich TUI (#1640).
     /// Only the Rich TUI (feature `rich-tui` + `live-spill`) implements this;
     /// the Lean TUI and headless callers pass `None` and retain the static
@@ -913,6 +912,8 @@ pub struct ChatCtx<'a> {
     pub devops_pane: Option<&'a DevOpsPane<'a>>,
     /// Shepherding inside Herdr (#3570): labelled panes the operator granted.
     pub herdr_panes: Option<&'a DevOpsPane<'a>>,
+    /// A human-enabled lead can address only workers that belong to this conversation.
+    pub herding: Option<&'a flock::HerdTool<'a>>,
     /// Session-local state behind `enter_plan_mode` / `exit_plan_mode`.
     ///
     /// The dispatcher checks this collaborator before every tool call, so
@@ -1221,11 +1222,12 @@ async fn run_chat_turn(
         attribution,
         cancel,
         run_allowance,
-        live_tool_output,
+        live_output,
         completed_spill_renderer,
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -1433,6 +1435,7 @@ async fn run_chat_turn(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -3549,13 +3552,14 @@ async fn run_chat_turn(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
                         spill_store,
                         persona_tools,
                         hidden_tools: Some(&hidden_tools),
-                        live_tool_output: live_tool_output.clone(),
+                        live_output: live_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
@@ -6564,10 +6568,11 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         attribution,
         cancel,
         run_allowance,
-        live_tool_output,
+        live_output,
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -6790,6 +6795,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -8886,13 +8892,14 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
                         spill_store,
                         persona_tools,
                         hidden_tools: Some(&hidden_tools),
-                        live_tool_output: live_tool_output.clone(),
+                        live_output: live_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
@@ -9690,10 +9697,11 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         attribution,
         cancel,
         run_allowance,
-        live_tool_output,
+        live_output,
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -9943,6 +9951,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -11906,13 +11915,14 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
                         spill_store,
                         persona_tools,
                         hidden_tools: Some(&hidden_tools),
-                        live_tool_output: live_tool_output.clone(),
+                        live_output: live_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
@@ -12590,10 +12600,11 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         attribution,
         cancel,
         run_allowance,
-        live_tool_output,
+        live_output,
         git_tool,
         devops_pane,
         herdr_panes,
+        herding,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -12773,6 +12784,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
             herdr: herdr_panes.is_some(),
+            herding: herding.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -14071,13 +14083,14 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         step_ledger,
                         devops_pane,
                         herdr_panes,
+                        herding,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
                         spill_store,
                         persona_tools,
                         hidden_tools: Some(&hidden_tools),
-                        live_tool_output: live_tool_output.clone(),
+                        live_output: live_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
@@ -15065,4 +15078,4 @@ mod attribution_epoch_tests;
 #[path = "mod_tests/narration_output.rs"]
 mod narration_output_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:19 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:36 EST | Date: 2026-12-27

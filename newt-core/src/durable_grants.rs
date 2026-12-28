@@ -10,7 +10,7 @@
 //! encryption do not prevent restoration of an older valid ciphertext, and
 //! they do not protect against an actor holding the operator's private keys.
 
-// Model: GPT-6 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:49 EDT | Date: 2026-09-16
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
@@ -203,7 +203,7 @@ fn validate_grants(grants: &GrantSet) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn workspace_binding(workspace: &Path) -> anyhow::Result<String> {
+pub(crate) fn workspace_binding(workspace: &Path) -> anyhow::Result<String> {
     let canonical = workspace
         .canonicalize()
         .context("cannot resolve permission workspace")?;

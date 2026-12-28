@@ -11,7 +11,7 @@ mod tests;
 
 use crate::completed_spill::CompletedSpillArchive;
 use call::{Call, Stream};
-use newt_core::agentic::{ActionOutcome, ContentId, SpillCid, ToolActivity, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, ContentId, LiveOutputStream, SpillCid, ToolActivity};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -273,4 +273,4 @@ impl Entry {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

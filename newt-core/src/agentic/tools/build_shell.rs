@@ -114,7 +114,7 @@ pub(super) async fn execute(
     color: bool,
     tool_offload: bool,
     spill_store: Option<&dyn SpillStore>,
-    live_output: Option<Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<Arc<dyn crate::agentic::LiveOutput>>,
     presentation: &mut dyn ToolPresentation,
     command_broker: Option<Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
     timeout_secs: Option<u64>,
@@ -414,3 +414,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

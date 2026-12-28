@@ -4,7 +4,8 @@ Run `newt worker` to exchange one JSON-RPC message per line over stdio.
 
 ## ACP v1 text sessions
 
-The [protocol fixture](../spec/acp-v1.json) shows a complete exchange.
+The [protocol fixture](../spec/acp-v1.json) shows example requests and
+expected stop reasons.
 Send `initialize` with protocol version 1. Open a session with
 `session/new`, an absolute working directory and an empty `mcpServers`
 list. Use the returned `sessionId` in `session/prompt`. A normal turn
@@ -37,4 +38,4 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:18 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:37 EST | Date: 2026-12-27

@@ -63,7 +63,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{Event, KeyEventKind};
 use crossterm::style::{
     Attribute, Color as CColor, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
 };
@@ -1494,6 +1494,8 @@ pub(crate) struct Presenter {
     /// once fd 1 is back on the real terminal, letting its `execute!` land there
     /// rather than in the pty. Reuses `RestoreOnDrop` (#1411 convention).
     _restore: crate::RestoreOnDrop<fn()>,
+    /// Keyboard flags must also drop before raw mode.
+    _keyboard: newt_core::tty::input::KeyboardGuard,
     /// Raw mode, restored to the termios this session FOUND (#1925).
     ///
     /// It used to be `disable_raw_mode()` inside `_restore`'s closure, and
@@ -1603,6 +1605,7 @@ impl Presenter {
         let restore: crate::RestoreOnDrop<fn()> = crate::RestoreOnDrop {
             restore: restore_terminal_modes,
         };
+        let keyboard = newt_core::tty::input::KeyboardGuard::enter();
         let capture = PtyCapture::install(cols, rows)?;
         let tty = WrapFence::new(capture.tty().try_clone()?);
         let caret: CaretCell = Arc::new(std::sync::atomic::AtomicU32::new(NO_CARET));
@@ -1692,6 +1695,7 @@ impl Presenter {
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
             last_draw: Instant::now(),
             _restore: restore,
+            _keyboard: keyboard,
             _raw: raw,
         })
     }
@@ -2250,41 +2254,15 @@ impl Presenter {
     /// prompt that owns stdin makes the token unavailable, in which case this
     /// just sleeps the idle interval so the loop keeps draining the pty.
     fn poll_keys(&mut self) -> io::Result<()> {
-        let Some(_stdin) = newt_core::tty::try_watch_stdin() else {
+        let Some(input) = newt_core::tty::input::watch() else {
             std::thread::sleep(IDLE_POLL);
             return Ok(());
         };
-        // Wake on the pty too, so a burst of transcript never waits on the
-        // keyboard poll.
-        let mut fds = [
-            libc::pollfd {
-                fd: libc::STDIN_FILENO,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.capture.master_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: poll on two descriptors we own.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, IDLE_POLL.as_millis() as i32) };
-        if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "terminal input closed",
-            ));
-        }
-        // Cursor queries and earlier polls can leave parsed events in
-        // crossterm after the kernel fd is empty. Check that queue before
-        // waiting for another byte; keep the same exclusive stdin token.
-        if (ready <= 0 || fds[0].revents & libc::POLLIN == 0) && !event::poll(Duration::ZERO)? {
+        if !input.ready(self.capture.master_fd(), IDLE_POLL)? {
             return Ok(());
         }
         // Drain every event crossterm has parsed so far.
-        while event::poll(Duration::from_millis(1))? {
-            let evt = event::read()?;
+        while let Some(evt) = input.next(Duration::from_millis(1))? {
             if let Event::Resize(cols, rows) = evt {
                 // The terminal's own resize arrives here, and only here: measure where it
                 // left the block rather than guess. Internal re-layouts keep the guess.
@@ -2300,7 +2278,7 @@ impl Presenter {
         }
         // #3334: a view the keys above asked for opens only now, with the
         // watcher token released, for the reason F4 releases it above.
-        drop(_stdin);
+        drop(input);
         if let Some(id) = self.pending_agent_view.take() {
             self.view_agent(id)?;
         }

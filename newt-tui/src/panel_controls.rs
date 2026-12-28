@@ -1,16 +1,8 @@
-//! **What the panel driver does with a key or a mouse event before any panel
-//! sees it** — the meta prefix, resize mode, and a drag of the panel's top
-//! border. Every panel gets these the same way because no panel implements
-//! them.
-//!
-//! Pure: `drive` turns an [`Effect`] into terminal work; this decides it.
+//! Prefix, resize and help keys shared by the panel driver.
+//! The NewtUI window owns pointer capture and hit testing.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use newtui::Key;
-use ratatui::layout::Rect;
-
-use crate::modal_size::SizeKey;
 use crate::prefix::{MetaAction, Sequencer, Step, BINDINGS};
+use newtui::{layout::SizeKey, Key};
 
 /// What the driver should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +22,6 @@ pub(crate) struct Controls {
     meta: Sequencer,
     prefix: Key,
     resizing: bool,
-    dragging: bool,
     help: bool,
 }
 
@@ -40,7 +31,6 @@ impl Controls {
             meta: Sequencer::new(prefix),
             prefix,
             resizing: false,
-            dragging: false,
             help: false,
         }
     }
@@ -78,25 +68,6 @@ impl Controls {
         }
     }
 
-    /// A left-button drag that starts on the panel's top border moves it:
-    /// the new height runs from the pointer's row to the panel's bottom.
-    pub(crate) fn mouse(&mut self, event: MouseEvent, area: Rect) -> Effect {
-        match event.kind {
-            MouseEventKind::Down(MouseButton::Left) if event.row == area.y => {
-                self.dragging = true;
-                Effect::Nothing
-            }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
-                Effect::Size(SizeKey::To(area.bottom().saturating_sub(event.row)))
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.dragging = false;
-                Effect::Nothing
-            }
-            _ => Effect::Nothing,
-        }
-    }
-
     /// The line drawn over the panel's hint while a mode is live, so the
     /// operator can see what the next key does.
     pub(crate) fn overlay(&self) -> Option<String> {
@@ -116,3 +87,5 @@ impl Controls {
 #[cfg(test)]
 #[path = "panel_controls_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27

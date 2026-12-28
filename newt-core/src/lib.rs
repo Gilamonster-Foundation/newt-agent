@@ -95,6 +95,7 @@ pub mod lifecycle;
 /// Generic agent lifecycle events — the seam integrations subscribe to.
 pub mod loop_watch;
 pub mod markup;
+pub mod session_generation;
 /// MCP config surface — moved to the `newt-mcp-config` crate; re-exported
 /// here so existing `newt_core::mcp::*` consumers keep compiling. The three
 /// modules are re-exported individually (not the crate alias) because
@@ -273,15 +274,15 @@ pub use agentic::{
     transcript_lines_styled, trim_for_summary, BehaviorSignal, ChatCtx, CodeSearch,
     CompressCounters, CompressState, Embedder, EmbeddingsClient, ErrorClass, EvidenceKind,
     ExperienceStore, ExposureSettings, GatherCaps, GatherManifest, HeadlessCodeSearch, IndexStatus,
-    LiveToolOutput, ManualCompressOutcome, ManualCompressPolicy, McpTools, MemAddr, MemPayload,
-    MemorySource, NoMcp, NoteNudge, NoteSink, ParseSignal, PlanDraft, PlanDraftSink, PlanEntry,
-    PlanModeControl, PlanSnapshot, PlanVerdict, RankedHit, RecallSource, RejectReason,
-    RetrievalResult, RetrievalSteer, RoundObservation, ScratchpadStore, SemanticIndex,
-    SessionExperienceStore, SessionScratchpadStore, SessionSemanticIndex, SessionSpillStore,
-    SessionStepLedger, ShellObservation, SolveObservation, SpillStore, Step, StepLedger,
-    StepStatus, StoreMemorySource, StoreRecallSource, SummarizeFn, SummarizeFuture, Summarizer,
-    ToolCallDialect, ToolOutputStream, TranscriptLine, TranscriptRole, TranscriptStyle, TurnDriver,
-    TurnDriverConfig, TurnDriverError, TurnOutcome, TurnStatus, EXPERIENCE_TOP_K,
+    LiveOutput, LiveOutputRelay, LiveOutputSession, LiveOutputStream, ManualCompressOutcome,
+    ManualCompressPolicy, McpTools, MemAddr, MemPayload, MemorySource, NoMcp, NoteNudge, NoteSink,
+    ParseSignal, PlanDraft, PlanDraftSink, PlanEntry, PlanModeControl, PlanSnapshot, PlanVerdict,
+    RankedHit, RecallSource, RejectReason, RetrievalResult, RetrievalSteer, RoundObservation,
+    ScratchpadStore, SemanticIndex, SessionExperienceStore, SessionScratchpadStore,
+    SessionSemanticIndex, SessionSpillStore, SessionStepLedger, ShellObservation, SolveObservation,
+    SpillStore, Step, StepLedger, StepStatus, StoreMemorySource, StoreRecallSource, SummarizeFn,
+    SummarizeFuture, Summarizer, ToolCallDialect, TranscriptLine, TranscriptRole, TranscriptStyle,
+    TurnDriver, TurnDriverConfig, TurnDriverError, TurnOutcome, TurnStatus, EXPERIENCE_TOP_K,
     MCP_RESOURCE_URL_PREFIXES_META_KEY,
 };
 pub use agents::AgentsProvider;
@@ -445,4 +446,4 @@ mod test_chat_ctx {
     include!("../tests/support/chat_ctx.rs");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:28 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:34 EST | Date: 2026-12-27

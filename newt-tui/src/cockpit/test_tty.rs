@@ -12,8 +12,7 @@
 //! `Presenter::open` also asks the terminal where the cursor is (`ESC[6n`) and
 //! blocks for the reply. Nothing is on the other end of a test pty, so
 //! [`TestTty`] runs the answering half of a terminal: one thread owns the
-//! master, accumulates everything painted, and replies to a cursor query the
-//! moment it appears.
+//! master, records each frame and answers cursor and keyboard queries in order.
 //!
 //! Pre-loading the reply instead does NOT work, and the failure is worth
 //! recording: bytes written before `open` land in the slave's canonical line
@@ -279,7 +278,9 @@ fn wait_for_after(
 }
 
 /// The answering half of a terminal: accumulate what the application paints,
-/// and reply to a cursor-position query (`ESC[6n`) as a real terminal would.
+/// and answer both cursor and primary device attributes queries. A silent
+/// terminal holds a lone Esc until the end of the query window (#1435).
+/// The keyboard PTY tests exercise that fallback with a silent peer.
 fn answer_terminal_queries(
     master: RawFd,
     painted: &Mutex<Vec<u8>>,
@@ -310,12 +311,19 @@ fn answer_terminal_queries(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(chunk);
 
-        // Answer every cursor query in what we have seen, then forget the
-        // scanned prefix so a query split across reads is still matched.
-        while let Some(at) = find(&pending, b"\x1b[6n") {
-            // SAFETY: writing our reply to the master.
-            unsafe { libc::write(master, cursor_reply.as_ptr().cast(), cursor_reply.len()) };
-            pending.drain(..at + 4);
+        // Answer in wire order, retaining a partial query for the next read.
+        let queries: &[(&[u8], &[u8])] = &[
+            (b"\x1b[6n", cursor_reply),
+            (b"\x1b[?u\x1b[c", b"\x1b[?1;2c"),
+        ];
+        while let Some((at, len, reply)) = queries
+            .iter()
+            .filter_map(|&(q, a)| find(&pending, q).map(|at| (at, q.len(), a)))
+            .min_by_key(|entry| entry.0)
+        {
+            // SAFETY: master is live and reply points to initialized bytes.
+            unsafe { libc::write(master, reply.as_ptr().cast(), reply.len()) };
+            pending.drain(..at + len);
         }
         if pending.len() > 8 {
             let keep = pending.len() - 8; // a query cannot straddle more than this
@@ -539,3 +547,5 @@ mod wait_for_after_tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:11 EST | Date: 2026-12-26
