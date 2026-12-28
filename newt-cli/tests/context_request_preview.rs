@@ -26,6 +26,7 @@ const TASK: &str = "Create the task checkout and implement the approval guard.";
 struct Session {
     transcript: String,
     sent_tools: Vec<String>,
+    tool_schemas: Value,
     sent_system: Vec<String>,
     requests_before_task: usize,
     requests: usize,
@@ -204,6 +205,7 @@ scheduled = true
         .unwrap_or_else(|| panic!("the task request was never sent: {transcript}"));
     Session {
         sent_tools: tool_names(task_request),
+        tool_schemas: task_request["tools"].clone(),
         sent_system: task_request["messages"]
             .as_array()
             .unwrap()
@@ -380,4 +382,103 @@ async fn context_browser_reads_an_actual_send_and_discard_is_immediate() {
     assert!(viewer.contains("\"parameters\""));
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:12 EST | Date: 2026-12-27
+/// #2960. A project preset narrows generated guidance. The operator's
+/// verbatim prompt still replaces it, even when it names a hidden tool.
+#[tokio::test]
+async fn review_preserves_an_explicit_system_prompt() {
+    let dir = common::isolated_root();
+    let file = dir.path().join("operator.txt");
+    let text = "Do not call write_file or run_command.";
+    std::fs::write(&file, text).unwrap();
+    let cfg = format!("[prompt]\nfile = {:?}\n", file.to_str().unwrap());
+    let s = session(&cfg, "/settings caveats review\n/context request").await;
+    assert_parity(&s);
+    assert_eq!(s.sent_system, [text]);
+    assert!(!s.sent_tools.iter().any(|t| t == "write_file"));
+}
+
+/// #2960. The schemas and preview followed the preset while the generated
+/// instructions still advertised the session's write tools and shell.
+fn assert_project_advice(session: &Session) {
+    let tools = session
+        .sent_system
+        .iter()
+        .flat_map(|text| text.lines())
+        .find(|line| line.contains("You have tools:"))
+        .expect("default tool instructions");
+    for name in ["read_file", "write_file", "edit_file", "run_command"] {
+        let offered = session.sent_tools.iter().any(|t| t == name);
+        assert_eq!(tools.contains(name), offered, "advice for {name}: {tools}");
+    }
+    assert_eq!(
+        session
+            .sent_system
+            .iter()
+            .any(|text| text.contains("run_command starts here")),
+        session.sent_tools.iter().any(|name| name == "run_command")
+    );
+}
+
+/// #2960. A session change takes effect on the next ordinary request.
+/// The preview, report inputs and phase choices must all use that snapshot.
+#[tokio::test]
+async fn developer_caveats_shape_the_next_request_and_preview() {
+    let lifecycle = r#"[lifecycle]
+test="cargo test --lib"
+lint="cargo clippy"
+check="cargo check --workspace"
+clean="cargo clean"
+"#;
+    let s = session(
+        lifecycle,
+        "/settings caveats developer\n/settings caveats lint off\n/context request",
+    )
+    .await;
+    assert_parity(&s);
+    assert_project_advice(&s);
+    assert!(
+        !s.sent_tools.iter().any(|n| n == "run_command"),
+        "{}",
+        s.transcript
+    );
+    assert!(s.sent_tools.iter().any(|n| n == "write_file"));
+    let phase = s
+        .tool_schemas
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "lifecycle")
+        .expect("configured project commands");
+    let params = &phase["function"]["parameters"];
+    assert_eq!(
+        params["properties"]["phase"]["enum"],
+        serde_json::json!(["check", "test"])
+    );
+    assert!(params["properties"].get("dir").is_none());
+    let review = session(
+        lifecycle,
+        "/settings caveats developer\n/settings caveats write off\n/context request",
+    )
+    .await;
+    assert_parity(&review);
+    assert_project_advice(&review);
+    assert!(!review.sent_tools.iter().any(|n| matches!(
+        n.as_str(),
+        "write_file" | "edit_file" | "lifecycle" | "run_command"
+    )));
+    assert!(review.sent_tools.iter().any(|n| n == "read_file"));
+    let restored = session(
+        lifecycle,
+        "/settings caveats review\n/settings caveats session\n/context request",
+    )
+    .await;
+    assert_parity(&restored);
+    assert_project_advice(&restored);
+    assert!(restored.sent_tools.iter().any(|n| n == "run_command"));
+
+    let plain_review = session(lifecycle, "/settings caveats review\n/context request").await;
+    assert_parity(&plain_review);
+    assert_project_advice(&plain_review);
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
