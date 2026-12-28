@@ -58,7 +58,7 @@ struct OnScreen {
     y: u16,
     bytes: Row,
     join: Join,
-    /// Only for rows the session identified as a submitted prompt.
+    /// Logical text in a submitted prompt or an accordion detail.
     authored: Option<std::ops::Range<usize>>,
 }
 
@@ -93,7 +93,7 @@ impl OnScreen {
 impl<W: Write> Screen<W> {
     /// Every transcript row wholly on the screen, one per screen row.
     fn transcript_rows(&self) -> Vec<OnScreen> {
-        if self.inspection.is_some() && self.scrollback.active {
+        if self.inspection.is_some() {
             return self
                 .scrollback
                 .page
@@ -263,7 +263,7 @@ impl<W: Write> Screen<W> {
             if !(from.row..=to.row).contains(&line.y) {
                 continue;
             }
-            if line.y > from.row {
+            if line.y > from.row && (!text.is_empty() || authored) {
                 match line.join {
                     Join::Newline => {
                         if !authored {

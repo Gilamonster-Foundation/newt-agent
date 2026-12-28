@@ -41,6 +41,7 @@ pub(crate) use terminal::{present, reader_for_shared_decision, requested_rows, L
 pub(crate) use terminal::InlineGuard;
 
 mod terminal {
+    mod details;
     use crate::rich_input::{current_edit, Answer, Edit, TextField};
     use newt_core::interaction_view::{InteractionView, RowKind, ViewRow};
     use newt_core::markup::spans::Emphasis;
@@ -217,8 +218,7 @@ mod terminal {
             })
     }
 
-    /// Attach the progress panel's already sanitized rows to the local
-    /// view only. Notes are literal, so Markdown in a step stays intact.
+    /// Attach the progress panel's literal rows to the local view only.
     #[cfg(unix)]
     pub(crate) fn plan_review(
         interaction: &SurfaceInteraction,
@@ -228,11 +228,7 @@ mod terminal {
             return None;
         }
         let mut display = interaction.clone();
-        let plan = format!("Plan · {} steps\n{}", rows.len(), rows.join("\n"));
-        display.definition.note = Some(match interaction.definition.note.as_deref() {
-            None | Some(newt_core::tty::MODAL_CONTROL_HINT) => plan,
-            Some(note) => format!("{note}\n{plan}"),
-        });
+        display.pending_plan = (!rows.is_empty()).then(|| rows.into());
         Some(display)
     }
 
@@ -254,7 +250,12 @@ mod terminal {
             let mut layout = Layout::choices(true, &input.labels());
             let mut window = layout.open();
             let plan = window.project(Rect::new(0, 0, cols, rows), input.selection(), |_| 0);
-            let content = input.body_height(plan.area.width.saturating_sub(2));
+            let mut content = input.body_height(plan.area.width.saturating_sub(2));
+            // Leave room for the first lines of a collapsed attempt without
+            // letting a short command occupy half the terminal.
+            if input.details.as_ref().is_some_and(|d| d.has_folded_body()) {
+                content += 2;
+            }
             let buttons = plan.response_rows();
             let content = u16::try_from(content).unwrap_or(u16::MAX);
             let required = content
@@ -266,17 +267,18 @@ mod terminal {
             // enough room to read the warning even on a short request.
             let loan = (u32::from(required) * u32::from(rows.saturating_sub(1)))
                 .div_ceil(u32::from(plan.area.height.max(1)));
+            let limit = if input.details.is_some() {
+                rows.div_ceil(2).max(16).min(rows)
+            } else {
+                rows
+            };
             return u16::try_from(loan)
                 .unwrap_or(u16::MAX)
                 .saturating_add(1)
                 .max(rows.div_ceil(3).clamp(MIN_DECISION_ROWS, 24))
-                .min(rows);
+                .min(limit);
         }
-        let body: usize = input
-            .rows
-            .iter()
-            .map(|row| physical_rows(row, cols.saturating_sub(2)))
-            .sum();
+        let body = input.body_height(cols.saturating_sub(2));
         // A focused review can switch between a row and a column.
         // Reserve space for either, plus the border and key hint.
         let controls = input.options.as_ref().map_or(1, Vec::len);
@@ -406,7 +408,9 @@ mod terminal {
         let visible = usize::from(body.height);
         let total = input.body_height(body.width);
         let overflows = total > visible;
-        input.scroll = input.scroll.min(total.saturating_sub(visible) as u16);
+        input.scroll = input
+            .scroll
+            .min(u16::try_from(total.saturating_sub(visible)).unwrap_or(u16::MAX));
         let top = usize::from(input.scroll);
         let keys = if input.field.as_ref().is_some_and(TextField::editing) {
             "Enter send · Esc normal"
@@ -577,12 +581,21 @@ mod terminal {
                 }
             }
         }
+        let intro = input.intro_height(body.width);
+        let shown = intro.saturating_sub(top).min(visible) as u16;
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
                 .scroll((input.scroll, 0)),
-            body,
+            Rect {
+                height: shown,
+                ..body
+            },
         );
+        if let Some(details) = &mut input.details {
+            let rest = Rect::new(body.x, body.y + shown, body.width, body.height - shown);
+            details.draw(frame, rest, top.saturating_sub(intro));
+        }
     }
 
     /// Present one interaction on the terminal and report what the operator
@@ -674,6 +687,7 @@ mod terminal {
         other_inspection: Option<crate::transcript_pager::OutputView>,
         inspection_text: String,
         review: Option<CommandReview>,
+        details: Option<crate::reading::Sections>,
         plan: bool,
         history_scroll: bool,
         show_command: bool,
@@ -748,6 +762,15 @@ mod terminal {
                     .as_ref()
                     .and_then(|entries| entries.get(view.selected()?))
                     .is_some_and(|choice| choice.role == SemanticRole::Allow);
+            let details = crate::reading::Sections::new(details::sections(interaction));
+            let mut inspection_text = format!(
+                "{}\n\n{}",
+                interaction.definition.markdown,
+                interaction.definition.note.as_deref().unwrap_or_default()
+            );
+            if let Some(sections) = &details {
+                sections.append_inspection(&mut inspection_text);
+            }
             Self {
                 rows,
                 view,
@@ -760,6 +783,7 @@ mod terminal {
                 inspection: None,
                 other_inspection: None,
                 review: interaction.command_review.clone(),
+                details,
                 plan: plan_approval(interaction),
                 history_scroll: false,
                 show_command: false,
@@ -767,11 +791,7 @@ mod terminal {
                 button_rows: 1,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 files: None,
-                inspection_text: format!(
-                    "{}\n\n{}",
-                    interaction.definition.markdown,
-                    interaction.definition.note.as_deref().unwrap_or_default()
-                ),
+                inspection_text,
             }
         }
 
@@ -808,8 +828,12 @@ mod terminal {
                 .collect()
         }
 
-        fn body_height(&self, width: u16) -> usize {
+        fn intro_height(&self, width: u16) -> usize {
             self.rows.iter().map(|row| physical_rows(row, width)).sum()
+        }
+
+        fn body_height(&self, width: u16) -> usize {
+            self.intro_height(width) + self.details.as_ref().map_or(0, |d| d.height(width))
         }
 
         fn regions(&self, area: Rect) -> Regions {
@@ -868,6 +892,13 @@ mod terminal {
             let area = window.area();
             if let Event::Mouse(mouse) = event {
                 let pointer = window.pointer(mouse);
+                if let Some(details) = &mut self.details {
+                    if pointer == Pointer::Body && self.inspection.is_none() && !window.folded() {
+                        details.pointer(mouse);
+                    } else {
+                        details.cancel();
+                    }
+                }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(files) = &mut self.files {
                     if pointer != Pointer::Close {
@@ -905,6 +936,9 @@ mod terminal {
                 };
             }
             window.cancel_press();
+            if let Some(details) = &mut self.details {
+                details.cancel();
+            }
             if let Event::Key(key) = event {
                 if window.disclosure(key) {
                     return None;
@@ -925,6 +959,21 @@ mod terminal {
             }
             if self.inspection.is_none() && self.options.is_some() {
                 if let Event::Key(mut key) = event {
+                    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() {
+                        let body = self.regions(area).body;
+                        if let Some(row) = self
+                            .details
+                            .as_mut()
+                            .and_then(|d| d.key(key.code, body.width))
+                        {
+                            let header = self.intro_height(body.width) + row;
+                            let top = usize::from(self.scroll);
+                            if header < top || header + 1 >= top + usize::from(body.height) {
+                                self.scroll = u16::try_from(header).unwrap_or(u16::MAX);
+                            }
+                            return None;
+                        }
+                    }
                     match key.code {
                         // A resize must not turn an invisible choice into a grant.
                         KeyCode::Enter
@@ -942,6 +991,17 @@ mod terminal {
             self.event(event, area)
         }
 
+        fn scroll_by(&mut self, area: Rect, delta: isize) {
+            let body = self.regions(area).body;
+            let last = self
+                .body_height(body.width)
+                .saturating_sub(body.height.into());
+            let next = usize::from(self.scroll)
+                .saturating_add_signed(delta)
+                .min(last);
+            self.scroll = u16::try_from(next).unwrap_or(u16::MAX);
+        }
+
         fn event(&mut self, event: Event, area: Rect) -> Option<PromptLine> {
             // A wheel scroll must never move the pending permission selection.
             // Inside the reader and browser, arrows already scroll their content.
@@ -949,15 +1009,17 @@ mod terminal {
                 Event::Mouse(mouse)
                     if self.review.is_some() && area.contains((mouse.column, mouse.row).into()) =>
                 {
-                    use crossterm::event::{KeyEvent, MouseEventKind};
-                    let code = match (mouse.kind, self.inspection.is_some()) {
-                        (MouseEventKind::ScrollUp, false) => KeyCode::PageUp,
-                        (MouseEventKind::ScrollDown, false) => KeyCode::PageDown,
-                        (MouseEventKind::ScrollUp, true) => KeyCode::Up,
-                        (MouseEventKind::ScrollDown, true) => KeyCode::Down,
-                        _ => return None,
+                    let delta = crate::reading::wheel(mouse.kind)?;
+                    if self.inspection.is_none() {
+                        self.scroll_by(area, delta);
+                        return None;
+                    }
+                    let code = if delta < 0 {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
                     };
-                    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+                    Event::Key(event::KeyEvent::new(code, KeyModifiers::NONE))
                 }
                 event => event,
             };
@@ -1074,16 +1136,15 @@ mod terminal {
                 KeyCode::PageUp | KeyCode::PageDown => {
                     // In a short decision window a fixed five-line step
                     // could jump right over part of the proposed change.
-                    let body = self.regions(area).body;
-                    let step = body.height.min(5);
-                    if key.code == KeyCode::PageUp {
-                        self.scroll = self.scroll.saturating_sub(step);
-                    } else {
-                        let last = self
-                            .body_height(body.width)
-                            .saturating_sub(body.height.into());
-                        self.scroll = self.scroll.saturating_add(step).min(last as u16);
-                    }
+                    let step = self.regions(area).body.height.min(5) as isize;
+                    self.scroll_by(
+                        area,
+                        if key.code == KeyCode::PageUp {
+                            -step
+                        } else {
+                            step
+                        },
+                    );
                 }
                 KeyCode::Backspace => {
                     self.answer.pop();
@@ -1756,7 +1817,7 @@ mod terminal {
             let mut input = ModalInput::new(&form);
             let selected = input.selection();
             let area = Rect::new(0, 5, 64, 12);
-            for (row, expected) in [(1, 0), (8, 5)] {
+            for (row, expected) in [(1, 0), (8, 1)] {
                 let wheel = MouseEvent {
                     row,
                     column: 10,

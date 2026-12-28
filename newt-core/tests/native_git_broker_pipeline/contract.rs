@@ -675,21 +675,27 @@ async fn review_git_loop() {
     println!("PASS prune preview preserved stale registration");
 }
 
-/// Reproduce the follow-up the model tried after a refused loop. Changing
-/// the file while its preview is open must invalidate even an allow answer.
+/// Name the external interpreter explicitly so a worker with a confined
+/// `bash` builtin still exercises the approval. Changing the file while its
+/// preview is open must invalidate even an allow answer.
 async fn changed_script_during_review() {
     const BODY: &str = "echo original-inventory\n";
     struct Reviewer(bool);
     impl PermissionGate for Reviewer {
-        fn ask_with_script_review(
+        fn ask_with_command_review(
             &mut self,
             base: &Caveats,
             requests: &[PermissionRequest],
-            review: Option<&newt_policy::permissions::ScriptReview>,
+            review: Option<newt_policy::permissions::ShellReview<'_>>,
         ) -> PermissionDecision {
-            let review = review.expect("literal interpreter operand must be inspectable");
+            let context = review.expect("invocation must be visible");
+            let review = context
+                .script
+                .expect("literal interpreter operand must be inspectable");
+            assert_eq!(review.command, context.command);
+            assert_eq!(review.cwd, context.cwd);
             assert_eq!(review.source.as_deref(), Ok(BODY));
-            assert_eq!(review.command, format!("bash {}", review.path));
+            assert_eq!(review.command, format!("/bin/bash {}", review.path));
             assert!(review.browse_dir.is_some());
             std::fs::write(&review.path, "echo changed-inventory > executed\n").unwrap();
             self.0 = true;
@@ -721,7 +727,7 @@ async fn changed_script_during_review() {
         &WorktreeSession::default(),
         &root,
         &caveats,
-        &format!("bash {}", path.display()),
+        &format!("/bin/bash {}", path.display()),
         None,
         Some(&mut reviewer),
     )

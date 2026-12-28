@@ -5,6 +5,9 @@ use super::super::tests::{
 };
 use super::*;
 
+#[path = "presenter_terminal_laws.rs"]
+mod laws;
+
 fn visible_text(bytes: &[u8]) -> String {
     crate::cockpit::ansi::plain_cells(bytes)
         .into_iter()
@@ -191,7 +194,7 @@ fn the_first_long_report_leaves_room_for_the_rail_only_when_pinned() {
             .tail
             .iter()
             .map(|r| visible_text(r))
-            .take_while(|line| !line.starts_with("+ OK"));
+            .take_while(|line| !line.starts_with("> OK"));
         let mut chars = 0;
         for line in rows_in_table {
             assert_eq!(newt_core::tty::str_width(&line), width, "{line}");
@@ -402,8 +405,15 @@ fn the_history_rail_can_move_while_the_decision_keeps_its_keys_and_rows() {
     assert!(!s.review_scroll(&wheel(1)).unwrap());
     assert!(!s.review_scroll(&page(KeyModifiers::NONE)).unwrap());
     assert!(s.review_scroll(&wheel(8)).unwrap());
-    assert_eq!(s.scrollback.page.last().unwrap().1, b"T29");
-    assert!(log.text().contains("T29"));
+    assert_eq!(s.scrollback.page.last().unwrap().1, b"T31");
+    assert!(log.text().contains("T31"));
+    let mut down = wheel(8);
+    if let Event::Mouse(m) = &mut down {
+        m.kind = MouseEventKind::ScrollDown;
+    }
+    assert!(s.review_scroll(&down).unwrap());
+    assert_eq!(s.scrollback.page.last().unwrap().1, b"T32");
+    assert!(s.review_scroll(&wheel(8)).unwrap());
     assert!(!log.text().contains("\x1b[10;1H"), "overwrote the decision");
     assert!(s.review_scroll(&page(KeyModifiers::SHIFT)).unwrap());
     assert_eq!(s.scrollback.page.last().unwrap().1, b"T32");
@@ -719,6 +729,106 @@ fn framed_reader_anchors_to_text_on_rewrap() {
     assert_eq!(screen.scrollback.page.last().unwrap().1, b"kkkkllll");
 }
 
+/// Read an actual retained occurrence, including a real diff prefix. The
+/// reader owns its transient rows. Native history keeps only the receipt.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_detail_opens_in_place_and_copy_ignores_wrapping_and_gutters() {
+    use crate::completed_spill::CompletedSpillArchive;
+    use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer};
+    let (mut s, _) = screen_with_block(80, 40, 37, 3, &[], (0, 37));
+    let mut session = Session::new(true);
+    let archive = Arc::new(CompletedSpillArchive::default());
+    session.set_history(archive.enable_history());
+    session.signal(Signal::Configure {
+        sticky: true,
+        header: Default::default(),
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Dark,
+    });
+    session.capture(&[b"startup ready".to_vec()]);
+    session.transition(Phase::Ready);
+    session.measure(80, 40, 3);
+    let cmd = "cd work\nprintf 'one two' | sort";
+    let output = "  +chore/add-uv-lock\n\n  | real pipe\nuser branch";
+    archive
+        .begin_action(None, "run_command", cmd)
+        .unwrap()
+        .complete(
+            ActionOutcome::Returned {
+                ok: true,
+                execution: None,
+                exit_code: Some(0),
+            },
+            output,
+            None,
+        );
+    s.commit_session(&mut session, "fixture").unwrap();
+    let before = s.tail.clone();
+    let start = session.top_rows();
+    s.scrollback.active = true;
+    s.read_page(start, 79);
+    let y = s.scrollback.targets.last().unwrap().0;
+    s.toggle_history(&session, s.history_target(y).unwrap());
+    assert!(
+        s.scrollback.reading(),
+        "mouse disclosure must stay in the reader"
+    );
+    for width in [79, 15, 48] {
+        s.read_page(start, width);
+        let page = &s.scrollback.page;
+        let mut copied = String::new();
+        for (_, bytes, join, _, cells) in page {
+            let Some(cells) = cells else { continue };
+            let text = visible_text(bytes);
+            assert!(text.starts_with("  "), "{text:?}");
+            if !copied.is_empty() && *join == Join::Newline {
+                copied.push('\n');
+            }
+            copied.extend(text.chars().skip(cells.start).take(cells.len()));
+        }
+        assert_eq!(copied, format!("{cmd}\n{output}"), "{width}");
+        assert!(page
+            .iter()
+            .any(|p| visible_text(&p.1).starts_with("▼ OK Ran")));
+        assert_eq!(session.top_rows(), start);
+        assert!(!session.inspecting());
+        assert_eq!(s.tail, before);
+    }
+    // The same fold locality law applies to inline history as to approvals.
+    let first = s.history_target(start).unwrap();
+    s.toggle_history(&session, first);
+    s.read_page(start, 79);
+    let both: Vec<_> = s
+        .scrollback
+        .page
+        .iter()
+        .map(|p| visible_text(&p.1))
+        .collect();
+    assert!(both.iter().any(|s| s.trim() == "startup ready"), "{both:?}");
+    assert!(both.iter().any(|s| s.trim() == "user branch"), "{both:?}");
+    s.toggle_history(&session, first);
+    s.read_page(start, 79);
+    assert!(s
+        .scrollback
+        .page
+        .iter()
+        .any(|p| visible_text(&p.1).trim() == "user branch"));
+    s.toggle_history(&session, s.history_target(y).unwrap());
+    s.read_page(start, 79);
+    assert!(!s.scrollback.reading());
+    assert!(!s.scrollback.page.iter().any(|p| p.4.is_some()));
+    s.toggle_history(&session, s.history_target(start).unwrap());
+    s.read_page(start, 79);
+    assert!(s
+        .scrollback
+        .page
+        .iter()
+        .any(|p| visible_text(&p.1).trim() == "startup ready"));
+    assert_eq!(s.tail, before);
+}
+
 /// Rows that merely look like controls can be selected and copied,
 /// but only the occurrence registered by the session can be opened.
 #[test]
@@ -732,15 +842,15 @@ fn reflow_does_not_promote_text_to_a_disclosure() {
     s.read_page(1, 13);
     assert_eq!(s.scrollback.page.len(), 5);
     assert_eq!(s.scrollback.page[2].2, Join::Adjacent);
-    assert!(s.toggle_history(1).is_none());
-    assert!(s.toggle_history(4).is_none());
+    assert!(s.history_target(1).is_none());
+    assert!(s.history_target(4).is_none());
     assert!(matches!(
-        s.toggle_history(5),
+        s.history_target(5).and_then(|at| s.entry(at)),
         Some(Disclosure::Initialization)
     ));
     s.read_page(1, 24);
     assert!(matches!(
-        s.toggle_history(4),
+        s.history_target(4).and_then(|at| s.entry(at)),
         Some(Disclosure::Initialization)
     ));
 }

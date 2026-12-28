@@ -150,6 +150,10 @@ struct SpinnerUntilFirstChunk {
 }
 
 impl crate::agentic::LiveOutput for SpinnerUntilFirstChunk {
+    fn activity_id(&self) -> Option<&str> {
+        self.inner.activity_id()
+    }
+
     fn start(&self, generation: u64) {
         self.inner.start(generation);
     }

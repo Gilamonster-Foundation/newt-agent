@@ -87,7 +87,7 @@ fn folding_a_past_decision_with_the_mouse_returns_the_keys_to_chat() {
     let (_, decision) = s
         .take_disclosures()
         .into_iter()
-        .find(|(_, entry)| matches!(entry, Disclosure::Decision(_)))
+        .find(|(_, entry)| matches!(entry, Disclosure::Activity(_)))
         .unwrap();
     s.expand_entry(&decision);
     let text = frame(&mut s, 88, 30);
@@ -215,7 +215,7 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
                 assert_eq!(rest[0].text, if i == 3 { "first" } else { "second" });
                 assert!(view.contains(&rest[0].text), "{view}");
             }
-            Disclosure::Decision(_) => panic!("the fixture contains only prompts"),
+            Disclosure::Activity(_) => panic!("the fixture contains only prompts"),
         }
         press(&mut s, KeyCode::Left);
         press(&mut s, KeyCode::Esc);
@@ -287,6 +287,11 @@ fn two_preview_lines_expand_reflow_reopen_and_expire() {
         .trim();
     let narrow = frame(&mut s, 34, 12);
     assert!(narrow.contains(top), "{top}: {narrow}");
+    // Keeping the three-row banner leaves seven body rows. The old
+    // fifteen-row page now spans three pages, anchored at its first line.
+    press(&mut s, KeyCode::PageDown);
+    let middle = frame(&mut s, 34, 12);
+    assert!(middle.contains("line 193"), "{middle}");
     press(&mut s, KeyCode::PageDown);
     assert!(frame(&mut s, 34, 12).contains("line 200"));
     press(&mut s, KeyCode::Left);

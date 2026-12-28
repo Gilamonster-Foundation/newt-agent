@@ -212,6 +212,8 @@ mod workspace_state;
 // The TTY rich inline input surface (issue #416). Feature-gated so the default
 // and headless/wyvern builds never compile it in — newt stays amphibious.
 #[cfg(feature = "rich-tui")]
+mod reading;
+#[cfg(feature = "rich-tui")]
 mod rich_input;
 /// #1898 — the PTY acceptance proof that a rich TURN hands back BOTH raw mode
 /// and bracketed paste on every exit path, panic included. #1411 had recorded

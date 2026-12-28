@@ -374,7 +374,7 @@ impl<W: Write> Screen<W> {
                 Some(lines) => self.unfold(frame, Lines::Spill(lines)),
                 None => Ok(false),
             },
-            Kind::Entry(Disclosure::Initialization | Disclosure::Decision(_)) => Ok(false),
+            Kind::Entry(Disclosure::Initialization | Disclosure::Activity(_)) => Ok(false),
             Kind::Entry(Disclosure::Prompt(tail)) => {
                 let width = usize::from(self.cols.saturating_sub(5).max(1));
                 self.unfold(frame, Lines::Prompt(tail.rows(width)))
@@ -697,21 +697,21 @@ impl Presenter {
                     }
                     let lines = self.spill_lines();
                     if let Some(entry) = self.screen.fold_click(row, &lines)? {
-                        if let Some(session) = &mut self.session {
-                            session.expand_entry(&entry);
-                        }
+                        self.reveal_history(&entry)?;
                     }
                     Ok(())
                 }
                 Release::Copy(text) => self.copy(&text),
                 Release::Nothing => Ok(()),
             },
-            MouseEventKind::ScrollUp => match self.screen.fold_wheel(mouse.row, -3)? {
-                true => Ok(()),
-                false => self.hand_back_mouse(),
-            },
-            MouseEventKind::ScrollDown => self.screen.fold_wheel(mouse.row, 3).map(drop),
-            _ => Ok(()),
+            kind => {
+                if let Some(delta) = crate::reading::wheel(kind) {
+                    if !self.screen.fold_wheel(mouse.row, delta)? && delta < 0 {
+                        return self.hand_back_mouse();
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) struct Actions {
     pub(super) log: Option<Arc<History>>,
     visible: Vec<Body>,
+    reviewing: Option<String>,
     anchors: BTreeMap<String, Position>,
     pub(super) disclosures: Vec<(usize, Disclosure)>,
     pub(super) documents: Vec<Published>,
@@ -21,17 +22,81 @@ pub(super) struct Actions {
 #[derive(Clone)]
 pub(in crate::cockpit) enum Disclosure {
     Initialization,
-    Decision(String),
+    Activity(String),
     Prompt(PromptTail),
 }
 
 impl Disclosure {
-    pub(super) fn occurrence(&self) -> &str {
+    pub(in crate::cockpit) fn occurrence(&self) -> &str {
         match self {
             Self::Initialization => super::START,
-            Self::Decision(id) => id,
+            Self::Activity(id) => id,
             Self::Prompt(tail) => &tail.id,
         }
+    }
+}
+
+/// Only the open occurrence holds a snapshot. Its title and retained
+/// output are display data, never parsed back out of terminal cells.
+pub(in crate::cockpit) struct Detail {
+    pub title: String,
+    pub color: ColorMode,
+    command: Option<String>,
+    lines: Arc<[String]>,
+}
+
+impl Detail {
+    pub(in crate::cockpit) fn rows(&self, width: usize) -> impl Iterator<Item = PromptRow> + '_ {
+        self.command
+            .iter()
+            .flat_map(|cmd| cmd.split('\n'))
+            .chain(self.lines.iter().map(String::as_str))
+            .flat_map(move |line| PromptRow::wrap(line, width, self.color, false, Join::Newline))
+    }
+}
+
+impl super::Session {
+    /// A decision temporarily owns the matching activity. The session's
+    /// other live tools and completed history remain independently visible.
+    pub(in crate::cockpit) fn review_command(
+        &mut self,
+        pending: &mut newt_core::interaction_surface::PendingCommand,
+    ) {
+        let row = pending
+            .activity
+            .as_deref()
+            .and_then(|id| self.actions.log.as_ref()?.entry(id))
+            .filter(|r| r.active);
+        if let Some(row) = row {
+            pending.output = row.lines;
+            self.actions.reviewing = Some(row.id);
+        }
+    }
+
+    pub(super) fn return_command(&mut self) {
+        self.actions.reviewing = None;
+    }
+
+    pub(in crate::cockpit) fn detail(&self, entry: &Disclosure) -> Option<Detail> {
+        let color = self.color;
+        let (title, command, lines) = match entry {
+            Disclosure::Prompt(_) => return None,
+            Disclosure::Initialization => (
+                self.phase.label(color).to_owned(),
+                None,
+                self.preamble.lines.iter().cloned().collect(),
+            ),
+            Disclosure::Activity(id) => {
+                let row = self.actions.log.as_ref()?.entry(id)?;
+                (row.summary, row.command, row.lines)
+            }
+        };
+        Some(Detail {
+            title,
+            color,
+            command,
+            lines,
+        })
     }
 }
 
@@ -95,17 +160,7 @@ impl Body {
                 wrap(&mut starts, 0, command, width);
             }
             for (i, line) in row.lines.iter().enumerate() {
-                let n = i + 1 + row.omitted;
-                if row.voice == Some(Voice::Human) {
-                    let mut byte = 0;
-                    for (_, part) in crate::rich_input::geometry::wrap_segments(line, width, width)
-                    {
-                        starts.push(Position(n, byte));
-                        byte += part.len();
-                    }
-                } else {
-                    wrap(&mut starts, n, line, width);
-                }
+                wrap(&mut starts, i + 1 + row.omitted, line, width);
             }
         }
         Self { row, width, starts }
@@ -123,29 +178,27 @@ impl Body {
             .get(index + 1)
             .filter(|p| p.0 == n)
             .map_or(line.len(), |p| p.1);
-        let mark = match (self.row.voice, index) {
-            (Some(Voice::Human), _) => "",
-            (Some(Voice::Assistant), 0) => "*  ",
-            (None, _) if n == 0 && start == 0 => " $ ",
-            _ => " | ",
-        };
         let truncated = if index == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
             "[truncated] "
         } else {
             ""
         };
-        Some(format!("{mark}{truncated}{}", line.get(start..end)?))
+        let text = line.get(start..end)?.trim_end_matches('\n');
+        Some(format!("{truncated}{text}"))
     }
 
-    fn prompt(&self, index: usize, color: ColorMode) -> Option<PromptRow> {
+    fn block(&self, index: usize, color: ColorMode) -> Option<PromptRow> {
+        let Position(n, byte) = *self.starts.get(index)?;
+        let hard_break = byte == 0
+            || (n == 0 && self.row.command.as_ref()?.as_bytes().get(byte - 1) == Some(&b'\n'));
         Some(PromptRow {
             text: self.text(index)?,
-            join: if self.starts[index].1 == 0 {
+            join: if hard_break {
                 Join::Newline
             } else {
                 Join::Adjacent
             },
-            first: index == 0,
+            first: self.row.voice == Some(Voice::Human) && index == 0,
             color,
         })
     }
@@ -153,7 +206,7 @@ impl Body {
     fn item(&self) -> Entry {
         let row = &self.row;
         let mut item = Item::new(&row.id, &row.summary, "").active(row.active);
-        if row.active || !row.lines.is_empty() || row.command.is_some() {
+        if row.has_detail() {
             // A folded item only needs to advertise its disclosure. Measure
             // the full retained body on expansion, before the next paint.
             item = item.detail(&row.id, self.starts.len().max(1));
@@ -201,7 +254,7 @@ impl Body {
                 .rows
                 .clone()
                 .take_while(|i| disclosure.as_ref().is_none_or(|d| d.row != *i))
-                .filter_map(|i| self.prompt(i, color))
+                .filter_map(|i| self.block(i, color))
                 .collect();
             if !rows.is_empty() {
                 actions
@@ -227,15 +280,13 @@ impl Body {
 }
 
 fn wrap(out: &mut Vec<Position>, n: usize, line: &str, width: usize) {
-    out.push(Position(n, 0));
-    let mut cols = 0;
-    for (i, c) in line.char_indices() {
-        let w = newt_core::tty::ch_width(c);
-        if cols > 0 && cols + w > width {
-            out.push(Position(n, i));
-            cols = 0;
+    let mut byte = 0;
+    for logical in line.split('\n') {
+        for (_, part) in crate::rich_input::geometry::wrap_segments(logical, width, width) {
+            out.push(Position(n, byte));
+            byte += part.len();
         }
-        cols += w;
+        byte += 1;
     }
 }
 
@@ -265,6 +316,9 @@ impl Actions {
         self.anchors
             .retain(|id, _| history.iter().any(|r| &r.id == id));
         for row in history {
+            if row.active && self.reviewing.as_ref() == Some(&row.id) {
+                continue;
+            }
             let reading = list.and_then(|l| l.reading(&row.id));
             let open = row.voice.is_some()
                 || reading.is_some_and(|r| r.expanded)
@@ -300,26 +354,23 @@ impl Actions {
             .any(|body| body.row.id == id && body.row.decision)
     }
 
-    pub(super) fn text(
+    pub(super) fn block(
         &self,
         index: usize,
         line: usize,
         list: &Accordion,
         color: ColorMode,
-    ) -> Option<(ratatui::text::Line<'static>, Option<Voice>)> {
+    ) -> Option<(PromptRow, Option<Voice>, bool)> {
         let body = self.visible.get(index.checked_sub(1)?)?;
         let window = list.entry_window(&body.row.id)?;
-        let text = if window
+        let more = window
             .disclosure(0, 0, |_| 0)
-            .is_some_and(|d| d.row == line)
-        {
-            body.more(color).into()
-        } else if body.row.voice == Some(Voice::Human) {
-            body.prompt(line, color)?.into_line()
-        } else {
-            body.text(line)?.into()
-        };
-        Some((text, body.row.voice))
+            .is_some_and(|d| d.row == line);
+        let mut row = body.block(line, color)?;
+        if more {
+            row.text = body.more(color);
+        }
+        Some((row, body.row.voice, more))
     }
 
     pub(super) fn publish(
@@ -347,9 +398,9 @@ impl Actions {
             }
             if row.voice == Some(Voice::Human) {
                 Body::measure(row, width, true).publish(preview, color, out, self);
-            } else if row.decision {
+            } else if row.voice.is_none() && row.has_detail() {
                 self.disclosures
-                    .push((out.len(), Disclosure::Decision(row.id)));
+                    .push((out.len(), Disclosure::Activity(row.id)));
                 out.push(format!("{} {}", paint::collapsed(color), row.summary));
             } else {
                 out.push(row.summary);

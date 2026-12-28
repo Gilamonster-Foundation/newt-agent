@@ -10,9 +10,9 @@ name: formal (Lean proofs)
 # CI-only by design; `formal/README.md` documents `lake build` for local checks.
 # Runs only when the formal tree changes (paths filter below).
 #
-# RECIPE PARITY: `just formal` runs the same two steps this job does — `lake
-# build` then `formal/check-libraries.sh`. When you edit either here, edit the
-# recipe in `justfile` to match. (The TLA+ half of `formal/` is checked by
+# RECIPE PARITY: `just formal` builds the libraries, rechecks the included
+# terminal cases and runs the library guard. Keep these steps in sync with
+# the recipe in `justfile`. (The TLA+ half of `formal/` is checked by
 # `.github/workflows/behavior-formal.yml`, which `just formal` also mirrors.)
 
 on:
@@ -40,6 +40,10 @@ jobs:
       - name: lake build (checks every theorem; toolchain pinned in lean-toolchain)
         working-directory: formal
         run: lake build
+
+      - name: Check terminal cases even when proof objects are cached
+        working-directory: formal
+        run: lake env lean ./NewtInteraction.lean
 
       - name: Assert the build actually proved something
         # ANTI-VACUOUS. `lake build` on a mis-configured package exits 0 having

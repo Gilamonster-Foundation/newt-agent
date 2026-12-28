@@ -214,6 +214,8 @@ fn child_case(mode: &str) {
         #[cfg(feature = "live-spill")]
         "rich_actions" => crate::cockpit::presenter::rich_actions_case(),
         #[cfg(feature = "live-spill")]
+        "inline_history" => crate::cockpit::presenter::inline_history_case(),
+        #[cfg(feature = "live-spill")]
         "rich_prompts" => crate::cockpit::presenter::rich_prompts_case(),
         #[cfg(feature = "live-spill")]
         "rich_dialog" => crate::cockpit::presenter::rich_dialog_case(),

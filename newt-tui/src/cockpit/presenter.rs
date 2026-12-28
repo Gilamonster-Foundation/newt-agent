@@ -647,7 +647,7 @@ impl<W: Write> Screen<W> {
             older.drain(..older.len().saturating_sub(limit));
             let base = self.tail_base - older.len() as u64;
             self.disclosures.retain(|(at, _)| *at >= base);
-            self.scrollback.documents.retain(|doc| doc.start >= base);
+            self.scrollback.trim(base);
         }
     }
 
@@ -2018,6 +2018,17 @@ impl Presenter {
                 // this rare allocation fails, the request's reply sender drops
                 // cleanly and chat never gets stranded in its inactive style.
                 let prompt_output = self.screen.tty.try_clone()?;
+                #[cfg(feature = "live-spill")]
+                let interaction = {
+                    let mut interaction = interaction;
+                    if let (Some(session), Some(command)) =
+                        (&mut self.session, &mut interaction.pending_command)
+                    {
+                        session.review_command(command);
+                        self.dirty = true;
+                    }
+                    interaction
+                };
                 // What the session printed before it asked comes first: the
                 // tool-call line belongs above the dialog and above the
                 // question this arm commits when it closes.
@@ -4978,7 +4989,7 @@ pub(crate) use reader::tests::rich_scrollback_case;
 #[path = "presenter_actions.rs"]
 mod action_acceptance;
 #[cfg(all(test, feature = "live-spill"))]
-pub(crate) use action_acceptance::rich_actions_case;
+pub(crate) use action_acceptance::{inline_history_case, rich_actions_case};
 
 #[cfg(test)]
 #[path = "presenter_startup.rs"]

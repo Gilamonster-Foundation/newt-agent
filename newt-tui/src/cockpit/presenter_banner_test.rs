@@ -193,7 +193,7 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
         let all = term.history(|r| r.iter().any(|l| l == "done"));
         assert_eq!(
             &all[..2],
-            ["> Initialization - Session ready", "done"],
+            ["Initialization - Session ready", "done"],
             "{all:?}"
         );
     }
@@ -465,6 +465,8 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
         preview: 3,
         color: newt_core::ColorMode::Mono,
     });
+    // Only a summary with real detail should be a click target.
+    session.capture(&[b"checking local configuration".to_vec()]);
     session.transition(Phase::Ready);
     let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "draft");
     s.relayout(session.measure(80, 24, 3), 0).unwrap();

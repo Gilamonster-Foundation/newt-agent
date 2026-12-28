@@ -211,7 +211,11 @@ pub(crate) fn rich_dialog_case() {
             p.handle_request(request).unwrap();
             watcher.join().unwrap()
         });
-        assert!(reached, "{shots:#?}");
+        assert!(
+            reached,
+            "waiting for {:?} in {shots:#?}",
+            steps[shots.len() - 1].2
+        );
         assert_eq!((p.hosted_rows(), p.chat_inactive), (0, false));
         assert_eq!(p.editor.draft(), "kept draft");
         assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
@@ -582,7 +586,7 @@ pub(crate) fn rich_dialog_case() {
     until(&mut p, (drag + &mouse(64, header + 2)).as_bytes(), &reading);
     p.draw().unwrap();
     let (_, foot, ..) = p.screen.scrollback.page.last().unwrap();
-    assert_eq!(String::from_utf8_lossy(foot), "history 37");
+    assert_eq!(String::from_utf8_lossy(foot), "history 39");
     until(&mut p, b"\x1b", &|p| !reading(p));
     turn(&mut p);
 
@@ -601,13 +605,15 @@ pub(crate) fn rich_dialog_case() {
             newt_core::agentic::PLAN_APPROVAL_CHOICES,
         ))
     };
+    // Cursor movement can split a phrase in the PTY byte stream. Wait
+    // for a word and the frame edge, then check the full text on the grid.
     let (request, answer) = proposal();
     let shots = ask(
         &mut p,
         request,
         &[
-            (b"", 42, &["Approve the proposed work?", "╯"]),
-            (b"\x1b[<64;14;10M", 42, &["history 37"]),
+            (b"", 42, &["work?", "╯"]),
+            (b"\x1b[<64;14;10M", 42, &["history 39"]),
             (b"\x1b[6;2~", 42, &["history 40"]),
             (b"\x1b[6~\x1b[6~\x1b[6~\x1b[6~", 42, &["FINAL"]),
         ],
@@ -619,8 +625,9 @@ pub(crate) fn rich_dialog_case() {
         assert!(frame.join("\n").contains("> [y]es"), "{frame:#?}");
     }
     assert!(!shots[1].join("\n").contains("history 40"), "{shots:#?}");
-    assert!(row(&shots[1], "history 37") < row(&shots[1], "Pending request"));
+    assert!(row(&shots[1], "history 39") < row(&shots[1], "Pending request"));
     assert!(row(&shots[3], "FINAL VALIDATION") < row(&shots[3], "╯"));
+    assert!(row(shot, "Approve the proposed work?") < row(shot, "review step 01"));
     assert!(row(shot, "review step 01") < row(shot, "╯"), "{shot:#?}");
     assert!(shot.join("\n").contains("Shift+PgUp/PgDn"), "{shot:#?}");
     assert!(!shot.join("\n").contains("Plan 0/20"), "{shot:#?}");
@@ -630,16 +637,19 @@ pub(crate) fn rich_dialog_case() {
         "a cancellation released the plan"
     );
     let (request, answer) = proposal();
-    answer_with(
+    let reopened = answer_with(
         &mut p,
         request,
         &[
-            (b"", 42, &["review step 01", "╯"]),
+            (b"", 42, &["review", "╯"]),
             (f6, 42, &["F6 expand"]),
-            (f6, 42, &["review step 01", "╯"]),
+            (f6, 42, &["review", "╯"]),
         ],
         b"\r",
     );
+    for frame in [&reopened[0], &reopened[2]] {
+        assert!(row(frame, "review step 01") < row(frame, "╯"));
+    }
     assert_eq!(
         answer.recv().unwrap(),
         newt_policy::HumanQuestionOutcome::Answer("yes".into())
@@ -858,7 +868,8 @@ pub(crate) fn rich_prompts_case() {
         first.contains("paste 001") && first.contains("paste 006"),
         "{first}"
     );
-    for _ in 0..14 {
+    // The full pinned header leaves 13 rows per page on this terminal.
+    for _ in 0..15 {
         keys(&mut p, b"\x1b[6~");
     }
     let last = paint(&mut p);
@@ -1195,7 +1206,8 @@ pub(crate) fn rich_prompts_case() {
     paint(&mut p);
     let tail = p.screen.tail.clone();
     let mut seen = false;
-    for _ in 0..26 {
+    // One wheel report per history row, plus the two replies.
+    for _ in 0..history.lines().count() + 2 {
         keys(&mut p, b"\x1b[<64;15;11M");
         let (text, ys) = visible(&mut p);
         assert!(!p.mouse_handed_back, "Docked sent the wheel to the host");

@@ -6,10 +6,11 @@ use crate::cockpit::ansi::Join;
 use crate::cockpit::{
     folds::{Lines, Window},
     prompt::GUTTER,
-    session::Disclosure,
+    session::{paint, Detail, Disclosure},
 };
 use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use newtui::components::accordion::{Accordion, AccordionSpec, Item};
 use newtui::interface::scrollbar::{Axis, Part, Scrollbar, Symbols};
 
 const SYMBOLS: Symbols = Symbols {
@@ -42,7 +43,11 @@ pub(super) struct Scrollback {
     // Stable occurrence and display column within its original line.
     anchor: Option<(u64, usize)>,
     stale: bool,
-    expanded: Option<u64>,
+    // Native history also includes prose and shell-owned gaps. Bind only
+    // the registered occurrences to NewtUI. Each body is one host block.
+    accordion: Option<Accordion>,
+    snapshots: std::collections::BTreeMap<u64, Option<Detail>>,
+    from_primary: bool,
     // Opening a prompt at the live end creates a temporary offset. Only
     // navigation turns it into a reading position that survives folding.
     expanded_from_live: bool,
@@ -54,6 +59,11 @@ pub(super) struct Scrollback {
 }
 
 impl Scrollback {
+    pub(super) fn trim(&mut self, base: u64) {
+        self.documents.retain(|doc| doc.start >= base);
+        self.snapshots.retain(|at, _| *at >= base);
+    }
+
     pub(super) fn review_bar(&self) -> Option<Scrollbar> {
         self.bar.filter(|_| self.active && self.lent > 0)
     }
@@ -74,7 +84,9 @@ impl Scrollback {
 
     pub(super) fn close(&mut self) {
         self.offset = None;
-        self.expanded = None;
+        self.accordion = None;
+        self.snapshots.clear();
+        self.from_primary = false;
         self.expanded_from_live = false;
         self.anchor = None;
         self.stale = true;
@@ -84,7 +96,7 @@ impl Scrollback {
         self.expanded_from_live = false;
         self.anchor = None;
         self.stale = true;
-        if next >= self.end && self.expanded.is_none() {
+        if next >= self.end && self.snapshots.is_empty() {
             self.close();
         } else {
             self.offset = Some(next.min(self.end));
@@ -310,9 +322,35 @@ impl<W: Write> Screen<W> {
                 .iter()
                 .find(|(index, _)| *index == at)
                 .map(|(_, entry)| entry);
-            if let Some(Disclosure::Prompt(prompt)) =
-                entry.filter(|_| self.scrollback.expanded == Some(at))
-            {
+            let open = self.scrollback.snapshots.get(&at);
+            if let Some(Some(detail)) = open {
+                let mark = paint::disclosure(
+                    detail.color,
+                    newtui::components::fold_list::FoldState::Expanded,
+                );
+                let title = format!("{mark} {}", detail.title);
+                emit(
+                    (at, 0),
+                    clip_to_width(title.as_bytes(), width),
+                    Join::Newline,
+                    true,
+                    None,
+                );
+                // Anchor in the source, so a reflow keeps the same text in view.
+                let mut offset = 1;
+                for line in detail.rows(width.saturating_sub(GUTTER)) {
+                    emit(
+                        (at, offset),
+                        line.detail(width).into_bytes(),
+                        line.join,
+                        false,
+                        Some(line.cells()),
+                    );
+                    offset += line.text.len().max(1);
+                }
+                continue;
+            }
+            if let Some(Disclosure::Prompt(prompt)) = entry.filter(|_| open.is_some()) {
                 let rest = prompt.rows(width.saturating_sub(GUTTER));
                 let len = rest.len();
                 let window = Window::new(Lines::Prompt(rest), len);
@@ -342,7 +380,7 @@ impl<W: Write> Screen<W> {
         let r = &mut self.scrollback;
         r.end = end;
         let offset = requested.unwrap_or(end).min(end);
-        if offset == end && r.expanded.is_none() && anchor.is_none() {
+        if offset == end && r.snapshots.is_empty() && anchor.is_none() {
             r.offset = None;
         } else if r.reading() {
             r.offset = Some(offset);
@@ -355,8 +393,8 @@ impl<W: Write> Screen<W> {
         r.targets.clear();
         r.page.clear();
         // A short transcript sits beside the footer on the primary screen.
-        // Keep it beside a lent dialog too, instead of under the header.
-        let first = if r.lent > 0 {
+        // Keep it there when lending to a dialog or opening an inline detail.
+        let first = if r.lent > 0 || r.from_primary {
             foot - lines.len() as u16
         } else {
             start
@@ -387,6 +425,21 @@ impl<W: Write> Screen<W> {
         model: &str,
         working: bool,
     ) -> io::Result<()> {
+        if session.reading_history() {
+            let view = self.viewport_rect();
+            let page = &mut self.scrollback.page;
+            page.clear();
+            session.inspection_rows(view, |y, row, prompt| {
+                let width = usize::from(view.width);
+                let text = if prompt {
+                    row.render(width)
+                } else {
+                    row.detail(width)
+                };
+                page.push((y, text.into_bytes(), row.join, 0, Some(row.cells())));
+            });
+            return Ok(());
+        }
         if !self.scrollback.active || self.inspection.is_none() {
             return Ok(());
         }
@@ -411,10 +464,10 @@ impl<W: Write> Screen<W> {
         let end = self.top - r.lent;
         match event {
             Event::Mouse(m) if r.control(m.kind, m.column, m.row) => {}
-            Event::Mouse(m) if (start..end).contains(&m.row) => match m.kind {
-                MouseEventKind::ScrollUp => r.step(-3),
-                MouseEventKind::ScrollDown => r.step(3),
-                _ => return Ok(false),
+            Event::Mouse(m) if (start..end).contains(&m.row) => match crate::reading::wheel(m.kind)
+            {
+                Some(delta) => r.step(delta),
+                None => return Ok(false),
             },
             Event::Key(k)
                 if k.kind == KeyEventKind::Press && k.modifiers == KeyModifiers::SHIFT =>
@@ -461,28 +514,59 @@ impl<W: Write> Screen<W> {
         self.tty.write_all(&buf)
     }
 
-    fn toggle_history(&mut self, row: u16) -> Option<Disclosure> {
-        let &(_, at) = self.scrollback.targets.iter().find(|(y, _)| *y == row)?;
-        match self.entry(at)? {
-            entry @ (Disclosure::Initialization | Disclosure::Decision(_)) => Some(entry.clone()),
-            Disclosure::Prompt(_) => {
-                let r = &mut self.scrollback;
-                if r.expanded == Some(at) && r.expanded_from_live {
-                    r.close();
-                    return None;
-                }
-                r.expanded = (r.expanded != Some(at)).then_some(at);
-                if r.offset.is_none() {
-                    r.expanded_from_live = true;
-                    // A short quote should still fit above the last reply.
-                    // A long one should start at its preview, not its end.
-                    let lead = r.page.iter().position(|p| p.0 == row).unwrap_or(0);
-                    r.offset = Some(r.end + lead.saturating_sub(2));
-                }
-                r.stale = true;
-                None
-            }
+    fn history_target(&self, row: u16) -> Option<u64> {
+        self.scrollback
+            .targets
+            .iter()
+            .find(|(y, _)| *y == row)
+            .map(|p| p.1)
+    }
+
+    /// A pointer gesture opens the occurrence in the current transcript.
+    /// Only an explicit visit (F6) transfers focus to the history list.
+    fn toggle_history(&mut self, session: &Session, at: u64) {
+        let Some(index) = self.disclosures.iter().position(|(pos, _)| *pos == at) else {
+            return;
+        };
+        let entries = self.disclosures.iter().map(|(_, entry)| {
+            let id = entry.occurrence();
+            Item::new(id, "", "").detail(id, 1)
+        });
+        let r = &mut self.scrollback;
+        let list = r.accordion.get_or_insert_with(|| {
+            Accordion::new(AccordionSpec::new(TAIL_ROWS * 2, 1), []).expect("empty list")
+        });
+        if list.refresh(entries).is_err() {
+            return;
         }
+        let Some(open) = crate::reading::toggle(list, index) else {
+            return;
+        };
+        if !open {
+            r.snapshots.remove(&at);
+            if r.snapshots.is_empty() && r.expanded_from_live {
+                r.close();
+                return;
+            }
+        } else {
+            r.snapshots
+                .insert(at, session.detail(&self.disclosures[index].1));
+            r.from_primary |= !r.active;
+            r.expanded_from_live |= r.offset.is_none();
+            // Keep the reading position. Only lift a header at the very
+            // bottom enough to reveal the start of its detail.
+            let lead = r.page.iter().position(|p| p.3 == at).unwrap_or(0);
+            let lift = if r.from_primary {
+                0
+            } else {
+                lead.saturating_sub(r.page.len().saturating_sub(4))
+            };
+            if lift > 0 {
+                r.anchor = None;
+            }
+            r.offset = Some(r.offset.unwrap_or(r.end) + lift);
+        }
+        r.stale = true;
     }
 }
 
@@ -622,15 +706,7 @@ impl Presenter {
                 {
                     return Ok(true);
                 }
-                if matches!(
-                    mouse.kind,
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-                ) {
-                    let delta = if mouse.kind == MouseEventKind::ScrollUp {
-                        -3
-                    } else {
-                        3
-                    };
+                if let Some(delta) = crate::reading::wheel(mouse.kind) {
                     // Explicitly asking for terminal history releases the
                     // mouse. An ordinary scroll must leave row clicks live.
                     if delta < 0 && mouse.modifiers.contains(KeyModifiers::ALT) {
@@ -697,12 +773,35 @@ impl Presenter {
     }
 
     pub(super) fn click_history(&mut self, row: u16) {
-        if let Some(entry) = self.screen.toggle_history(row) {
-            self.screen.scrollback.close();
-            if let Some(session) = &mut self.session {
-                session.expand_entry(&entry);
+        if let (Some(session), Some(at)) = (&self.session, self.screen.history_target(row)) {
+            self.screen.toggle_history(session, at);
+        }
+    }
+
+    pub(super) fn reveal_history(&mut self, entry: &Disclosure) -> io::Result<()> {
+        let Some(session) = &mut self.session else {
+            return Ok(());
+        };
+        let start = session.top_rows();
+        if self.screen.cols < 4
+            || start >= self.screen.top
+            || matches!(entry, Disclosure::Prompt(_))
+        {
+            session.expand_entry(entry);
+        } else {
+            self.screen.fold_all()?;
+            if let Some(&(at, _)) = self
+                .screen
+                .disclosures
+                .iter()
+                .find(|(_, item)| item.occurrence() == entry.occurrence())
+            {
+                self.screen
+                    .read_page(start, usize::from(self.screen.cols - 1));
+                self.screen.toggle_history(session, at);
             }
         }
+        Ok(())
     }
 }
 
