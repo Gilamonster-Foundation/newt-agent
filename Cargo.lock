@@ -1478,7 +1478,7 @@ checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 [[package]]
 name = "crossterm"
 version = "0.28.1"
-source = "git+https://github.com/hartsock/crossterm?rev=129014d64a449646a09b6da1cc6e05af69bd4cb4#129014d64a449646a09b6da1cc6e05af69bd4cb4"
+source = "git+https://github.com/hartsock/crossterm?rev=e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5#e9c36cfbc1aff7a1f23e0c6096a3acdea0eae2b5"
 dependencies = [
  "bitflags 2.13.0",
  "crossterm_winapi",

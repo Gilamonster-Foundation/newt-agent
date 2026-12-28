@@ -1724,11 +1724,11 @@ async fn permission_retry_closes_each_live_generation_before_the_next_starts() {
     let _eng = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
     #[derive(Default)]
     struct LifecycleOutput(std::sync::Mutex<Vec<String>>);
-    impl crate::agentic::LiveToolOutput for LifecycleOutput {
+    impl crate::agentic::LiveOutput for LifecycleOutput {
         fn start(&self, generation: u64) {
             self.0.lock().unwrap().push(format!("start:{generation}"));
         }
-        fn write(&self, generation: u64, _stream: crate::agentic::ToolOutputStream, chunk: &[u8]) {
+        fn write(&self, generation: u64, _stream: crate::agentic::LiveOutputStream, chunk: &[u8]) {
             self.0.lock().unwrap().push(format!(
                 "write:{generation}:{}",
                 String::from_utf8_lossy(chunk)
@@ -6341,4 +6341,4 @@ async fn member_build_approved_coder_admits_acceptance_command() {
     assert_eq!(member.fs_write, session.fs_write);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:35 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:21 EST | Date: 2026-12-27

@@ -591,7 +591,7 @@ mod terminal {
     use crate::InputSurface;
     pub(crate) use context::run_context_browser;
 
-    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
     use newt_core::tty::raw_mode::RawModeGuard;
     use ratatui::backend::CrosstermBackend;
@@ -773,7 +773,7 @@ mod terminal {
                 window.paint(f,None);
             })?;
             let page_rows = usize::from(body.height).max(1);
-            let event = event::read()?;
+            let event = newt_core::tty::input::read()?;
             let pressed = held.take();
             if let Event::Mouse(mouse) = event {
                 use crossterm::event::{
@@ -871,7 +871,7 @@ mod terminal {
                     },
                 );
             })?;
-            if view.event(event::read()?, &mut window) {
+            if view.event(newt_core::tty::input::read()?, &mut window) {
                 return Ok(());
             }
         }
@@ -923,8 +923,10 @@ mod terminal {
             })?;
             page_cols = usize::from(body.width).max(1);
             let page_rows = usize::from(body.height).max(1);
-            if event::poll(due.saturating_duration_since(std::time::Instant::now()))?
-                && view.event(event::read()?, &mut window)
+            if newt_core::tty::input::next(
+                due.saturating_duration_since(std::time::Instant::now()),
+            )?
+            .is_some_and(|event| view.event(event, &mut window))
             {
                 return Ok(());
             }

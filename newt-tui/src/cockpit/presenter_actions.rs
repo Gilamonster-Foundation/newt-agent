@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::test_tty::TestTty;
 use crate::completed_spill::CompletedSpillArchive;
-use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, LiveOutputStream};
 
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
@@ -41,7 +41,7 @@ pub(crate) fn rich_actions_case() {
     };
     first.complete(result(101), &"an earlier failure\n".repeat(28), None);
     retry.start(2);
-    retry.write(2, ToolOutputStream::Stdout, b"retry in progress\n");
+    retry.write(2, LiveOutputStream::Stdout, b"retry in progress\n");
     // Ratatui can skip blanks with cursor motion. Inspect the completed
     // terminal grid rather than searching the encoded updates for prose.
     let paint = |p: &mut Presenter| {
@@ -116,4 +116,4 @@ pub(crate) fn rich_actions_case() {
     presenter.finish().unwrap();
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

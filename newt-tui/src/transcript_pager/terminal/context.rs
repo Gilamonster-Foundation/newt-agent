@@ -3,7 +3,7 @@
 use super::super::OutputView;
 use super::{AltScreenGuard, Chrome, CrosstermBackend, InputSurface, Layout, Pointer};
 use crate::context_browser::{Browser, Move};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 
 fn navigation(key: KeyEvent, searching: bool) -> Option<Move> {
@@ -57,7 +57,7 @@ pub(crate) fn run_context_browser(
                 },
             );
         })?;
-        let event = event::read()?;
+        let event = newt_core::tty::input::read()?;
         let pressed = held.take();
         if let Event::Mouse(mouse) = event {
             use crossterm::event::{

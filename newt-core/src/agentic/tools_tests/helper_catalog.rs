@@ -194,6 +194,7 @@ fn advertised_set_matches_all_tool_names_both_directions() {
             auto: true,
             devops: true,
             herdr: true,
+            herding: true,
         },
         true,
         true,

@@ -1207,7 +1207,7 @@ impl Terminal {
 /// an answer, and the previous mode is restored on drop.
 struct StdinToken {
     #[cfg(unix)]
-    restore: Option<libc::termios>,
+    restore: Option<super::raw_mode::RawModeGuard>,
 }
 
 /// How many threads are parked in [`StdinToken::acquire`] right now. A test
@@ -1246,7 +1246,7 @@ impl StdinToken {
         drop(state);
         Self {
             #[cfg(unix)]
-            restore: enter_prompt_line_mode().ok(),
+            restore: super::raw_mode::RawModeGuard::prompt().ok(),
         }
     }
 }
@@ -1254,11 +1254,7 @@ impl StdinToken {
 impl Drop for StdinToken {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(prev) = self.restore.take() {
-            unsafe {
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &prev);
-            }
-        }
+        drop(self.restore.take());
         let (m, cv) = arbiter();
         let mut state = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.prompt_depth = state.prompt_depth.saturating_sub(1);
@@ -1266,26 +1262,6 @@ impl Drop for StdinToken {
             state.prompt_owner = None;
             cv.notify_all();
         }
-    }
-}
-
-/// Put stdin into canonical (line) mode, returning the previous settings.
-#[cfg(unix)]
-fn enter_prompt_line_mode() -> io::Result<libc::termios> {
-    unsafe {
-        let fd = libc::STDIN_FILENO;
-        let mut prev: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut prev) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut line = prev;
-        line.c_lflag |= libc::ICANON | libc::ECHO;
-        line.c_cc[libc::VMIN] = 1;
-        line.c_cc[libc::VTIME] = 0;
-        if libc::tcsetattr(fd, libc::TCSANOW, &line) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(prev)
     }
 }
 
@@ -1578,3 +1554,5 @@ fn notify_prompt_observer(open: bool) {
 #[cfg(test)]
 #[path = "arbiter_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

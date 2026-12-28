@@ -626,6 +626,13 @@ const CATEGORIES: &[Category] = &[
                     algorithm is the D3 exit",
     },
     Category {
+        name: "terminal event readers outside the input pump",
+        count: |f| count_any(&f.squeezed, &["event::read(", "event::poll("]),
+        destinations: &[("newt-core/src/tty/input.rs", 4)],
+        baseline: &[],
+        rationale: "#1416 keeps crossterm's event queue with the input pump so a watcher cannot split a foreground read",
+    },
+    Category {
         name: "raw-mode owners outside RawModeGuard",
         count: |f| count_any(&f.squeezed, &["enable_raw_mode()", "disable_raw_mode()"]),
         // Armed at 8 by SCAN after the #1905 sweep, not by a hoped-for number.
@@ -2284,7 +2291,7 @@ fn the_setup_wizard_owns_no_reader() {
     // nowhere by design and guards only against resurrection by name.
     let paired = [
         ("read_line(", "newt-core/src/tty/arbiter.rs"),
-        ("event::read(", "newt-core/src/tty/modal.rs"),
+        ("event::read(", "newt-core/src/tty/input.rs"),
         // `Echo::` is spelled where the POLICY is decided, not where the
         // enum lives — `modal.rs` writes `Self::Chars` inside its own impl.
         ("Echo::", "newt-tui/src/permissions.rs"),
@@ -2525,6 +2532,11 @@ const DETECTOR_PROBES: &[(&str, &str, &str)] = &[
         "table renderer implementations",
         "fn render_table(cols: &[Column]) -> String {}",
         "fn menu_label(e: &CardEntry) -> String {}",
+    ),
+    (
+        "terminal event readers outside the input pump",
+        "let key = crossterm::event::read()?;",
+        "let key = newt_core::tty::input::next(timeout)?;",
     ),
     (
         "raw-mode owners outside RawModeGuard",

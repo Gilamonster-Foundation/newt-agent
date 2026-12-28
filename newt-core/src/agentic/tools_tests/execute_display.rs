@@ -393,7 +393,7 @@ async fn run_tool_captured_with_context_and_live(
     mcp: &mut dyn McpTools,
     prompt_context: Option<PromptReadContext<'_>>,
     artifact_context: Option<ArtifactReadContext<'_>>,
-    live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
 ) -> (String, String) {
     let mut display = crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 3, false);
     // Display fixtures approve only their injected remote tool. Persona
@@ -412,7 +412,7 @@ async fn run_tool_captured_with_context_and_live(
         ToolCollaborators {
             prompt_context,
             artifact_context,
-            live_tool_output,
+            live_output,
             permission_gate: remote.then_some(&mut gate as &mut dyn PermissionGate),
             ..Default::default()
         },
@@ -437,11 +437,11 @@ async fn live_shell_observation_does_not_change_headless_completion_bytes() {
     struct CapturedLiveOutput {
         events: std::sync::Mutex<Vec<String>>,
     }
-    impl crate::agentic::LiveToolOutput for CapturedLiveOutput {
+    impl crate::agentic::LiveOutput for CapturedLiveOutput {
         fn start(&self, _generation: u64) {
             self.events.lock().unwrap().push("start".into());
         }
-        fn write(&self, _generation: u64, _stream: crate::agentic::ToolOutputStream, chunk: &[u8]) {
+        fn write(&self, _generation: u64, _stream: crate::agentic::LiveOutputStream, chunk: &[u8]) {
             self.events
                 .lock()
                 .unwrap()
@@ -502,3 +502,5 @@ async fn live_shell_observation_does_not_change_headless_completion_bytes() {
         "live events: {events:?}; model output: {live_out:?}"
     );
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
