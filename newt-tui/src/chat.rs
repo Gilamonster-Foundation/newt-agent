@@ -10902,7 +10902,12 @@ fn session_body(
                         }
                     }
 
-                    print_thinking(color);
+                    // #3804. The presenter owns an activity row as soon as
+                    // it accepts input. A second partial line here would
+                    // become the prefix of the next warning in history.
+                    if !terminal_owns_turn {
+                        print_thinking(color);
+                    }
                     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
 
                     // The active route may have changed since the previous turn
@@ -12188,7 +12193,9 @@ fn session_body(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .totals();
-                    erase_line();
+                    if !terminal_owns_turn {
+                        erase_line();
+                    }
                     // Snapshot again regardless of the response shape. A tool
                     // may have committed before cancellation or a later model
                     // error; preserve that transition as unattributed evidence.

@@ -87,17 +87,22 @@ pub fn wrap_line(s: &str, width: usize) -> Vec<String> {
 /// Remove CSI/OSC presentation sequences before measuring uniformly styled text.
 /// Shared with PTY acceptance, whose fixtures cover colors and hyperlinks.
 pub fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
+    visible_char_indices(text).map(|(_, c)| c).collect()
+}
+
+/// Like `str::char_indices`, omitting presentation sequences. Offsets
+/// still refer to the original string so a renderer can preserve styling.
+pub fn visible_char_indices(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || loop {
+        let pair = chars.next()?;
+        if pair.1 != '\u{1b}' {
+            return Some(pair);
         }
-        match chars.next() {
+        match chars.next().map(|(_, c)| c) {
             // CSI: parameters and intermediates, then one final byte in @..~.
             Some('[') => {
-                for c in chars.by_ref() {
+                for (_, c) in chars.by_ref() {
                     if ('\u{40}'..='\u{7e}').contains(&c) {
                         break;
                     }
@@ -105,11 +110,11 @@ pub fn strip_ansi(text: &str) -> String {
             }
             // OSC: runs to BEL or ST (ESC \).
             Some(']') => {
-                while let Some(c) = chars.next() {
+                while let Some((_, c)) = chars.next() {
                     if c == '\u{7}' {
                         break;
                     }
-                    if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                    if c == '\u{1b}' && chars.peek().map(|&(_, c)| c) == Some('\\') {
                         chars.next();
                         break;
                     }
@@ -118,13 +123,24 @@ pub fn strip_ansi(text: &str) -> String {
             // A two-byte escape; its second byte is already consumed.
             _ => {}
         }
-    }
-    out
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ch_width, str_width, wrap_line};
+
+    /// #3804. Repainting a styled prompt must not insert padding inside
+    /// the escape that introduces a wide character or hyperlink.
+    #[test]
+    fn visible_offsets_point_back_to_the_styled_input() {
+        let text = "\x1b[1m界\x1b[0m\x1b]8;;fixture\x1b\\ö\x1b]8;;\x07!";
+        let chars: Vec<_> = super::visible_char_indices(text).collect();
+        assert_eq!(super::strip_ansi(text), "界ö!");
+        for (index, c) in chars {
+            assert_eq!(text.find(c), Some(index));
+        }
+    }
 
     /// **The twin for the cell migration.** For ASCII a cell IS a char, so
     /// every path this function was actually written for — commands, paths,
@@ -183,3 +199,5 @@ mod tests {
         assert_eq!(ch_width('\u{0301}'), 0);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:51 EST | Date: 2026-12-27

@@ -45,6 +45,46 @@ network, fs, subprocess, or wall-clock. The browser BAT/UAT is the deliberate
 grounding add-on: it is still deterministic and uses no external network, but
 runs serially against real loopback processes, a temporary store, and Chromium.
 
+#### Terminal replay
+
+Run the same conversation on Stream, Docked and experimental Framed with a loopback
+provider and an isolated home. No live model or saved permissions are needed.
+
+```sh
+cargo test -p newt-agent --test terminal_exit_pty -- --test-threads=1
+cargo test -p newt-agent --no-default-features --test terminal_exit_pty -- --test-threads=1
+cargo test -p newt-tui --features rich-tui,live-spill --lib rich_prompts_plan_and_draft_keep_separate_focus -- --ignored --test-threads=1
+```
+
+| What to check | Where to look |
+| --- | --- |
+| Shell output, one refused command, the answer and restored terminal settings | `same_turn_and_denial_across_terminal_modes` checks the submitted text and tool result at the provider. |
+| Visible activity during context preparation and after dispatch | The same replay holds each request open. Docked runs without color. Experimental Framed reloads a valid layout and rejects an invalid edit. |
+| Draft and cursor during a decision | Both Rich modes hold a 200-line draft, shrink to 18 × 5, grow again, inspect the request, return and deny it. Stream reads one line between turns. |
+| Accepted multiline input, separate history and plan folds, and focus recovery | The presenter test checks the first and last lines of a 200-line paste, moves the caret and completes two actions out of order. |
+| Wrapped Stream input | `wrapped_stream_draft_survives_resize_and_interrupt` checks resizing and pasting. `stream_repaints_only_the_rows_occupied_by_unicode_input` checks a combining accent, a wide character and emoji at the right edge. `stream_commits_completed_prompt_lines_once` checks a custom multiline prompt. `stream_uses_the_displayed_prompt_for_its_rewind` covers literal tabs, styling and an emoji split across prompt and draft. |
+| Fallback and pipes | `limited_terminals_use_stream_and_restore_termios` covers short and dumb terminals. `piped_chat_keeps_one_prompt_one_answer_and_no_preview` checks plain logs. |
+
+#### Measuring the terminal migration
+
+Each row compares a review with its first parent. Count Rust lines, including
+tests, with `git diff --no-renames --numstat REV^ REV -- 'newt-tui/src/*.rs'`.
+Count `[[package]]` entries in the root `Cargo.lock` at each revision.
+
+| Review | REV | Added | Removed | Lockfile entries |
+| --- | --- | ---: | ---: | ---: |
+| Editors (#3798) | `3a5b47930` | 1,453 | 1,633 | 875 → 883 |
+| Declarative layouts (#3799) | `31d79be9d` | 1,635 | 228 | 883 → 886 |
+| Adaptive dialogs (#3830) | `30aa3c5ea` | 3,956 | 1,121 | 886 → 886 |
+
+The editor change retired the 591-line `newt-tui/src/vi.rs` module.
+The lockfile gained eight package names and three more versions of existing
+packages. In the [Linux comparison for #3810](../decisions/terminal_migration.md),
+the default build contained all 11 additions. The lean build included none
+of them. Both used NewtUI 0.2.1. Only the default enabled its `editor` and
+`layout-documents` features. The same decision measures the later dialog
+cleanup and explains which code owns the terminal.
+
 ### 2. Live (a real hosted model) — weekly + release, in `eval-hosted.yml`
 
 The expensive end of the pyramid. `.github/workflows/eval-hosted.yml` replays
@@ -166,3 +206,5 @@ dispatch, network-floor and failure-reporting guards also remain in memory.
 The Windows global-config ground (#3108) runs in the same workflow's Windows
 leg, after the pinned launcher install and NUL/DOS preparation, selected by
 exact name with `--ignored --test-threads=1`.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:51 EST | Date: 2026-12-27

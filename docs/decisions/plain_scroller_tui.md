@@ -458,10 +458,10 @@ That workaround is the latest in a line of costs that all come from drawing
 over rows the terminal owns: wheel and selection stop at the screen's edge,
 windows must fold before they scroll away, highlights must be put back before
 anything scrolls, and a resize reflows rows the cockpit can only estimate
-(#3014, #3041, #3056, #3144). Whether the rich cockpit should instead own its
-transcript and draw its own scrollback on the alternate screen, as Claude
-Code's fullscreen renderer does, is open in #3509. Under this decision's
-revisit rule, that change needs a superseding decision doc before any code.
+(#3014, #3041, #3056, #3144). The [v0.9.0 scrollback decision](framed_terminal.md#scrollback-decision-for-v090)
+resolves #3509. Docked keeps the terminal's scrollback by default. Only the
+experimental, opt-in Framed mode draws its own transcript on the alternate
+screen.
 
 It also retires the alternate-screen list of spills that the #2444 amendment
 put behind F4 (maintainer decision, 2026-12-01): with excerpts unfolding in
@@ -616,4 +616,4 @@ answer cannot press Enter. Secrets, approval decisions and command
 reviews keep their existing input handlers. The plain and piped readers
 are unchanged.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:16 EST | Date: 2026-12-26
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:30 EST | Date: 2026-12-27

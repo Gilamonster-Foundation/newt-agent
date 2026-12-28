@@ -195,10 +195,20 @@ impl SettingsPanel {
                     None => "backend",
                 };
                 debug_assert_eq!(label, row.label);
+                let mut provenance = row.note;
+                if Field::ALL.get(i) == Some(&Field::Presentation)
+                    && row.value == "framed"
+                    && !row.selected
+                {
+                    if !provenance.is_empty() {
+                        provenance.push_str(" · ");
+                    }
+                    provenance.push_str("experimental");
+                }
                 RowView {
                     label,
                     value: row.value,
-                    provenance: row.note,
+                    provenance,
                     selected: row.selected,
                     editable: row.adjustable,
                 }
@@ -557,6 +567,25 @@ mod tests {
             panel.key(if index > start { Key::Down } else { Key::Up });
         }
         assert_eq!(panel.selected(), index);
+    }
+
+    /// #3804. Moving focus used to hide the experimental label on Framed.
+    #[test]
+    fn framed_dial_keeps_its_warning_when_focus_moves() {
+        let _g = GlobalSettingsGuard::acquire();
+        crate::settings_form::apply_and_record(Field::Presentation, "framed", "/settings").unwrap();
+        let mut panel = panel();
+        let index = index_of(&panel, Field::Presentation);
+        for target in [0, index, 0] {
+            move_to(&mut panel, target);
+            let row = &panel.view_rows()[index];
+            assert_eq!(row.value, "framed");
+            assert!(
+                row.provenance.contains("experimental"),
+                "{}",
+                row.provenance
+            );
+        }
     }
 
     /// Every host field is offered in declaration order with its live value.
@@ -1105,4 +1134,4 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: Shawn Hartsock | Time: 14:19 EDT | Date: 2026-09-16
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:30 EST | Date: 2026-12-27
