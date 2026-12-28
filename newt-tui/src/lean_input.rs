@@ -15,12 +15,13 @@
 //! ## Scope / limitations (deliberate)
 //! - One *logical* line (visually wrapped). Pasted newlines/tabs collapse to
 //!   spaces — no multi-line editing here.
-//! - Display width is approximated as the Unicode scalar count (one cell per
-//!   char). Wide glyphs (CJK / emoji) in typed text may wrap a column early; the
-//!   prompt itself is plain ASCII + `❯`, so the common case is exact.
+//! - Wrapping uses grapheme widths. The editor still moves by Unicode scalar.
 //! - Cursor math uses relative moves; input wrapping past the bottom of a full
 //!   screen is an accepted edge case for this minimal surface.
 
+mod layout;
+
+use layout::Layout;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -198,22 +199,6 @@ fn apply_key(state: &mut ReadState, key: KeyEvent, history: &[String]) -> Option
     None
 }
 
-/// Pure layout: given the prompt's display width, the buffer, the cursor byte
-/// index, and the terminal column count, return `(rows, cursor_row, cursor_col)`
-/// for the wrapped `prompt + buf` block. One cell per char (see module note).
-fn layout(prompt_w: usize, buf: &str, cursor_byte: usize, cols: usize) -> (usize, usize, usize) {
-    let cols = cols.max(1);
-    let before = buf[..cursor_byte.min(buf.len())].chars().count();
-    let cursor_pos = prompt_w + before;
-    let total = prompt_w + buf.chars().count();
-    let rows = if total == 0 {
-        1
-    } else {
-        (total - 1) / cols + 1
-    };
-    (rows, cursor_pos / cols, cursor_pos % cols)
-}
-
 /// RAII: restore the terminal (cooked mode, bracketed paste off) on every exit
 /// path — normal return, `?`, or panic.
 /// **Composed onto [`RawModeGuard`] (#1905), not replaced by it.** This owns
@@ -238,9 +223,7 @@ pub(crate) struct LeanSurface {
     /// Entries submitted since the last [`save_history`](InputSurface::save_history),
     /// appended on save (rustyline-compatible: one line per entry, oldest first).
     pending: Vec<String>,
-    /// Rows the previous render placed *above* the cursor — so the next render
-    /// can move back to the block's first row before clearing.
-    rows_above_cursor: u16,
+    last_draw: Layout,
 }
 
 impl LeanSurface {
@@ -254,7 +237,7 @@ impl LeanSurface {
             history,
             history_path,
             pending: Vec::new(),
-            rows_above_cursor: 0,
+            last_draw: Layout::default(),
         })
     }
 
@@ -275,42 +258,44 @@ impl LeanSurface {
         Ok(ReadOutcome::Line(line))
     }
 
-    /// Redraw the wrapped `prompt + buf` block in place and park the cursor.
-    fn render(&mut self, prompt: &str, state: &ReadState) -> io::Result<()> {
+    /// Draw the prompt and draft. Only the final prompt line needs repainting.
+    fn render<'a>(&mut self, prompt: &'a str, state: &ReadState) -> io::Result<&'a str> {
         let cols = crossterm::terminal::size()
             .map(|(c, _)| c)
             .unwrap_or(80)
             .max(1) as usize;
-        let prompt_w = prompt.chars().count();
-        let (_, crow, ccol) = layout(prompt_w, &state.buf, state.cursor, cols);
-        let end_chars = prompt_w + state.buf.chars().count();
-        // Row of the last *printed* cell (where the terminal parks the cursor
-        // after auto-wrapping the final glyph — pending-wrap stays on this row).
-        let erow = if end_chars == 0 {
-            0
-        } else {
-            (end_chars - 1) / cols
-        };
-
         let mut out = io::stdout();
         queue!(out, cursor::MoveToColumn(0))?;
-        if self.rows_above_cursor > 0 {
-            queue!(out, cursor::MoveUp(self.rows_above_cursor))?;
+        // A paste can arrive before the resize event.
+        let rewind = self.last_draw.rewind(cols);
+        if rewind > 0 {
+            queue!(out, cursor::MoveUp(rewind))?;
         }
         queue!(out, Clear(ClearType::FromCursorDown))?;
-        write!(out, "{prompt}{}", state.buf)?;
-        // Reposition from the post-print row (erow) to the cursor's row/col.
-        let erow = erow as u16;
-        let crow_u = crow as u16;
-        if erow > crow_u {
-            queue!(out, cursor::MoveUp(erow - crow_u))?;
-        } else if crow_u > erow {
-            queue!(out, cursor::MoveDown(crow_u - erow))?;
+        // Commit title lines to scrollback once. In raw mode LF alone
+        // leaves the next line at the previous column.
+        let prompt = if let Some((title, line)) = prompt.rsplit_once('\n') {
+            for row in title.split('\n') {
+                write!(out, "{}\r\n", row.trim_end_matches('\r'))?;
+            }
+            line
+        } else {
+            prompt
+        };
+        let draw = Layout::measure(prompt, &state.buf, state.cursor, cols);
+        draw.write_to(&mut out, prompt, &state.buf)?;
+        // An exact fill leaves the terminal in pending wrap. Moving down
+        // can clamp at the bottom, so the next rewind would erase history.
+        if draw.cursor_row < draw.rows {
+            let up = draw.rows - 1 - draw.cursor_row;
+            if up > 0 {
+                queue!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
+            }
+            queue!(out, cursor::MoveToColumn(draw.cursor_col as u16))?;
         }
-        queue!(out, cursor::MoveToColumn(ccol as u16))?;
         out.flush()?;
-        self.rows_above_cursor = crow_u;
-        Ok(())
+        self.last_draw = draw;
+        Ok(prompt)
     }
 
     /// Interactive TTY path: raw-mode editing until Enter / Ctrl-C / Ctrl-D.
@@ -329,8 +314,8 @@ impl LeanSurface {
         if !typed_ahead.is_empty() {
             state.insert_str(&sanitize_paste(&typed_ahead));
         }
-        self.rows_above_cursor = 0;
-        self.render(prompt, &state)?;
+        self.last_draw = Layout::default();
+        let prompt = self.render(prompt, &state)?;
 
         let signal = loop {
             match newt_core::tty::input::read()? {
@@ -345,8 +330,6 @@ impl LeanSurface {
                     self.render(prompt, &state)?;
                 }
                 Event::Resize(..) => {
-                    // Width changed → recompute from scratch (no stale row count).
-                    self.rows_above_cursor = 0;
                     self.render(prompt, &state)?;
                 }
                 _ => {}
@@ -359,11 +342,14 @@ impl LeanSurface {
             .map(|(c, _)| c)
             .unwrap_or(80)
             .max(1) as usize;
-        let (rows, crow, _) = layout(prompt.chars().count(), &state.buf, state.cursor, cols);
-        let down = rows.saturating_sub(1).saturating_sub(crow) as u16;
+        let draw = Layout::measure(prompt, &state.buf, state.cursor, cols);
+        let down = draw.rows.saturating_sub(1).saturating_sub(draw.cursor_row);
         let mut out = io::stdout();
         if down > 0 {
-            queue!(out, cursor::MoveDown(down))?;
+            queue!(
+                out,
+                cursor::MoveDown(u16::try_from(down).unwrap_or(u16::MAX))
+            )?;
         }
         write!(out, "\r\n")?;
         out.flush()?;
@@ -554,86 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_wraps_and_places_cursor() {
-        // cols=10, prompt width 4 ("[t] "), buffer "abcdefgh" (8) → 12 cells → 2 rows.
-        let (rows, crow, ccol) = layout(4, "abcdefgh", 8, 10);
-        assert_eq!(rows, 2);
-        // cursor at end: cell 12 → row 1, col 2.
-        assert_eq!((crow, ccol), (1, 2));
-        // empty buffer is one row; cursor sits right after the prompt.
-        assert_eq!(layout(4, "", 0, 10), (1, 0, 4));
-        // exact-fill: prompt 2 + buf 8 = 10 cells = 1 row; cursor at end wraps to row 1 col 0.
-        let (rows, crow, ccol) = layout(2, "abcdefgh", 8, 10);
-        assert_eq!((rows, crow, ccol), (1, 1, 0));
-    }
-
-    /// #1409: `layout` is the lean surface's entire wrapping model, and every
-    /// assertion above pins it at `cols=10`. A width-independent identity that
-    /// only holds at one width is not a tested identity — and #1408 is about to
-    /// move terminal ownership underneath this function.
-    ///
-    /// The invariants, restated so they must hold at EVERY width: the cursor
-    /// cell is `prompt_w + chars_before_cursor`; `rows` is that total cell count
-    /// divided into `cols`-wide rows (empty renders as one row, not zero); and
-    /// `(crow, ccol)` is exactly that cell in row-major order.
-    #[test]
-    fn layout_invariants_hold_at_every_width() {
-        for cols in [1usize, 2, 7, 10, 13, 40, 80, 200] {
-            for prompt_w in [0usize, 1, 4, 11] {
-                for buf in ["", "a", "abcdefgh", "hello world, a longer buffer"] {
-                    for cursor in [0usize, buf.len() / 2, buf.len()] {
-                        // Only split on a char boundary; `layout` slices by byte.
-                        if !buf.is_char_boundary(cursor) {
-                            continue;
-                        }
-                        let (rows, crow, ccol) = layout(prompt_w, buf, cursor, cols);
-                        let cell = prompt_w + buf[..cursor].chars().count();
-                        let total = prompt_w + buf.chars().count();
-
-                        let want_rows = if total == 0 {
-                            1
-                        } else {
-                            (total - 1) / cols + 1
-                        };
-                        assert_eq!(
-                            rows, want_rows,
-                            "rows at cols={cols} prompt_w={prompt_w} buf={buf:?}"
-                        );
-                        assert_eq!(
-                            (crow, ccol),
-                            (cell / cols, cell % cols),
-                            "cursor cell {cell} at cols={cols} prompt_w={prompt_w} buf={buf:?}"
-                        );
-                        assert!(ccol < cols, "column must stay inside the terminal");
-                        assert!(rows >= 1, "a rendered line always occupies a row");
-                    }
-                }
-            }
-        }
-    }
-
-    /// #1409: `cols` is clamped to at least 1 (`layout`'s first line), because a
-    /// zero-width terminal would otherwise divide by zero. `crossterm`'s
-    /// `terminal::size()` can legitimately report 0 on a detached or freshly
-    /// resized pty, and `render` feeds that straight in via `.max(1)` — this
-    /// pins the guard on the pure side too.
-    #[test]
-    fn layout_survives_a_zero_width_terminal() {
-        assert_eq!(layout(0, "", 0, 0), (1, 0, 0));
-        // Every cell lands on its own row when the clamp makes cols == 1.
-        // prompt(1) + "ab"(2) = 3 cells → 3 rows; the cursor sits at cell 3,
-        // i.e. row 3 — one past the last occupied row. That is the PENDING-WRAP
-        // position, and `crow == rows` is correct rather than off-by-one: the
-        // terminal has not yet scrolled the next row into existence, and
-        // `render` compensates by parking the cursor from `erow` (the last
-        // printed row) rather than from `rows`. The exact-fill assertion in
-        // `layout_wraps_and_places_cursor` — layout(2, "abcdefgh", 8, 10) ==
-        // (1, 1, 0) — is the same situation at a realistic width.
-        let (rows, crow, ccol) = layout(1, "ab", 2, 0);
-        assert_eq!((rows, crow, ccol), (3, 3, 0));
-    }
-
-    #[test]
     fn add_history_skips_empty_and_consecutive_dupes() {
         let mut surf = LeanSurface::new(None).unwrap();
         surf.add_history("");
@@ -644,4 +550,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:51 EST | Date: 2026-12-27

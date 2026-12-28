@@ -15,6 +15,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "terminal_exit_pty/replay.rs"]
+mod replay;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -382,7 +384,7 @@ fn terminal_command(
     // ambient helper/reporting connection, proxy, permission bypass or input
     // mode reaches the child. Child-only; sibling tests keep their environment.
     common::isolate(&mut cmd, root);
-    cmd.args(["--no-splash", "--no-prompt-for-permissions"])
+    cmd.arg("--no-splash")
         .arg("--config")
         .arg(config)
         .env("NEWT_DISABLE_OCAP", "0")
@@ -432,7 +434,7 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
     let pty = Pty::open_with_cursor_reply(1, 1);
     let baseline = seed_baseline(&pty, false);
     let child = terminal_command(Surface::Cockpit, root.path(), &config, &pty)
-        .arg("--ephemeral")
+        .args(["--ephemeral", "--no-prompt-for-permissions"])
         .spawn()
         .unwrap();
     let ready = pty.wait_for_screen(Surface::Cockpit.ready_marker(), BUDGET);
@@ -474,6 +476,7 @@ async fn exit_command_reopens_the_active_conversation() {
     for _ in 0..2 {
         let pty = Pty::open();
         let child = terminal_command(Surface::Lean, root.path(), &config, &pty)
+            .arg("--no-prompt-for-permissions")
             .args(&args)
             .spawn()
             .unwrap();
@@ -514,6 +517,7 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
         pty.resize(4, 80);
     }
     let mut cmd = terminal_command(surface, root.path(), &config, &pty);
+    cmd.arg("--no-prompt-for-permissions");
     // Classic and lean surfaces must ignore even a missing cockpit layout.
     let layout = root.path().join("session.yaml");
     if customized {
@@ -756,4 +760,4 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:39 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:30 EST | Date: 2026-12-27
