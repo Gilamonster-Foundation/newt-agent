@@ -816,7 +816,7 @@ mod tests {
     /// between its test items.
     #[test]
     fn both_doors_open_the_one_seat_picker() {
-        let chat = crate::slash_registry::production(include_str!("chat.rs"));
+        let chat = crate::slash_registry::session_source();
         assert_eq!(chat.matches("crate::seat_picker::requested(").count(), 1);
         assert_eq!(chat.matches("crate::seat_picker::run(").count(), 1);
         assert_eq!(chat.matches("manage_seat!(").count(), 2);
@@ -831,10 +831,12 @@ mod tests {
             .and_then(|(_, after)| after.split_once("manage_seat!(field);"))
             .map_or("", |(before, _)| before);
         let at = |needle: &str| door.find(needle).unwrap_or_else(|| panic!("{needle}"));
-        let route = at("refresh_backend(&cfg");
-        let profile = at("repick_active_profile(&cfg,&choice,&mutactive_profile");
+        let route = at("refresh_backend(&self.env.cfg");
+        let profile = at("repick_active_profile(&self.env.cfg,&self.backend.choice,&mutself.backend.active_profile");
         let subpanel = at("=walked_to_picker{");
         assert!(route < profile && profile < subpanel);
         assert!(at("surface.reload()?") < subpanel);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
