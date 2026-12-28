@@ -1090,6 +1090,7 @@ fn bridle_registry(
         crate::ShellEngine::SafeSubset => {
             // F20: the wall rides on the limits — see `shell_limits`.
             let mut tool = agent_bridle::ShellTool::with_config(shell_limits(wall))
+                .with_git_commit_guard()
                 .with_sandbox_policy(policy.clone())
                 .with_held_read_roots(held_read_roots.clone());
             if let Some(lease) = execution_lease {
@@ -1122,6 +1123,7 @@ fn bridle_registry(
             #[cfg(test)]
             let shell = {
                 let mut tool = agent_bridle::ShellTool::with_config(shell_limits(wall))
+                    .with_git_commit_guard()
                     .with_sandbox_policy(policy.clone())
                     .with_held_read_roots(held_read_roots.clone());
                 if let Some(lease) = execution_lease {
@@ -1138,6 +1140,7 @@ fn bridle_registry(
                 // policies. Unsupported targets refuse rather than bypassing its
                 // private transport; startup checks that capability.
                 let mut tool = agent_bridle::BrushShellTool::new()
+                    .with_git_commit_guard()
                     .with_private_build_scratch(private_scratch)
                     .with_max_output_bytes(shell_limits(wall).max_output_bytes)
                     .expect("shared shell output limit fits Brush protocol bounds")
@@ -3737,7 +3740,7 @@ fn named_program<'a>(envelope: &'a serde_json::Value, marker: &str) -> Option<&'
 /// session `fs_write` scope: `write_file`/`edit_file` on git metadata stay
 /// refused (`git_hardening::apply_cli_fs_grants` never grants this), and a shell
 /// `git commit` is refused outright before reaching here
-/// (`run_command_creates_shell_git_commit`), so this widening never needs to
+/// (`git_words::requests_commit_support`), so this widening never needs to
 /// cover a ref move — `refuse_if_default_branch` in `newt-git` is what
 /// prevents that, at the one place a commit can actually land. A compound
 /// command (`git add && rm -rf /`) is not "leading program `git`" in the
@@ -4844,4 +4847,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:21 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:33 EST | Date: 2026-12-25
