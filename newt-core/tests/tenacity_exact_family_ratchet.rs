@@ -114,6 +114,10 @@ fn dials_have_no_model_name_inference_channel() {
     }
 }
 
+// #1417 moved both the route lookup and the installation into Launch::backend.
+// Checking just chat.rs can find the later profile refresh instead of startup.
+const CHAT_STARTUP: &str = "../newt-tui/src/chat/session/startup_backend.rs";
+
 /// The seam is only meaningful if the lanes actually feed it: both chat and
 /// headless must derive the family from the route-gated typed decision
 /// and install it. An absence-only ratchet would stay green if the whole
@@ -121,7 +125,7 @@ fn dials_have_no_model_name_inference_channel() {
 #[test]
 fn both_lanes_feed_the_typed_family_seam() {
     for (rel, lane) in [
-        ("../newt-tui/src/chat.rs", "chat"),
+        (CHAT_STARTUP, "chat"),
         ("../newt-cli/src/headless.rs", "headless"),
     ] {
         let src = source(rel);
@@ -143,6 +147,11 @@ fn both_lanes_feed_the_typed_family_seam() {
 fn the_ratchet_reads_the_real_sources() {
     assert!(source("src/tenacity.rs").contains("TenacityRuntimeSnapshot"));
     assert!(source(FAMILY_SEAM).contains("InitiativeRuntimeSnapshot"));
-    assert!(source("../newt-tui/src/chat.rs").contains("fn run_chat"));
+    let chat = source("../newt-tui/src/chat.rs");
+    assert!(chat.contains("fn run_chat"));
+    assert!(chat.contains("launch.backend("));
+    assert!(source(CHAT_STARTUP).contains("fn backend"));
     assert!(source("../newt-cli/src/headless.rs").contains("TurnDriverConfig::new"));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:05 EST | Date: 2026-12-27
