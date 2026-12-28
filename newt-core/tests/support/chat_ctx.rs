@@ -91,7 +91,7 @@ pub(crate) fn chat_ctx<'a>(
         write_ledger: None,
         attribution: None,
         cancel: None,
-        live_tool_output: None,
+        live_output: None,
         git_tool: None,
         devops_pane: None,
         herdr_panes: None,
@@ -105,3 +105,5 @@ pub(crate) fn chat_ctx<'a>(
         reader_source: None,
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

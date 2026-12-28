@@ -215,18 +215,26 @@ the child environment scrubbed. On macOS it resolves Git from PATH before
 spawning, avoiding the fork/pre-exec path in parallel launches. Missing or
 unusable PATH fails closed; it does not substitute another Git installation.
 
-Interactive front ends may inject the public `LiveToolOutput` interface into
-`ChatCtx` to observe streaming shell bytes without changing the authoritative
-tool result. Newt dispatches those bytes through a bounded presentation queue,
-contains observer panics, and runs renderer startup off the tool-execution
-task. Normal completion and responsive cancellation close the generation
-before the canonical completed result is rendered. A bounded teardown timeout
-instead calls the sink's no-output `abandon` transition synchronously,
-invalidating delayed callbacks before canonical rendering resumes. Headless
-callers set `live_tool_output` to `None`, preserving completion-only output.
-Each tool invocation gets a new generation, so late bytes from an ended or
-retried invocation are ignored. The front end owns display sanitization and
-retained-history policy; neither can mutate the model-facing result.
+## Stream component progress
+
+Supply a `LiveOutput` sink in `ChatCtx.live_output` to see incremental
+output. Other producers can call `LiveOutputSession::start` with the
+same kind of sink and pass `session.relay()` to their callbacks. Use
+`relay.write(LiveOutputStream::Stdout, bytes)` for progress. The foreground
+navigation builder uses this path for indexing stages. A background build
+keeps no terminal writer.
+
+The session drops its frame on exit. Call `finish` to close it earlier.
+The bounded queue may drop updates when rendering falls behind. A stalled
+or panicking sink loses its generation so delayed callbacks cannot repaint
+it. Keep each authoritative result separate. The renderer controls display
+sanitization and retention. Terminal sinks register with the arbiter so a
+permission prompt can suspend and restore the frame.
+
+Pass `None` for completion-only output. Existing consumers should rename
+`LiveToolOutput` to `LiveOutput`, `ToolOutputStream` to `LiveOutputStream`,
+`ChatCtx.live_tool_output` to `ChatCtx.live_output` and `LiveHooks.tool_output`
+to `LiveHooks.output`.
 
 Part of [Newt-Agent](https://github.com/Gilamonster-Foundation/newt-agent), a
 free, friendly, local agentic coder.
@@ -235,15 +243,10 @@ free, friendly, local agentic coder.
 
 Apache-2.0
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 21:03 EDT | Date: 2026-09-16
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 15:24 EDT | Date: 2026-09-17
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 19:26 EDT | Date: 2026-09-17
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 21:43 EDT | Date: 2026-09-17
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:45 EDT | Date: 2026-09-17
 
 ## Command time budgets
 
@@ -317,3 +320,5 @@ Queued is not accepted: current pins, complete tool exchanges and final request
 bytes are rechecked before dispatch. `summarise` is refused. Cancellation,
 unavailable sources or invalid selection never trigger a legacy-summary fallback.
 `re_read` is unchanged. This mode makes no claim of measured model improvement.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

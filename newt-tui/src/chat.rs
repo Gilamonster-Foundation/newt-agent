@@ -7079,6 +7079,7 @@ fn session_body(
                                         &mut nav_session,
                                         &index_status,
                                         newt_core::config::context_index_enabled(&cfg),
+                                        None,
                                     );
                                 }
                                 let msg = handle_nav_command(
@@ -11710,24 +11711,6 @@ fn session_body(
                     let mouse_tier = mouse_capable(mouse_viewport(&cfg));
                     #[cfg(not(feature = "live-spill"))]
                     let mouse_tier = false;
-                    // #1285: build the model-free where_is index once per session
-                    // (the gather is a capped, cheap structural walk — no model,
-                    // no network). The typed-verdict lookup then rides this turn.
-                    finish_nav_warmup(&rt, &mut nav_warmup, &mut where_is_index, &mut nav_session);
-                    // Iteration #3: while the warm-up is still building, do NOT
-                    // rebuild inline either — this turn rides the regex floor.
-                    if nav_warmup.is_none()
-                        && (where_is_index.is_none() || nav_session.usage.is_none())
-                    {
-                        ensure_nav_indexes(
-                            workspace,
-                            &cfg,
-                            &mut where_is_index,
-                            &mut nav_session,
-                            &index_status,
-                            newt_core::config::context_index_enabled(&cfg),
-                        );
-                    }
                     // The core sees this collaborator only in human-selected
                     // Auto. It is bound to this conversation and any model
                     // selection takes effect on a later outer turn.
@@ -11829,12 +11812,42 @@ fn session_body(
                             continue 'session;
                         }
                     };
+                    #[cfg(feature = "live-spill")]
+                    let live_output = live_spill
+                        .as_ref()
+                        .map(|spill| spill.clone() as std::sync::Arc<dyn newt_core::LiveOutput>);
+                    #[cfg(not(feature = "live-spill"))]
+                    let live_output = None;
                     let response = with_live_spill_watch(
                         interruptible,
                         &turn_cancel,
                         mouse_tier,
                         spill_input,
                         || {
+                            // #1285: build the model-free where_is index once per session
+                            // (the gather is a capped, cheap structural walk — no model,
+                            // no network). The typed-verdict lookup then rides this turn.
+                            finish_nav_warmup(
+                                &rt,
+                                &mut nav_warmup,
+                                &mut where_is_index,
+                                &mut nav_session,
+                            );
+                            // Iteration #3: while the warm-up is still building, do NOT
+                            // rebuild inline either — this turn rides the regex floor.
+                            if nav_warmup.is_none()
+                                && (where_is_index.is_none() || nav_session.usage.is_none())
+                            {
+                                ensure_nav_indexes(
+                                    workspace,
+                                    &cfg,
+                                    &mut where_is_index,
+                                    &mut nav_session,
+                                    &index_status,
+                                    newt_core::config::context_index_enabled(&cfg),
+                                    live_output.clone(),
+                                );
+                            }
                             tokio::task::block_in_place(|| {
                                 let turn = chat_complete_routed(
                                     ChatCtx {
@@ -12042,13 +12055,7 @@ fn session_body(
                                         attribution: Some(&attribution_ledger),
                                         // Esc-to-interrupt flag, tripped by the watcher.
                                         cancel: Some(&*turn_cancel),
-                                        #[cfg(feature = "live-spill")]
-                                        live_tool_output: live_spill.as_ref().map(|spill| {
-                                            spill.clone()
-                                                as std::sync::Arc<dyn newt_core::LiveToolOutput>
-                                        }),
-                                        #[cfg(not(feature = "live-spill"))]
-                                        live_tool_output: None,
+                                        live_output,
                                         // #1640: Rich TUI completed spill renderer for interactive
                                         // completed tool output viewport. Only on Rich TUI + live-spill.
                                         #[cfg(all(feature = "rich-tui", feature = "live-spill"))]

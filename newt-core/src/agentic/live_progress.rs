@@ -10,7 +10,7 @@
 //! the watcher hears it only once it has been written.
 //!
 //! Renderer-neutral and absent by default, like
-//! [`LiveToolOutput`](super::LiveToolOutput): with no watcher installed every
+//! [`LiveOutput`](super::LiveOutput): with no watcher installed every
 //! call here returns at once. It is installed per turn thread ([`scoped`])
 //! because the read it observes sits several calls below anything that holds
 //! the turn's context, and the driver's turn thread polls that read itself.
@@ -384,3 +384,5 @@ mod tests {
         assert_eq!(outer.all(), ["requested", "thinking:back"]);
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25

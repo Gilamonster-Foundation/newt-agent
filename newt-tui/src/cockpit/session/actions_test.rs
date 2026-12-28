@@ -3,7 +3,7 @@
 use super::*;
 use crate::completed_spill::CompletedSpillArchive;
 use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, LiveOutputStream};
 use ratatui::{backend::TestBackend, Terminal};
 use std::sync::Arc;
 
@@ -84,7 +84,7 @@ fn report_and_completion_stay_together_across_reads_in_both_presentations() {
         after.complete(outcome(true), "done", None);
         assert!(report.report(&markdown, true));
         report.complete(outcome(true), "done", None);
-        live.write(1, ToolOutputStream::Stdout, b"working\n");
+        live.write(1, LiveOutputStream::Stdout, b"working\n");
         assert!(frame(&mut session, 80, 24).contains("working"));
         assert!(!session.document_ready());
         assert!(session.finished_lines().is_empty());
@@ -141,7 +141,7 @@ fn inspect_a_failure_while_a_retry_finishes_and_a_new_action_starts() {
     first.complete(outcome(false), &output(), None);
     let retry = a.begin_action(None, "run_command", "cargo test").unwrap();
     retry.start(7);
-    retry.write(7, ToolOutputStream::Stdout, b"running 42 tests\n");
+    retry.write(7, LiveOutputStream::Stdout, b"running 42 tests\n");
     let initial = frame(&mut s, 80, 24);
     assert!(
         initial.contains("exit 101") && initial.contains("running 42 tests"),
@@ -216,7 +216,7 @@ fn only_a_click_on_the_same_visible_header_toggles_its_action() {
     let (mut s, a) = setup(3);
     let call = a.begin_action(None, "run_command", "slow").unwrap();
     call.start(1);
-    call.write(1, ToolOutputStream::Stderr, b"working\n");
+    call.write(1, LiveOutputStream::Stderr, b"working\n");
     s.finished_lines();
     let visible = frame(&mut s, 70, 19);
     let row = visible
@@ -238,7 +238,7 @@ fn only_a_click_on_the_same_visible_header_toggles_its_action() {
     assert!(frame(&mut s, 70, 19).contains("working"));
     assert!(s.pointer(mouse(down, row), view));
     assert!(s.pointer(mouse(up, row), view));
-    call.write(1, ToolOutputStream::Stdout, b"later\n");
+    call.write(1, LiveOutputStream::Stdout, b"later\n");
     assert!(!frame(&mut s, 70, 19).contains("later"));
     assert!(s.inspecting());
     press(&mut s, KeyCode::Right);
@@ -250,4 +250,4 @@ fn only_a_click_on_the_same_visible_header_toggles_its_action() {
 mod combined;
 mod landmarks;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26

@@ -93,7 +93,7 @@ pub use shell::{
 /// for good. Unix-only — it needs a real pty pair.
 #[cfg(all(test, unix))]
 mod tool_spinner_pty_test;
-use live_output::LiveOutputSession;
+use crate::agentic::LiveOutputSession;
 #[cfg(test)]
 pub(crate) use shell::absent_binary_refusal;
 pub(crate) use shell::carried_tools_dir;
@@ -1261,7 +1261,7 @@ async fn lifecycle_run_with_escalation(
     mut permission_gate: Option<&mut dyn PermissionGate>,
     tool_offload: bool,
     spill_store: Option<&dyn super::content_spill::SpillStore>,
-    live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
+    live_output: Option<std::sync::Arc<dyn crate::agentic::LiveOutput>>,
     smart_harness: Option<&super::smart_harness::SmartHarness>,
     presentation: &mut dyn ToolPresentation,
     command_budget: crate::RunCommandBudget,
@@ -1278,7 +1278,7 @@ async fn lifecycle_run_with_escalation(
         &mut permission_gate,
         tool_offload,
         spill_store,
-        live_tool_output,
+        live_output,
         presentation,
         command_budget,
     )
@@ -4014,7 +4014,7 @@ async fn execute_authorized_tool(
         spill_store,
         persona_tools,
         hidden_tools,
-        live_tool_output,
+        live_output,
         completed_spill_renderer: _,
         execution,
         workspace_change: _,
@@ -4765,7 +4765,7 @@ async fn execute_authorized_tool(
                             &mut None, // one-shot: no further interactive prompting
                             tool_offload,
                             spill_store,
-                            live_tool_output.clone(),
+                            live_output.clone(),
                             presentation,
                             command_budget,
                         )
@@ -5279,7 +5279,7 @@ async fn execute_authorized_tool(
                     color,
                     tool_offload,
                     spill_store,
-                    live_tool_output.clone(),
+                    live_output.clone(),
                     presentation,
                     commit_broker,
                     args.get("timeout_secs").and_then(serde_json::Value::as_u64),
@@ -5416,7 +5416,7 @@ async fn execute_authorized_tool(
                 &mut permission_gate,
                 tool_offload,
                 spill_store,
-                live_tool_output.clone(),
+                live_output.clone(),
                 presentation,
                 if read_loop {
                     shell::CommandGuard::GitInventory
@@ -5749,7 +5749,7 @@ async fn execute_authorized_tool(
                         permission_gate,
                         tool_offload,
                         spill_store,
-                        live_tool_output.clone(),
+                        live_output.clone(),
                         smart_harness,
                         presentation,
                         command_budget,
@@ -5833,7 +5833,7 @@ async fn execute_authorized_tool(
                         &mut permission_gate,
                         tool_offload,
                         spill_store,
-                        live_tool_output.clone(),
+                        live_output.clone(),
                         presentation,
                         command_budget,
                     )
@@ -6734,13 +6734,13 @@ async fn execute_authorized_tool(
             // any moment). The live frame shows DISCOVERY order (presentation
             // only); the canonical listing below stays ordered/truncated by
             // `finalize_find` — the authoritative envelope is unchanged.
-            let mut live = LiveOutputSession::start(live_tool_output.clone());
+            let mut live = LiveOutputSession::start(live_output.clone());
             let relay = live.as_ref().map(LiveOutputSession::relay);
             let on_hit = |line: &str| {
                 if let Some(relay) = &relay {
                     let mut chunk = line.as_bytes().to_vec();
                     chunk.push(b'\n');
-                    relay.write(crate::agentic::ToolOutputStream::Stdout, &chunk);
+                    relay.write(crate::agentic::LiveOutputStream::Stdout, &chunk);
                 }
             };
             let walked = find_walk(
