@@ -303,19 +303,17 @@ This boundary covers supported native `git commit` invocations, including
 ordinary compositions. Directory authority also permits changing `.git`
 with other programs. This implementation does **not** claim those arbitrary
 writes, dynamically invoked descendant Git, or arbitrary aliases are brokered
-commits. It does not establish complete Git mutation parity. **On macOS, native
-commits are refused.** agent-bridle refuses a brokered command there until it can
-attribute each broker message to its sender (agent-bridle#591), so Brush, the brokered worker spawn
-and the broker server each fail closed, and the macOS fixtures assert that
-refusal. The authenticated helper transport is unavailable on native Windows,
-whose implementation remains a parity requirement.
+commits. It does not establish complete Git mutation parity. On Linux and
+macOS, approved native commits require an authenticated broker. Without a
+commit policy, Newt refuses the commit. The authenticated helper transport
+is unavailable on native Windows.
 
-The native acceptance fixture runs on Linux. It checks the Knowledge compound,
+The native acceptance fixture runs on Linux and macOS. It checks the Knowledge compound,
 literal `-m --`, refusal to publish when signing is disabled, preserved author intent,
 repository-hook attempts to unlink a protected helper or inherit its endpoint,
-refusal of unprotectable global write scope, the existing default-branch policy,
-relative hook paths, and `post-index-change`. Its absolute Apple Git shim check
-returns with the macOS broker.
+bounded writes for sessions with global write access, the default-branch policy,
+relative hook paths, and `post-index-change`. On macOS it also checks that
+`/usr/bin/git` selects the approved Git executable and publishes the commit.
 Default-branch decisions share the embedded adapter's canonical rule; native
 repository observations use the admitted read scope. Each prepared command
 freezes its contributor cursor. The session observes confirmed native commits
@@ -390,3 +388,5 @@ store or custom digest scheme. Git retains its native content-addressed commit
 history and reflogs. Failed/aborted preparations do not mutate contributor
 history; confirmed commits use the existing ledger lifecycle. A crate move is
 reversible in version control and does not rewrite existing session history.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:20 EST | Date: 2026-12-27
