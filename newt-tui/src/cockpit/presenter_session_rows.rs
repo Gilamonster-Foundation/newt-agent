@@ -124,7 +124,7 @@ impl<W: Write> Screen<W> {
             .block_h
             .saturating_sub(height)
             .max(self.status_rows + 1);
-        self.write_rows(rows)
+        self.write_rows(rows, TranscriptWrite::Restore)
     }
 }
 
@@ -276,7 +276,7 @@ impl<W: Write> Screen<W> {
         self.rebuild_term()?;
         #[cfg(feature = "live-spill")]
         if !pending.is_empty() {
-            self.write_rows(pending)?;
+            self.write_rows(pending, TranscriptWrite::Append)?;
         }
         Ok(())
     }
@@ -444,3 +444,5 @@ mod tests {
         assert!(tall.ends_with("\x1b[1;1H"));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:36 EST | Date: 2026-12-27

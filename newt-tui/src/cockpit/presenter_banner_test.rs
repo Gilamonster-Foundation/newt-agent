@@ -28,6 +28,74 @@ fn inline_approval_restores_the_visible_transcript() {
     assert!(!output.contains("T25"), "duplicated native history");
 }
 
+/// #3834. Opening and closing a second approval both redraw the same
+/// stop notice. Only committing a second result can add it to history.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn one_stop_remains_one_history_row_across_another_approval() {
+    const STOP: &str =
+        ">  shepherd: stopped at step-1 after 0 step(s) landed; handing it to the planner.";
+    let (mut screen, log) = screen_with_block(189, 54, 51, 3, &[], (0, 52));
+    screen.anchor_footer = true;
+    screen
+        .tail
+        .extend((0..51).map(|i| format!("T{i:02}").into_bytes()));
+    screen.insert_rows(vec![STOP.as_bytes().to_vec()]).unwrap();
+    let once = screen.tail.clone();
+    assert_eq!(log.text().matches(STOP).count(), 1);
+    let panel = screen.reserve_modal_rows(19).unwrap();
+    assert_eq!(panel.redraw_from, Some(0));
+    assert_eq!(log.text().matches(STOP).count(), 2);
+    assert_eq!(screen.tail, once);
+    screen.release_modal(&panel).unwrap();
+    screen.tty.release().unwrap();
+    assert_eq!(log.text().matches(STOP).count(), 3);
+    assert_eq!(screen.tail, once);
+    assert_eq!(
+        screen
+            .tail
+            .iter()
+            .filter(|row| row.as_slice() == STOP.as_bytes())
+            .count(),
+        1
+    );
+}
+
+/// #3834. A growing editor borrowed three rows before the second
+/// approval. Returning the middle row looked like another stop result.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_covered_stop_is_repainted_in_place_before_the_next_approval() {
+    const STOP: &str = ">  shepherd: stopped";
+    let (mut screen, log) = screen_with_block(189, 54, 49, 5, &[], (0, 52));
+    screen.anchor_footer = true;
+    let rows = ["before", STOP, "after"].map(|s| s.as_bytes().to_vec());
+    screen.insert_rows(rows.to_vec()).unwrap();
+    screen.relayout(28, 1).unwrap();
+    assert_eq!(screen.covered, rows);
+    let start = log.text().len();
+    let panel = screen.reserve_modal_rows(19).unwrap();
+    let output = log.text();
+    let restored = &output[start..];
+    assert!(
+        restored.contains(&format!("\x1b[27;1H\x1b[2K{STOP}")),
+        "{restored:?}"
+    );
+    assert!(!restored.contains('\n'), "a repaint must not scroll");
+    assert!(screen.covered.is_empty());
+    assert_eq!(screen.tail, rows);
+    screen.release_modal(&panel).unwrap();
+    screen.insert_rows(vec![STOP.as_bytes().to_vec()]).unwrap();
+    assert_eq!(
+        screen
+            .tail
+            .iter()
+            .filter(|r| r.as_slice() == STOP.as_bytes())
+            .count(),
+        2
+    );
+}
+
 /// A previous shell owns the rows above this short suffix. A small
 /// approval fits, but a tall one has to leave those bytes to the terminal.
 #[test]
@@ -477,4 +545,4 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     assert_eq!(transcript_rows(&all).len(), 32);
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:13 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:36 EST | Date: 2026-12-27
