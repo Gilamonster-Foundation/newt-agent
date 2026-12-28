@@ -4065,6 +4065,7 @@ fn session_body(
         }
         budget
     };
+    let mut session_caveats = crate::caveats_panel::SessionCaveats::default();
     let mut smart_sessions = smart_sessions::Sessions::new(smart_startup_caveats);
     let mut memory = {
         let mut mgr = newt_core::MemoryManager::new();
@@ -5460,7 +5461,7 @@ fn session_body(
             surface.set_runtime_context(view);
             // #2932: the tool profile rides the same refresh, from the same
             // resolved config the turn will read its catalog from.
-            surface.set_tool_policy(cfg.tool_exposure().status_label());
+            surface.set_tool_policy(session_caveats.label(cfg.tool_exposure().status_label()));
             surface.set_background_jobs(
                 nav_warmup
                     .as_ref()
@@ -5659,8 +5660,13 @@ fn session_body(
                                     "{}", workspace_settings.unavailable.as_deref().unwrap_or("workspace settings were not protected at startup"));
                                 let recalled = permission_state.recalled_caveats(cap.caveats(), cap.delegation().map(|d| d.caveats()))?;
                                 let posture = newt_policy::posture::active_posture();
-                                let active = operating_mode_caveats(cfg.tool_exposure().read_only, active_operating_mode,
-                                    conversation_mode_states.plan.is_active(), effective_caveats(&recalled, posture.as_ref()));
+                                let active = operating_mode_caveats(
+                                    cfg.tool_exposure().read_only,
+                                    active_operating_mode,
+                                    conversation_mode_states.plan.is_active(),
+                                    meet_persona_caveats(effective_caveats(&recalled, posture.as_ref()), active_persona.as_ref()),
+                                );
+                                let (active, _) = session_caveats.for_turn(workspace, &cfg, active);
                                 let permissions = resolve_tui(&cfg).map(|tui| tui.permissions).unwrap_or_default();
                                 let mut additional = vec![
                                     "Explicit launch grants and separate permanent approvals are independent of saved profiles.".to_owned(),
@@ -6627,6 +6633,7 @@ fn session_body(
                             if matches!(cmd, crate::devops::Command::Watch(_)) {
                                 anyhow::ensure!(
                                     newt_core::ExposureSettings::from(cfg.tool_exposure())
+                                        .with_project(session_caveats.bind(workspace, &cfg))
                                         .operator_visible("devops_pane"),
                                     "The current tool profile disables pane sharing."
                                 );
@@ -7506,7 +7513,8 @@ fn session_body(
                         announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
                         (intake, style)
                     };
-                    let session_catalog = |caveats: Option<&newt_core::Caveats>,
+                    let session_catalog = |project,
+                                           caveats: Option<&newt_core::Caveats>,
                                            plan_active,
                                            disposition,
                                            include_lead: bool,
@@ -7517,6 +7525,7 @@ fn session_body(
                         // presence flag read from the same session state that
                         // fills the turn's `ChatCtx`.
                         let mut exposure = newt_core::ExposureSettings::from(cfg.tool_exposure())
+                            .with_project(project)
                             .for_operating_mode(active_operating_mode)
                             .with_runbook(active_operating_mode, &cfg.runbook());
                         if let Some(caveats) = caveats {
@@ -7533,7 +7542,7 @@ fn session_body(
                             inf_kind,
                         );
                         let semantic = crate::turn_system::session_semantic_config(&cfg);
-                        let tools = newt_core::agentic::tool_set::exposed_tool_set(
+                        let tools = newt_core::agentic::tool_set::preview_tool_set(
                             &newt_core::agentic::tool_set::ToolSetInputs {
                                 mcp: &mcp,
                                 advertise: newt_core::agentic::tool_set::Advertise {
@@ -7570,6 +7579,7 @@ fn session_body(
                                     .unwrap_or_default(),
                                 openai_compatible: inf_kind == newt_core::BackendKind::Openai,
                             },
+                            smart_config.as_ref().map(|cfg| &cfg.adjudication),
                         );
                         (exposure, tools)
                     };
@@ -7592,6 +7602,8 @@ fn session_body(
                                 newt_policy::posture::active_posture().as_ref(),
                                 plan_active,
                             );
+                            let (caveats, project) =
+                                session_caveats.for_turn(workspace, &cfg, caveats);
                             let smart = session_smart_harness(
                                 &mut smart_sessions,
                                 smart_config.as_ref(),
@@ -7604,6 +7616,7 @@ fn session_body(
                             .map_err(|e| e.to_string())?;
                             let (intake, _) = next_intake(plan_active);
                             let (_, catalog) = session_catalog(
+                                project,
                                 None,
                                 plan_active,
                                 intake.disposition(),
@@ -7778,6 +7791,7 @@ fn session_body(
                                 .and_then(|recalled| {
                                     let plan_active = conversation_mode_states.plan.is_active();
                                     let caveats = session_limits(&cfg, &recalled, posture.as_ref(), plan_active);
+                                    let (caveats, project) = session_caveats.for_turn(workspace, &cfg, caveats);
                                     let (intake, style) = next_intake(plan_active);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
@@ -7811,24 +7825,40 @@ fn session_body(
                                                 .and_then(|p| p.profile.personality),
                                         )
                                         .prompt_block();
+                                    let (exposure, tools) = session_catalog(project, Some(&caveats), plan_active, disposition, true, None);
+                                    let preview_sink = newt_core::agentic::request_report::ReportSink::new();
+                                    let scoped_system = (exposure.project.is_some() && !matches!(last_override, Ok(Some(_)))).then(|| {
+                                        crate::assemble_session_prompt(
+                                            workspace,
+                                            &memory,
+                                            active_persona.as_ref(),
+                                            &active_conversation_id,
+                                            &cfg,
+                                            Some(&preview_sink),
+                                            Some(&exposure),
+                                        )
+                                    });
                                     let turn = crate::turn_system::assemble_turn_system(
                                         &crate::turn_system::TurnSystemParts {
                                             ws_state: &ws_state,
                                             session_cwd: &session_cwd,
                                             runtime: &runtime_ctx,
                             components: &turn_components,
-                                            system: &system,
+                                            system: scoped_system.as_deref().unwrap_or(&system),
                                             session_controls: &controls,
                                             communication_style: &communication_style,
                                             is_clarification_answer: false,
                                             decision_notes: "",
                                         },
                                     );
-                                    let (exposure, tools) = session_catalog(Some(&caveats), plan_active, disposition, true, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
-                                    let mut notes = report_sink.snapshot_notes();
+                                    let mut notes = if scoped_system.is_some() {
+                                        preview_sink.snapshot_notes()
+                                    } else {
+                                        report_sink.snapshot_notes()
+                                    };
                                     for n in turn.notes {
                                         notes.retain(|k| k.label != n.label);
                                         notes.push(n);
@@ -7850,8 +7880,8 @@ fn session_body(
                                         notes,
                                         omitted: "the per-turn head blocks (working memory, \
                                             code evidence, experience, plan); the harness's \
-                                            observed-report system text; smart-harness tool \
-                                            changes. The active-prompt card uses placeholder \
+                                            observed-report system text. SmartHarness checks \
+                                            the conversation when sending. The active-prompt card uses placeholder \
                                             prompt addresses and a stand-in action-shaped task, \
                                             and the tool budget is the last turn's. Anthropic and \
                                             Responses join system messages on the wire; they are \
@@ -9241,6 +9271,42 @@ fn session_body(
                     // (Shared by the psyche panel gate here and the backend
                     // panel gate below, #1667.)
                     let panel_tokens: Vec<&str> = slash_body.split_whitespace().collect();
+                    #[cfg(feature = "rich-tui")]
+                    macro_rules! manage_caveats {
+                        () => {{
+                            let window = surface.open_panel(
+                                PanelMode::Inline(crate::tools_panel::height()),
+                            );
+                            let status = match session_caveats.edit(window) {
+                                Ok(true) => session_caveats.describe(workspace, &cfg),
+                                Ok(false) => "Caveats unchanged.".to_owned(),
+                                Err(error) => format!(
+                                    "Caveats unavailable ({error}). Use /settings caveats developer or review."
+                                ),
+                            };
+                            print_newt(&status, color, verbose);
+                        }};
+                    }
+                    if let ["settings", "caveats", rest @ ..] = panel_tokens.as_slice() {
+                        #[cfg(feature = "rich-tui")]
+                        if rest.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                            manage_caveats!();
+                            surface.save_history();
+                            println!();
+                            continue;
+                        }
+                        match session_caveats.change(rest) {
+                            Ok(()) => print_newt(
+                                &session_caveats.describe(workspace, &cfg),
+                                color,
+                                verbose,
+                            ),
+                            Err(reason) => print_newt(reason, color, verbose),
+                        }
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     // #2938: `/settings system-prompt edit` needs the terminal
                     // (the editor) and the live system prompt, so it is the
                     // session's, ahead of the typed form (which refuses it).
@@ -9322,11 +9388,21 @@ fn session_body(
                     #[cfg(feature = "rich-tui")]
                     macro_rules! manage_tools {
                         () => {{
-                            let window =
-                                surface.open_panel(PanelMode::Inline(crate::tools_panel::height()));
                             let mut panel =
                                 crate::tools_panel::ToolsPanel::new(&cfg.tool_exposure());
-                            match crate::tools_panel::run(&mut panel, window) {
+                            let choice = crate::tools_panel::run(&mut panel, |draft| {
+                                let height = crate::tools_panel::height();
+                                // Release the checklist's terminal before opening the picker.
+                                {
+                                    let window = surface.open_panel(PanelMode::Inline(height));
+                                    crate::panel::drive(draft, height, window.as_ref())?;
+                                }
+                                if draft.caveats_requested {
+                                    manage_caveats!();
+                                }
+                                Ok(())
+                            });
+                            match choice {
                                 Ok(Some(choice)) => {
                                     let writes = choice
                                         .tools
@@ -9347,8 +9423,11 @@ fn session_body(
                                         }
                                     }
                                     reresolve(&mut cfg, color, verbose);
-                                    surface.set_tool_policy(cfg.tool_exposure().status_label());
+                                    surface.set_tool_policy(
+                                        session_caveats.label(cfg.tool_exposure().status_label()),
+                                    );
                                 }
+                                Ok(None) if panel.caveats_requested => {}
                                 Ok(None) => print_newt("tools: cancelled", color, verbose),
                                 Err(error) => print_newt(
                                     &format!(
@@ -11121,6 +11200,8 @@ fn session_body(
                             active_persona.as_ref(),
                         ),
                     );
+                    let (turn_caveats, turn_project) =
+                        session_caveats.for_turn(workspace, &cfg, turn_caveats);
                     // #2937: name each piece so the request report can attribute it (TUI preview: #2959).
                     refresh_prompt_override!();
                     let turn_components = cfg.prompt_components().unwrap_or_default();
@@ -11149,13 +11230,31 @@ fn session_body(
                     // on every accepted turn. Never bake style into the frozen
                     // system/history: switching or clearing a persona must not
                     // leave an old block behind. Unspecified style adds no bytes.
+                    // A project preset applies to the generated guidance and the wire
+                    // catalog together. Leave a verbatim operator prompt untouched.
+                    let turn_exposure = newt_core::ExposureSettings::from(cfg.tool_exposure())
+                        .with_project(turn_project)
+                        .for_operating_mode(active_operating_mode);
+                    let scoped_system = (turn_exposure.project.is_some()
+                        && !matches!(last_override, Ok(Some(_))))
+                    .then(|| {
+                        crate::assemble_session_prompt(
+                            workspace,
+                            &memory,
+                            active_persona.as_ref(),
+                            &active_conversation_id,
+                            &cfg,
+                            Some(&report_sink),
+                            Some(&turn_exposure),
+                        )
+                    });
                     let assembled = crate::turn_system::assemble_turn_system(
                         &crate::turn_system::TurnSystemParts {
                             ws_state: &ws_state,
                             session_cwd: &session_cwd,
                             runtime: &runtime_ctx,
                             components: &turn_components,
-                            system: &system,
+                            system: scoped_system.as_deref().unwrap_or(&system),
                             session_controls: &session_controls,
                             communication_style: &communication_style,
                             is_clarification_answer,
@@ -11952,8 +12051,8 @@ fn session_body(
                                             // `[prompt] components`: `card` off (config load
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
-                                            ..newt_core::ExposureSettings::from(cfg.tool_exposure())
-                                                .for_operating_mode(active_operating_mode)
+                                            ..turn_exposure
+                                                .clone()
                                                 .with_runbook(active_operating_mode, &runbook)
                                                 .with_operator_tools(
                                                     workspace,
@@ -13095,4 +13194,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:15 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27

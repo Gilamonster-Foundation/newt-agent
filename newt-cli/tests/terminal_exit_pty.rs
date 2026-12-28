@@ -419,6 +419,54 @@ async fn wait_for_exit(
     None
 }
 
+/// #2960. The active workspace panel used to show the launcher's writable
+/// workspace and commands even after the operator switched to Review.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn workspace_shows_the_review_preset_without_changing_the_next_launch() {
+    let (_server, root, config) = provider_fixture().await;
+    let writable = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("preset = \"read_only\"", "preset = \"workspace_dev\"");
+    std::fs::write(&config, &writable).unwrap();
+    // Keep the protected operator settings outside the writable project.
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let pty = Pty::open();
+    pty.resize(70, 170);
+    let child = terminal_command(Surface::Lean, root.path(), &config, &pty)
+        .current_dir(project)
+        .env("NEWT_NO_PROMPT_FOR_PERMISSIONS", "1")
+        .args(["--plain", "--ephemeral"])
+        .spawn()
+        .unwrap();
+    let started = pty.wait_for_screen(LEAN_READY, BUDGET);
+    if started {
+        pty.type_in("/settings caveats review\r");
+    }
+    let switched = started && pty.wait_for_screen_after("Preset ID", LEAN_READY, BUDGET);
+    if switched {
+        pty.type_in("/workspace\r");
+    }
+    let ready = switched && pty.wait_for_screen_after("Active this session:", "Cancel", BUDGET);
+    if ready {
+        pty.type_in("0\r");
+    }
+    let cancelled =
+        ready && pty.wait_for_screen_after("Workspace settings cancelled", LEAN_READY, BUDGET);
+    if cancelled {
+        pty.type_in("/exit\r");
+    }
+    let status = wait_for_exit(child, cancelled).await;
+    let screen = pty.screen_when_finished(status.is_some());
+    assert!(status.is_some_and(|s| s.success()), "{screen}");
+    let (_, panel) = screen.split_once("Active this session:").unwrap();
+    let (active, _) = panel.split_once("Selected workspace:").unwrap();
+    assert!(active.contains("Write: None."), "{active}");
+    assert!(active.contains("Commands: none"), "{active}");
+    assert_eq!(std::fs::read_to_string(config).unwrap(), writable);
+}
+
 /// Ground the startup gate with real MCP discovery. Even a skipped server
 /// ended the interruptible turn early, leaving the prompt disabled forever.
 #[cfg(feature = "rich-tui")]
@@ -764,4 +812,4 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:07 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 00:05 EST | Date: 2026-12-28

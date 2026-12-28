@@ -49,6 +49,17 @@ pub struct ToolSetInputs<'a> {
 
 /// The exposed catalog plus the schemas held back for promotion.
 pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
+    derive_catalog(i, None)
+}
+
+fn derive_catalog(
+    i: &ToolSetInputs<'_>,
+    admitted: Option<&smart_harness::AdjudicationSettings>,
+) -> (Value, HiddenTools) {
+    let smart = i
+        .smart_harness
+        .map(smart_harness::SmartHarness::settings)
+        .or(admitted);
     let a = &i.advertise;
     let mut tools = merged_tool_definitions(
         i.mcp,
@@ -76,7 +87,7 @@ pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
     let tools = filter_advertised_tools(tools, i.persona_tools);
     // The dispatcher judges calls under the same disposition (#3384).
     let tools = filter_tools_for_disposition(
-        smart_harness::advertise(tools, i.smart_harness),
+        smart_harness::advertise(tools, smart),
         effective_disposition(i.disposition, a.plan_mode_active),
     );
     // #TEC Pass 1: clip to the operator's filters and the live budget.
@@ -98,6 +109,14 @@ pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
 /// What the next request would advertise, for previews.
 pub fn exposed_tool_set(i: &ToolSetInputs<'_>) -> Value {
     derive_tool_set(i).0
+}
+
+/// Preview the admitted settings without opening a SmartHarness conversation.
+pub fn preview_tool_set(
+    i: &ToolSetInputs<'_>,
+    admitted: Option<&smart_harness::AdjudicationSettings>,
+) -> Value {
+    derive_catalog(i, admitted).0
 }
 
 #[cfg(test)]
@@ -280,4 +299,4 @@ mod tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:42 EST | Date: 2026-12-26
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27

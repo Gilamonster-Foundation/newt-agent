@@ -119,13 +119,17 @@ impl ExposureSettings {
     }
 
     pub(super) fn scope_catalog(&self, defs: &mut Value) {
-        if let (Some(policy), Some(arr)) = (&self.member_grant, defs.as_array_mut()) {
-            for def in arr {
+        if self.project.is_none() && self.member_grant.is_none() && self.member_writes.is_none() {
+            return;
+        }
+        for def in defs.as_array_mut().into_iter().flatten() {
+            if let Some(scope) = &self.project {
+                scope.shape(def);
+            }
+            if let Some(policy) = &self.member_grant {
                 policy.shape(def);
             }
-        }
-        if let (Some(files), Some(arr)) = (&self.member_writes, defs.as_array_mut()) {
-            for def in arr {
+            if let Some(files) = &self.member_writes {
                 files.apply(def);
             }
         }
@@ -150,4 +154,4 @@ impl HiddenTools {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 11:56 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
