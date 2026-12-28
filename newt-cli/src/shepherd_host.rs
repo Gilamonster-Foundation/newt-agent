@@ -39,6 +39,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
 use crate::flock_workspace::{flock_normalize_commands, worktree_id, WorktreeWorkspace};
 mod checkout;
+mod context;
 mod flock;
 use checkout::plan_checkout;
 pub use flock::FlockHost;
@@ -167,7 +168,11 @@ impl WorktreeHost {
                 None => command.env_remove(name),
             };
         }
+        if seat.recording.is_some() {
+            command.arg("--member-context").stdout(Stdio::piped());
+        }
         let mut child = command.spawn()?;
+        let mut context = context::receive(child.stdout.take());
         let stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
         let mut process = Spawned {
             lifeline: child.stdin.take(),
@@ -176,6 +181,9 @@ impl WorktreeHost {
         };
         let (ended_early, heard) = supervise(stderr, &mut process, member, self.deadline).await;
         let trace = std::fs::read_to_string(&files.trace).unwrap_or_default();
+        if let Some(history) = seat.recording {
+            context::collect(&mut context, history, seat.workspace, seat.role, &trace).await;
+        }
         let status = process
             .status
             .map_or("no exit status".to_string(), |status| status.to_string());
