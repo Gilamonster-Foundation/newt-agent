@@ -19,6 +19,80 @@ fn setup() -> (Session, Arc<newt_core::SessionStepLedger>) {
 }
 
 #[test]
+fn drafting_never_flashes_new_steps_in_the_progress_panel() {
+    use newt_core::agentic::{PlanModeControl, PromptDisposition};
+    let (mut s, ledger) = setup();
+    let mode = crate::PlanModeState::default();
+    s.signal(Signal::Plan(plan::reader(ledger.clone()).watch(&mode)));
+    for disposition in [PromptDisposition::Plan, PromptDisposition::Act] {
+        mode.begin_plan_display(disposition);
+        if disposition == PromptDisposition::Act {
+            mode.set_plan_mode(true).unwrap();
+        }
+        ledger.set_plan(&["draft".into(), "test".into()]);
+        // Repaint while the model is still writing the explanation.
+        s.measure(68, 24, 3);
+        assert!(s.ui.region(PLAN).is_none());
+        assert!(s.plan.progress.is_none());
+        assert_eq!(s.pending_plan().unwrap().len(), 2);
+        let mount = ledger.display_plan().0;
+        s.signal(Signal::ProposedPlan(mount));
+        s.signal(Signal::ApprovedPlan(mount));
+        s.measure(68, 24, 3);
+        assert!(s.ui.region(PLAN).is_some());
+        mode.clear();
+    }
+}
+
+#[test]
+fn proposed_steps_belong_to_review_until_this_plan_is_approved() {
+    let (mut s, ledger) = setup();
+    ledger.set_plan(&["read *literally*".into(), "write\x1b[2J".into()]);
+    let mount = ledger.display_plan().0;
+    s.measure(68, 24, 3);
+    assert!(event(&mut s, KeyCode::F(7)));
+    s.signal(Signal::ProposedPlan(mount));
+    s.measure(68, 24, 3);
+    assert_eq!(s.ui.focused(), Some(PROMPT));
+    assert!(s.ui.region(PLAN).is_none());
+    assert!(s.plan.progress.is_none());
+    let rows = s.pending_plan().unwrap();
+    assert!(rows[0].contains("read *literally*"));
+    assert!(!rows[1].contains('\x1b'));
+    // Closing a question (including discussion, decline or Escape) is
+    // independent of the verdict the chat loop eventually receives.
+    s.window_opened();
+    s.window_closed();
+    s.measure(68, 24, 3);
+    assert!(s.ui.region(PLAN).is_none());
+    s.signal(Signal::ApprovedPlan(mount));
+    s.measure(68, 24, 3);
+    assert!(s.pending_plan().is_none());
+    assert!(s.ui.region(PLAN).is_some());
+    ledger.advance();
+    s.measure(68, 24, 3);
+    assert_eq!(s.plan.progress.as_deref(), Some("1 of 2 steps done"));
+    // Identical text in a replacement plan is still a fresh proposal.
+    ledger.set_plan(&["read *literally*".into(), "write\x1b[2J".into()]);
+    s.signal(Signal::ProposedPlan(ledger.display_plan().0));
+    s.signal(Signal::ApprovedPlan(mount));
+    s.measure(68, 24, 3);
+    assert!(s.ui.region(PLAN).is_none());
+    ledger.set_plan(&["ordinary scheduled work".into()]);
+    s.measure(68, 24, 3);
+    assert!(s.pending_plan().is_none());
+    assert!(s.ui.region(PLAN).is_some());
+    // Abandon clears the ledger instead of releasing the proposal.
+    s.signal(Signal::ProposedPlan(ledger.display_plan().0));
+    s.measure(68, 24, 3);
+    ledger.clear();
+    s.measure(68, 24, 3);
+    assert!(s.pending_plan().is_none());
+    assert!(s.plan.progress.is_none() && s.plan.rows.is_empty());
+    assert!(s.ui.region(PLAN).is_none());
+}
+
+#[test]
 fn a_plan_can_finish_while_pinned_then_be_dismissed() {
     let (mut s, ledger) = setup();
     assert!(s.ui.region(PLAN).is_none());

@@ -584,7 +584,16 @@ retained text, **Left** restores its preview and the page keys scroll.
 Short messages keep their line breaks and spacing. Change the limit under `[tui]` with
 `prompt_preview_rows = 5`, or use `0` to show all rows.
 
-**F7** visits the plan above the draft when there is one. Its fold and
+While a plan awaits approval, its steps appear inside **Decision required**.
+Use **PgUp/PgDn** or the wheel there to read the steps. The response buttons
+stay in place. In a Framed session, scroll over the transcript above the
+decision or use **Shift+PgUp/PgDn** to read the longer explanation.
+**F6** folds the decision to give more space to the transcript.
+Only approval releases those steps to the progress panel above the draft.
+**No** and **Discuss** keep the proposal available for revision. **Abandon**
+clears the steps and their saved progress. The explanation stays in history.
+
+**F7** visits the progress panel when there is one. Its fold and
 scroll position are independent of history. A completed plan becomes one
 summary unless you kept it open. Use **Delete** there to dismiss it.
 Replacement or removal returns focus to the enclosing view. **Esc** backs

@@ -840,6 +840,8 @@ struct PlanApprovalSeed<'a> {
 /// lives in [`run_plan_approval`] so a scripted gate can drive it end to end.
 #[derive(Debug, Default)]
 struct PlanApprovalEffects {
+    /// Release the reviewed steps to the progress panel only on approval.
+    approved: bool,
     /// The one turn that runs next without the operator typing — at most one,
     /// only on approval or a discussion answer.
     queued: Option<PendingPlanTurn>,
@@ -1445,6 +1447,7 @@ fn run_plan_approval_with(
                 effects.notice = format!("plan approval: {error}");
                 return effects;
             }
+            effects.approved = true;
             effects.shepherd = parent.map(|parent| Box::new(parent.clone()));
             effects.notice = if auto_approve {
                 "plan auto-approved under /mode full-auto — handing its steps to members."
@@ -1458,6 +1461,7 @@ fn run_plan_approval_with(
                 effects.notice = format!("plan approval: {error}");
                 return effects;
             }
+            effects.approved = true;
             effects.switch_to_dev = entry == PlanEntry::OperatorSelected;
             // Seed the implementation turn: the operator types nothing.
             // Harness-authored, so it carries its own origin, and the
@@ -4235,7 +4239,8 @@ fn session_body(
     let step_ledger = step_owner.as_ref();
     #[cfg(all(unix, feature = "rich-tui"))]
     startup(crate::cockpit::session::Signal::Plan(
-        crate::cockpit::session::plan::reader(step_owner.clone()),
+        crate::cockpit::session::plan::reader(step_owner.clone())
+            .watch(&conversation_mode_states.plan),
     ));
     // #1662: `lifecycle_session` (minted above) replaced
     // `SystemTime::now().as_secs()`, so two Newts launched in the same second —
@@ -4728,6 +4733,12 @@ fn session_body(
             let ledger_now: &newt_core::PlanSnapshot = $ledger_now;
             let ledger_plan: Option<&str> = $ledger_plan;
             let member_caveats = $member_caveats;
+            #[cfg(all(unix, feature = "rich-tui"))]
+            let mount = {
+                let mount = step_ledger.display_plan().0;
+                startup(crate::cockpit::session::Signal::ProposedPlan(mount));
+                mount
+            };
             // Members landed part of this plan on a
             // branch: what is left goes to members
             // too, however little it is.
@@ -4847,6 +4858,16 @@ fn session_body(
                 },
                 member_caveats,
             );
+            #[cfg(all(unix, feature = "rich-tui"))]
+            if effects.approved {
+                // A shepherded plan can remain clamped while members run.
+                // Even automatic approval can precede the first repaint.
+                conversation_mode_states
+                    .plan
+                    .drafting
+                    .store(false, std::sync::atomic::Ordering::Release);
+                startup(crate::cockpit::session::Signal::ApprovedPlan(mount));
+            }
             if let Some(start) = start {
                 pending_shepherd = Some(start);
             }
@@ -11179,6 +11200,10 @@ fn session_body(
                     // Step 26.3/26.4: resolve the per-turn feature set once (used
                     // for the <state> injection here and the ChatCtx fields below).
                     let turn_disposition = prompt_intake.disposition();
+                    #[cfg(all(unix, feature = "rich-tui"))]
+                    conversation_mode_states
+                        .plan
+                        .begin_plan_display(turn_disposition);
                     // Plan-before-act: what the ledger held before this turn,
                     // so the turn-end hook can tell a plan set now from one
                     // carried over.

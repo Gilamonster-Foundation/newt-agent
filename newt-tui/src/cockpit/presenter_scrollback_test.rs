@@ -344,6 +344,38 @@ fn a_short_command_keeps_earlier_disclosures_clickable() {
     }
 }
 
+/// A hosted review lends only the rows above its top to history.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn the_history_rail_can_move_while_the_decision_keeps_its_keys_and_rows() {
+    use crossterm::event::{KeyEvent, MouseEvent};
+    let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+    s.tail
+        .extend((1..=32).map(|n| format!("T{n:02}").into_bytes()));
+    s.scrollback.active = true;
+    s.scrollback.lent = 12;
+    s.read_page(2, 79);
+    let wheel = |row| {
+        Event::Mouse(MouseEvent {
+            column: 10,
+            row,
+            kind: MouseEventKind::ScrollUp,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let page = |modifiers| Event::Key(KeyEvent::new(KeyCode::PageDown, modifiers));
+    assert!(!s.review_scroll(&wheel(9)).unwrap());
+    assert!(!s.review_scroll(&wheel(1)).unwrap());
+    assert!(!s.review_scroll(&page(KeyModifiers::NONE)).unwrap());
+    assert!(s.review_scroll(&wheel(8)).unwrap());
+    assert_eq!(s.scrollback.page.last().unwrap().1, b"T29");
+    assert!(log.text().contains("T29"));
+    assert!(!log.text().contains("\x1b[10;1H"), "overwrote the decision");
+    assert!(s.review_scroll(&page(KeyModifiers::SHIFT)).unwrap());
+    assert_eq!(s.scrollback.page.last().unwrap().1, b"T32");
+    assert!(!s.scrollback.reading());
+}
+
 /// A long pinned conversation used to cover the real output of !date
 /// with an older page as soon as the child returned the terminal.
 #[test]

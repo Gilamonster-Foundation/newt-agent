@@ -45,6 +45,81 @@ fn render(input: &mut ModalInput, window: &mut Window<'_>, width: u16, height: u
         .collect()
 }
 
+/// Keep the authored checklist out of the actual offer and answer log.
+/// The body and inspector should show literal text even if it looks like
+/// Markdown, and scrolling should never move or submit the selected choice.
+#[cfg(unix)]
+#[test]
+fn review_keeps_plan_steps_literal_and_choices_stationary() {
+    let _defaults = crate::modal::window::default_choice_fixture();
+    let question = "Edit only approved files\nHost checks\nApprove the work?";
+    let form = crate::permissions::choice_form(question, newt_core::agentic::PLAN_APPROVAL_CHOICES);
+    let other =
+        crate::permissions::choice_form(question, &newt_policy::permissions::PUBLICATION_CHOICES);
+    let mut steps = vec![" [>] read **literal** | path".to_string()];
+    steps.extend((2..=60).map(|n| format!(" [ ] verify phase {n}")));
+    assert!(plan_review(&other, &steps).is_none());
+    let display = plan_review(&form, &steps).unwrap();
+    assert_eq!(form.definition.markdown, question);
+    assert_eq!(
+        form.definition.note.as_deref(),
+        Some(newt_core::tty::MODAL_CONTROL_HINT)
+    );
+    assert_eq!(display.definition.controls, form.definition.controls);
+    assert_eq!(display.default_choice(), form.default_choice());
+    let mut input = ModalInput::new(&display);
+    input.resizable = true;
+    let mut layouts = Layouts::for_input(&input);
+    let windows = layouts.open();
+    let mut window = windows.active(&input);
+    let height = requested_rows(&display, (102, 57));
+    assert!(height <= 29);
+    let first = render(&mut input, &mut window, 102, height);
+    let text = first.join("\n");
+    for expected in [
+        "Host checks",
+        "Approve the work?",
+        "Plan · 60 steps",
+        "**literal** | path",
+        "PgUp/PgDn",
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
+    assert!(!text.contains("Shift+PgUp"), "no history reader here");
+    let arrows = if input.button_rows > 1 {
+        "↑↓"
+    } else {
+        "←→"
+    };
+    assert!(text.contains(arrows), "{text}");
+    assert!(input.inspection_text.contains("verify phase 60"));
+    let first_button = usize::from(window.area().bottom() - 1 - input.button_rows);
+    let at = window.area();
+    let selected = input.selection();
+    assert_eq!(
+        input.window_event(
+            pointer(MouseEventKind::ScrollDown, at.x + 3, at.y + 3),
+            &mut window
+        ),
+        None
+    );
+    assert!(input.scroll > 0);
+    for _ in 0..20 {
+        assert_eq!(
+            input.window_event(key(KeyCode::PageDown), &mut window),
+            None
+        );
+    }
+    let last = render(&mut input, &mut window, 102, height);
+    assert!(last.join("\n").contains("verify phase 60"), "{last:?}");
+    assert_eq!(input.selection(), selected);
+    assert_eq!(first[first_button..], last[first_button..]);
+    assert_eq!(
+        input.window_event(key(KeyCode::Enter), &mut window),
+        Some(PromptLine::Line("yes".into()))
+    );
+}
+
 /// A four-way interpreter prompt in a 102 by 57 pane used six body
 /// rows and repeated the clipped footer choices inside the scroller.
 #[test]

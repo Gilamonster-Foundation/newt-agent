@@ -31,10 +31,10 @@
 // permitted shape is a transient `Viewport::Inline` region — the
 // `config_panel` / #416 precedent, "TTY-only, no alternate screen".
 // ---------------------------------------------------------------------------
-#[cfg(unix)]
-pub(crate) use terminal::present_in;
 #[cfg(all(unix, feature = "live-spill"))]
 pub(crate) use terminal::MIN_DECISION_ROWS;
+#[cfg(unix)]
+pub(crate) use terminal::{plan_review, present_in, DialogHost};
 pub(crate) use terminal::{present, reader_for_shared_decision, requested_rows, Layouts};
 
 #[cfg(all(test, unix))]
@@ -203,6 +203,39 @@ mod terminal {
     /// The fewest rows a decision asks for on a terminal that has them.
     pub(crate) const MIN_DECISION_ROWS: u16 = 12;
 
+    fn plan_approval(interaction: &SurfaceInteraction) -> bool {
+        let [control] = interaction.definition.controls.as_slice() else {
+            return false;
+        };
+        let ControlKind::Choice { options } = &control.kind else {
+            return false;
+        };
+        let choices = newt_core::agentic::PLAN_APPROVAL_CHOICES;
+        options.len() == choices.len()
+            && options.iter().zip(choices).all(|(option, spec)| {
+                option.id.as_str() == spec.id && option.role == spec.role && option.key == spec.key
+            })
+    }
+
+    /// Attach the progress panel's already sanitized rows to the local
+    /// view only. Notes are literal, so Markdown in a step stays intact.
+    #[cfg(unix)]
+    pub(crate) fn plan_review(
+        interaction: &SurfaceInteraction,
+        rows: &[String],
+    ) -> Option<SurfaceInteraction> {
+        if !plan_approval(interaction) {
+            return None;
+        }
+        let mut display = interaction.clone();
+        let plan = format!("Plan · {} steps\n{}", rows.len(), rows.join("\n"));
+        display.definition.note = Some(match interaction.definition.note.as_deref() {
+            None | Some(newt_core::tty::MODAL_CONTROL_HINT) => plan,
+            Some(note) => format!("{note}\n{plan}"),
+        });
+        Some(display)
+    }
+
     pub(crate) fn requested_rows(
         interaction: &SurfaceInteraction,
         (cols, rows): (u16, u16),
@@ -210,6 +243,11 @@ mod terminal {
         // Measuring does not need to load the operator's editing preference.
         let input = ModalInput::with_edit(interaction, Edit::default);
         if input.timeline() {
+            if input.plan {
+                // Keep prose above a long review readable. The steps scroll
+                // independently inside the decision above its responses.
+                return rows.div_ceil(2).max(16).min(rows);
+            }
             // Measure at the dialog's actual width. Budget the handle, both
             // borders, the hint and a single set of responses. NewtUI leaves
             // half of the interior of a column for the request.
@@ -432,17 +470,25 @@ mod terminal {
         } else {
             format!("{keys}{scroll} · Ctrl-C exit · F4 inspect")
         };
-        let hint = if input.timeline() && input.resizable && input.review.is_none() {
+        let arrows = if input.button_rows > 1 {
+            "↑↓"
+        } else {
+            "←→"
+        };
+        let hint = if input.plan && input.resizable && hint.starts_with(keys) {
+            let steps = if overflows { " · PgUp/PgDn plan" } else { "" };
+            let history = if input.history_scroll {
+                " · Shift+PgUp/PgDn history"
+            } else {
+                ""
+            };
+            format!("{arrows} · Enter · Esc{steps}{history} · Ctrl-Z zoom")
+        } else if input.timeline() && input.resizable && input.review.is_none() {
             let full = format!("{hint} · Ctrl-Z zoom");
             let width = usize::from(regions.legend.width);
             if free_text || !hint.starts_with(keys) || newt_core::tty::str_width(&full) <= width {
                 full
             } else {
-                let arrows = if input.button_rows > 1 {
-                    "↑↓"
-                } else {
-                    "←→"
-                };
                 let compact = format!("{arrows} · Enter confirm · Esc cancel · Ctrl-Z zoom");
                 if newt_core::tty::str_width(&compact) <= width {
                     compact
@@ -601,11 +647,11 @@ mod terminal {
     pub(crate) fn present_in(
         terminal: crate::inline_viewport::InlineTerm,
         interaction: &SurfaceInteraction,
-        refit: impl FnMut(u16) -> io::Result<crate::inline_viewport::InlineTerm>,
+        host: impl DialogHost,
     ) -> io::Result<(HumanQuestionOutcome, String)> {
         let mut layouts = Layouts::new(interaction);
         let windows = layouts.open();
-        let cleanup = Cleanup::Presenter(Box::new(refit));
+        let cleanup = Cleanup::Presenter(Box::new(host));
         let mut reader = ModalReader::new(terminal, interaction, cleanup, &windows)?;
         reader.input.resizable = interaction.command_review.is_some() || reader.input.timeline();
         run(reader)
@@ -628,6 +674,8 @@ mod terminal {
         other_inspection: Option<crate::transcript_pager::OutputView>,
         inspection_text: String,
         review: Option<CommandReview>,
+        plan: bool,
+        history_scroll: bool,
         show_command: bool,
         resizable: bool,
         button_rows: u16,
@@ -712,6 +760,8 @@ mod terminal {
                 inspection: None,
                 other_inspection: None,
                 review: interaction.command_review.clone(),
+                plan: plan_approval(interaction),
+                history_scroll: false,
                 show_command: false,
                 resizable: false,
                 button_rows: 1,
@@ -1059,16 +1109,32 @@ mod terminal {
         }
     }
 
-    /// Asks the cockpit presenter for this many rows again, and opens a
-    /// terminal over the ones it lends.
-    type Refit<'a> = Box<dyn FnMut(u16) -> io::Result<crate::inline_viewport::InlineTerm> + 'a>;
+    /// The owner of the rows surrounding an open dialog.
+    pub(crate) trait DialogHost {
+        fn refit(&mut self, rows: u16) -> io::Result<crate::inline_viewport::InlineTerm>;
+
+        fn has_history(&self) -> bool {
+            false
+        }
+
+        fn scroll_history(&mut self, _event: &Event) -> io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    impl DialogHost for &crate::session_worker::PanelWindow {
+        fn refit(&mut self, rows: u16) -> io::Result<crate::inline_viewport::InlineTerm> {
+            self.remeasure(Some(rows));
+            self.terminal()
+        }
+    }
 
     /// Who erases the frame's rows when the reader closes, and what a resize
     /// does to it.
     enum Cleanup<'a> {
         /// The cockpit presenter lent the rows and cleans them up. On a
         /// resize or a fold it measures them again, wherever they are.
-        Presenter(Refit<'a>),
+        Presenter(Box<dyn DialogHost + 'a>),
         /// The arbiter placed the rows and erases them when the lease drops,
         /// returning the cursor to the transcript
         /// (`Terminal::lease_below_cursor`). A resize closes and re-opens the
@@ -1121,7 +1187,7 @@ mod terminal {
         /// Have the presenter measure the rows the request needs now. A
         /// folded one keeps its header row, and the transcript has the others.
         fn refit(&mut self) -> io::Result<()> {
-            let Cleanup::Presenter(refit) = &mut self.cleanup else {
+            let Cleanup::Presenter(host) = &mut self.cleanup else {
                 return Ok(());
             };
             let rows = if self.windows.main.borrow().folded() {
@@ -1131,7 +1197,7 @@ mod terminal {
             } else {
                 requested_rows(&self.interaction, crossterm::terminal::size()?)
             };
-            self.terminal = Some(refit(rows)?);
+            self.terminal = Some(host.refit(rows)?);
             Ok(())
         }
     }
@@ -1144,10 +1210,7 @@ mod terminal {
     ) -> io::Result<ModalReader<'a, 'r>> {
         let mut reader = match panel {
             Some(panel) => {
-                let cleanup = Cleanup::Presenter(Box::new(|rows| {
-                    panel.remeasure(Some(rows));
-                    panel.terminal()
-                }));
+                let cleanup = Cleanup::Presenter(Box::new(panel));
                 ModalReader::new(panel.terminal()?, interaction, cleanup, windows)?
             }
             None => inline_reader(interaction, windows)?,
@@ -1176,6 +1239,8 @@ mod terminal {
                 .as_mut()
                 .ok_or_else(|| io::Error::other("the interaction frame has no viewport"))?;
             let input = &mut self.input;
+            input.history_scroll =
+                matches!(&self.cleanup, Cleanup::Presenter(host) if host.has_history());
             let waiting = newt_core::tty::Terminal::operator_wait_line();
             let windows = self.windows;
             let mut window = windows.active(input);
@@ -1184,6 +1249,12 @@ mod terminal {
             let Some(event) = newt_core::tty::input::next(timeout)? else {
                 return Ok(None);
             };
+            if let Cleanup::Presenter(host) = &mut self.cleanup {
+                if host.scroll_history(&event)? {
+                    window.cancel_press();
+                    return Ok(None);
+                }
+            }
             let folded = window.folded();
             if matches!(event, Event::Resize(..)) {
                 window.cancel_press();

@@ -54,6 +54,10 @@ pub(super) struct Scrollback {
 }
 
 impl Scrollback {
+    pub(super) fn review_bar(&self) -> Option<Scrollbar> {
+        self.bar.filter(|_| self.active && self.lent > 0)
+    }
+
     pub(super) fn reading(&self) -> bool {
         self.offset.is_some()
     }
@@ -89,6 +93,11 @@ impl Scrollback {
 
     fn step(&mut self, by: isize) {
         self.seek(self.offset.unwrap_or(self.end).saturating_add_signed(by));
+    }
+
+    fn page(&self) -> isize {
+        self.bar
+            .map_or(1, |bar| bar.area().height.saturating_sub(1).max(1)) as isize
     }
 
     fn control(&mut self, kind: MouseEventKind, x: u16, y: u16) -> bool {
@@ -379,6 +388,47 @@ impl<W: Write> Screen<W> {
         }
         let start = session.top_rows().min(self.top);
         self.scrollback.lent = session.lent(self.top);
+        let mut buf = Vec::new();
+        for (y, line) in (0..start).zip(session.banner_lines(model, working)) {
+            queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+            buf.extend(clip_to_width(&line_to_ansi(&line)?, usize::from(self.cols)));
+        }
+        self.paint_page(start, self.top, buf)
+    }
+
+    /// During a decision, only scroll gestures over history and explicit
+    /// history paging may reach the reader. Never repaint the lent rows.
+    pub(super) fn review_scroll(&mut self, event: &Event) -> io::Result<bool> {
+        let r = &mut self.scrollback;
+        let Some(bar) = r.review_bar() else {
+            return Ok(false);
+        };
+        let start = bar.area().y;
+        let end = self.top - r.lent;
+        match event {
+            Event::Mouse(m) if r.control(m.kind, m.column, m.row) => {}
+            Event::Mouse(m) if (start..end).contains(&m.row) => match m.kind {
+                MouseEventKind::ScrollUp => r.step(-3),
+                MouseEventKind::ScrollDown => r.step(3),
+                _ => return Ok(false),
+            },
+            Event::Key(k)
+                if k.kind == KeyEventKind::Press && k.modifiers == KeyModifiers::SHIFT =>
+            {
+                match k.code {
+                    KeyCode::PageUp => r.step(-r.page()),
+                    KeyCode::PageDown => r.step(r.page()),
+                    _ => return Ok(false),
+                }
+            }
+            _ => return Ok(false),
+        }
+        self.paint_page(start, end, Vec::new())?;
+        self.tty.flush()?;
+        Ok(true)
+    }
+
+    fn paint_page(&mut self, start: u16, end: u16, mut buf: Vec<u8>) -> io::Result<()> {
         let x = self.cols - 1;
         let refresh =
             self.scrollback.stale || self.scrollback.page.first().is_some_and(|p| p.0 != start);
@@ -387,12 +437,7 @@ impl<W: Write> Screen<W> {
             self.read_page(start, usize::from(x));
             self.scrollback.stale = false;
         }
-        let mut buf = Vec::new();
-        for (y, line) in (0..start).zip(session.banner_lines(model, working)) {
-            queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
-            buf.extend(clip_to_width(&line_to_ansi(&line)?, usize::from(self.cols)));
-        }
-        for y in start..self.top {
+        for y in start..end {
             // Cursor and selection changes repaint their own rows. Leave
             // those highlights alone while the page has not moved.
             if refresh {
@@ -625,12 +670,7 @@ impl Presenter {
                             && key.code == KeyCode::PageUp
                             && key.modifiers.is_empty())) =>
             {
-                let page = self
-                    .screen
-                    .scrollback
-                    .bar
-                    .map_or(1, |bar| bar.area().height.saturating_sub(1).max(1))
-                    as isize;
+                let page = self.screen.scrollback.page();
                 match key.code {
                     KeyCode::Up => self.screen.scrollback.step(-1),
                     KeyCode::Down => self.screen.scrollback.step(1),

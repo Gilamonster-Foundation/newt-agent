@@ -427,6 +427,27 @@ struct ModalRows {
     alternate: Option<crate::transcript_pager::AltScreenGuard>,
 }
 
+struct DecisionHost<'a> {
+    presenter: &'a mut Presenter,
+    rows: &'a mut ModalRows,
+}
+
+impl crate::interaction_view::DialogHost for DecisionHost<'_> {
+    fn refit(&mut self, height: u16) -> io::Result<crate::inline_viewport::InlineTerm> {
+        self.presenter.resized_window(self.rows, height)
+    }
+
+    #[cfg(feature = "live-spill")]
+    fn has_history(&self) -> bool {
+        self.presenter.screen.scrollback.review_bar().is_some()
+    }
+
+    #[cfg(feature = "live-spill")]
+    fn scroll_history(&mut self, event: &Event) -> io::Result<bool> {
+        self.presenter.screen.review_scroll(event)
+    }
+}
+
 /// Plan a bottom-anchored reservation of `requested` rows. `transcript_end` is the first row
 /// below the transcript before the reservation (the block's top when a panel opens).
 fn plan_modal_reservation(
@@ -2007,8 +2028,16 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
+                // The question alone is archived. The steps already have
+                // their own transcript and live progress projection.
+                let review = self
+                    .session
+                    .as_ref()
+                    .and_then(Session::pending_plan)
+                    .and_then(|steps| crate::interaction_view::plan_review(&interaction, steps));
+                let display = review.as_ref().unwrap_or(&interaction);
                 let requested_rows = crate::interaction_view::requested_rows(
-                    &interaction,
+                    display,
                     (self.screen.cols, self.screen.rows),
                 );
                 let mut rows = self.take_modal_rows(requested_rows, true)?;
@@ -2038,9 +2067,14 @@ impl Presenter {
                         crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
                         self.dialog_mouse(),
                     );
-                    crate::interaction_view::present_in(terminal, &interaction, |height| {
-                        self.resized_window(&mut rows, height)
-                    })
+                    crate::interaction_view::present_in(
+                        terminal,
+                        display,
+                        DecisionHost {
+                            presenter: self,
+                            rows: &mut rows,
+                        },
+                    )
                 });
                 // A question the dialog showed leaves with it, so it is
                 // committed here: the tool-call line above names the tool and

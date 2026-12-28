@@ -162,7 +162,7 @@ pub(crate) fn rich_dialog_case() {
     // it: type the keys or give the terminal a new height, wait for the
     // next complete draw, then keep that screen. Esc cancels the request.
     type Step<'a> = (&'a [u8], u16, &'a [&'a str]);
-    let ask = |p: &mut Presenter, request, steps: &[Step]| {
+    let answer_with = |p: &mut Presenter, request, steps: &[Step], answer: &[u8]| {
         let mut height = p.screen.rows;
         let mut at = tty.settled().len();
         let (reached, shots) = std::thread::scope(|scope| {
@@ -204,7 +204,7 @@ pub(crate) fn rich_dialog_case() {
                     }
                     (at, height) = (end, rows);
                 }
-                tty.type_bytes(b"\x1b");
+                tty.type_bytes(if reached { answer } else { b"\x1b" });
                 (reached, shots)
             });
             p.handle_request(request).unwrap();
@@ -216,6 +216,7 @@ pub(crate) fn rich_dialog_case() {
         assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
         shots
     };
+    let ask = |p: &mut Presenter, request, steps: &[Step]| answer_with(p, request, steps, b"\x1b");
     // Header, dialog and draft in that order, all on screen, and no working
     // row: the turn waits on the operator.
     let framed = |grid: &[String], title| {
@@ -583,6 +584,77 @@ pub(crate) fn rich_dialog_case() {
     assert_eq!(String::from_utf8_lossy(foot), "history 37");
     until(&mut p, b"\x1b", &|p| !reading(p));
     turn(&mut p);
+
+    // An approval owns the proposed steps. Its fixed choices must
+    // survive both a scroll through the steps and one through the prose.
+    let mut steps: Vec<_> = (1..20).map(|n| format!("review step {n:02}")).collect();
+    steps.push("FINAL VALIDATION".into());
+    ledger.set_plan(&steps);
+    resize(&mut p, 80, 42);
+    let mount = ledger.display_plan().0;
+    p.handle_request(SurfaceRequest::Startup(Signal::ProposedPlan(mount)))
+        .unwrap();
+    let proposal = || {
+        interact(crate::permissions::choice_form(
+            "Approve the proposed work?",
+            newt_core::agentic::PLAN_APPROVAL_CHOICES,
+        ))
+    };
+    let (request, answer) = proposal();
+    let shots = ask(
+        &mut p,
+        request,
+        &[
+            (b"", 42, &["Approve the proposed work?", "╯"]),
+            (b"\x1b[<64;14;10M", 42, &["history 37"]),
+            (b"\x1b[6;2~", 42, &["history 40"]),
+            (b"\x1b[6~\x1b[6~\x1b[6~\x1b[6~", 42, &["FINAL"]),
+        ],
+    );
+    assert_eq!(answer.recv().unwrap(), cancelled);
+    let shot = &shots[0];
+    for frame in &shots {
+        framed(frame, "Pending request");
+        assert!(frame.join("\n").contains("> [y]es"), "{frame:#?}");
+    }
+    assert!(!shots[1].join("\n").contains("history 40"), "{shots:#?}");
+    assert!(row(&shots[1], "history 37") < row(&shots[1], "Pending request"));
+    assert!(row(&shots[3], "FINAL VALIDATION") < row(&shots[3], "╯"));
+    assert!(row(shot, "review step 01") < row(shot, "╯"), "{shot:#?}");
+    assert!(shot.join("\n").contains("Shift+PgUp/PgDn"), "{shot:#?}");
+    assert!(!shot.join("\n").contains("Plan 0/20"), "{shot:#?}");
+    paint(&mut p);
+    assert!(
+        !grid(0, 42).join("\n").contains("review step"),
+        "a cancellation released the plan"
+    );
+    let (request, answer) = proposal();
+    answer_with(
+        &mut p,
+        request,
+        &[
+            (b"", 42, &["review step 01", "╯"]),
+            (f6, 42, &["F6 expand"]),
+            (f6, 42, &["review step 01", "╯"]),
+        ],
+        b"\r",
+    );
+    assert_eq!(
+        answer.recv().unwrap(),
+        newt_policy::HumanQuestionOutcome::Answer("yes".into())
+    );
+    assert!(!transcript(&p)
+        .iter()
+        .any(|row| String::from_utf8_lossy(row).contains("review step")));
+    p.handle_request(SurfaceRequest::Startup(Signal::ApprovedPlan(mount)))
+        .unwrap();
+    p.draw().unwrap();
+    tty.settled();
+    assert!(grid(0, 42).join("\n").contains("Plan 0/20"));
+    resize(&mut p, 80, 24);
+    ledger.clear();
+    p.draw().unwrap();
+
     paint(&mut p);
     let question: &[&str] = &["Typed request?", "╯"];
     let form = SurfaceInteraction::blocking(crate::permissions::free_text_form("Typed request?"));

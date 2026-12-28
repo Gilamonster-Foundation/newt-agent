@@ -64,6 +64,8 @@ impl Phase {
 #[derive(Debug)]
 pub(crate) enum Signal {
     Plan(plan::Reader),
+    ProposedPlan(u64),
+    ApprovedPlan(u64),
     Configure {
         sticky: bool,
         header: newt_core::config::HeaderSize,
@@ -190,6 +192,12 @@ impl Session {
     pub(super) fn signal(&mut self, signal: Signal) {
         match signal {
             Signal::Plan(read) => self.plan.read = Some(read),
+            Signal::ProposedPlan(mount) => self.plan.pending = Some(mount),
+            Signal::ApprovedPlan(mount) => {
+                if self.plan.pending == Some(mount) {
+                    self.plan.pending = None;
+                }
+            }
             Signal::Configure {
                 sticky,
                 header,
@@ -209,6 +217,12 @@ impl Session {
 
     pub(super) fn starting(&self) -> bool {
         self.phase == Phase::Starting
+    }
+
+    /// The same sanitized rows as the progress panel, held for review.
+    pub(super) fn pending_plan(&self) -> Option<&[String]> {
+        (self.plan.pending.is_some() && !self.plan.rows.is_empty())
+            .then_some(self.plan.rows.as_slice())
     }
 
     /// A blocking window has the keys. Until it closes the frame is laid out

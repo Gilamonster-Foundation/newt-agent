@@ -1446,6 +1446,10 @@ impl AutoModeState {
 #[derive(Debug, Default)]
 struct PlanModeState {
     active: std::sync::atomic::AtomicBool,
+    /// Presentation only. The operator can start a Plan turn without
+    /// the model entering Plan mode. The display never owns the clamp.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    drafting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// #2424: set by `exit_plan_mode`, cleared by the turn-end approval hook
     /// taking it. Separate from `active` so the clamp itself is untouched
     /// until approval — the whole point of the request/approve split.
@@ -1457,6 +1461,14 @@ struct PlanModeState {
 }
 
 impl PlanModeState {
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn begin_plan_display(&self, disposition: newt_core::agentic::PromptDisposition) {
+        self.drafting.store(
+            disposition == newt_core::agentic::PromptDisposition::Plan || self.is_active(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -1468,6 +1480,9 @@ impl PlanModeState {
 
     fn clear(&self) {
         self.active
+            .store(false, std::sync::atomic::Ordering::Release);
+        #[cfg(all(unix, feature = "rich-tui"))]
+        self.drafting
             .store(false, std::sync::atomic::Ordering::Release);
         self.exit_requested
             .store(false, std::sync::atomic::Ordering::Release);
@@ -1483,6 +1498,9 @@ impl newt_core::agentic::PlanModeControl for PlanModeState {
 
     fn set_plan_mode(&self, active: bool) -> Result<(), String> {
         self.active
+            .store(active, std::sync::atomic::Ordering::Release);
+        #[cfg(all(unix, feature = "rich-tui"))]
+        self.drafting
             .store(active, std::sync::atomic::Ordering::Release);
         Ok(())
     }
