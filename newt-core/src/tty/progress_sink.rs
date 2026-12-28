@@ -60,6 +60,7 @@ use crossterm::style::{Color as CtColor, Print, ResetColor, SetForegroundColor};
 
 use crate::progress::{Commit, Durable, Frame, Note, ProgressSink, Scrollback, TaskId};
 use crate::tty::caps::{protocol_mode, LineCaps};
+use crate::tty::first_frame::FirstFrame;
 use crate::tty::row::EphemeralRow;
 use crate::tty::widgets::{Level, Notice};
 use crate::tty::{fit_line, format_spinner, term_cols, Sink, FADE_CT, SPINNER_FRAMES};
@@ -137,6 +138,17 @@ impl TerminalProgressSink {
         }
     }
 
+    /// Paint an initial cue before an animated renderer is available.
+    /// Keep the guard until the work finishes. A renderer on this same
+    /// stream takes over its line, so finishing either owner never clears
+    /// a row that now belongs to the other.
+    pub fn first_frame(
+        sink: Sink,
+        draw: impl FnOnce(&mut crate::tty::LineWriter<'_>) -> std::io::Result<()>,
+    ) -> Option<impl Drop> {
+        FirstFrame::show(LineCaps::detect(), sink, draw)
+    }
+
     /// A renderer that also **owns the ephemeral bottom row** and animates
     /// frames on it, or `None` when this process may not own a line — in which
     /// case **zero bytes are emitted, on any stream**.
@@ -147,7 +159,7 @@ impl TerminalProgressSink {
     /// one holder.
     #[must_use]
     pub fn animating(caps: LineCaps, sink: Sink, color: bool) -> Option<Self> {
-        let row = EphemeralRow::acquire(caps, sink)?;
+        let row = FirstFrame::adopt(caps, sink).or_else(|| EphemeralRow::acquire(caps, sink))?;
         let mut me = Self::new(caps, sink, color);
         me.row = Some(row);
         Some(me)
@@ -744,3 +756,5 @@ mod tests {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:04 EST | Date: 2026-12-25
