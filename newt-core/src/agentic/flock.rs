@@ -18,6 +18,25 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::roster::{Member, MemberRow, Roster};
 
+mod herding;
+pub mod triage;
+pub use herding::{Delivery, Herd, Owner, Review, WorkerStatus};
+
+/// Installed only in an operator-led session. Members receive no handle.
+pub type HerdTool<'a> = dyn Fn(&serde_json::Value) -> Result<String, String> + Send + Sync + 'a;
+
+pub(crate) fn herding_definition() -> serde_json::Value {
+    serde_json::json!({"type":"function","function":{
+        "name":"herding",
+        "description":"List named workers, dispatch a model-authored brief for operator review, or check progress and the worker's reply. Use status to follow a pending brief. Never substitute another worker. Only the operator can approve a dispatch.",
+        "parameters":{"type":"object","properties":{
+            "action":{"type":"string","enum":["list","status","dispatch"]},
+            "worker":{"type":"string","description":"For status and dispatch, use the exact worker name from list."},
+            "brief":{"type":"string","description":"For dispatch only. Describe one task, its limits and the evidence to return."}
+        },"required":["action"],"additionalProperties":false}
+    }})
+}
+
 /// The row role every durable member carries, followed by its name.
 pub const ROLE_PREFIX: &str = "flock:";
 
@@ -79,13 +98,19 @@ pub trait FlockLauncher: Send + Sync {
         name: &str,
         member: Member,
         authority: &MemberAuthority,
-    ) -> Result<UnboundedSender<String>, String>;
+    ) -> Result<UnboundedSender<Delivery>, String>;
 }
 
 struct Seat {
     name: String,
     id: u64,
-    inbox: UnboundedSender<String>,
+    inbox: UnboundedSender<Delivery>,
+    // One strong reference per outstanding message, including operator sends.
+    pending: Arc<()>,
+    owner: Option<Owner>,
+    access: String,
+    route: String,
+    profile: Option<triage::Profile>,
 }
 
 /// The session's durable members.
@@ -93,6 +118,7 @@ pub struct Flock {
     roster: Arc<Roster>,
     launcher: Arc<dyn FlockLauncher>,
     seats: Mutex<Vec<Seat>>,
+    dispatches: Mutex<Vec<herding::Record>>,
 }
 
 /// A name the operator can type and the list can show on one row.
@@ -130,6 +156,7 @@ impl Flock {
             roster,
             launcher,
             seats: Mutex::default(),
+            dispatches: Mutex::default(),
         }
     }
 
@@ -232,6 +259,11 @@ impl Flock {
             name: name.clone(),
             id,
             inbox,
+            pending: Arc::new(()),
+            owner: None,
+            access: String::new(),
+            route: authority.route_label(),
+            profile: triage::Profile::capture(authority).ok(),
         });
         Ok(name)
     }
@@ -258,29 +290,30 @@ impl Flock {
         self.seats().iter().any(|seat| seat.id == id)
     }
 
-    /// Send the member behind row `id` a message. It is shown in the
-    /// member's view as the operator's words before it is delivered.
+    /// Send an operator line to a durable member and include it in the
+    /// member's log if its inbox accepts it.
     ///
     /// # Errors
-    /// The row is not a live durable member.
+    /// The member is missing, stopping or no longer receiving messages.
     pub fn send(&self, id: u64, text: &str) -> Result<(), String> {
-        let live = self
-            .roster
-            .rows()
+        let delivered = self
+            .seats()
             .iter()
-            .any(|row| row.id == id && row.state.is_live());
-        let seats = self.seats();
-        let seat = seats
-            .iter()
-            .find(|seat| seat.id == id && live)
-            .ok_or("that sub-agent is not running")?;
-        self.roster.record(id, &format!("you: {text}"));
-        seat.inbox
-            .send(text.to_string())
-            .map_err(|_| "that sub-agent is not running".to_string())
+            .find(|seat| seat.id == id)
+            .is_some_and(|seat| {
+                let message = Delivery::operator(seat, text);
+                self.roster.deliver(id, &format!("you: {text}"), || {
+                    seat.inbox.send(message).is_ok()
+                })
+            });
+        delivered
+            .then_some(())
+            .ok_or_else(|| "that sub-agent is not running".to_owned())
     }
 }
 
 #[cfg(test)]
 #[path = "flock_tests.rs"]
 mod tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:40 EST | Date: 2026-12-27

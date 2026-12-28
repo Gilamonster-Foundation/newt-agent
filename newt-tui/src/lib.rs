@@ -19,6 +19,7 @@ mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
 mod help;
+mod herding;
 mod herdr_panes;
 #[cfg(feature = "rich-tui")]
 mod inference_panel;
@@ -950,8 +951,6 @@ pub fn run_pilot(_flight_id: &str) -> anyhow::Result<()> {
 // the spinner render loop) lives in `setup_tui.rs` — the UI of the setup step.
 // (`setup.rs` is the config wizard logic; `wizard.rs` is the silent prober.)
 pub use crate::permissions::ocap_high_danger_predicate;
-#[cfg(unix)]
-use crate::permissions::try_watch_stdin;
 use crate::permissions::{
     permission_prompting_configured, production_danger_table, prompt_permission_choice,
     should_prompt_permissions, PermissionPromptState, PromptChoice, PromptPermissionGate,
@@ -5912,30 +5911,33 @@ fn warn_on_missing_bound_skills(
 /// unboxing) and that must never break `cargo build`.
 const GILA_SKILL: &str = include_str!("../assets/bundled-skills/gila-personal-assistant/SKILL.md");
 
-/// Seed [`GILA_SKILL`] into the skill install dir
-/// ([`newt_core::Config::skill_install_dir`]: the first `[skills].search`
-/// entry, else `~/.newt/skills`) if missing, so the seeded skill is on the
-/// search path the persona binding is checked against (#2331). A `None`
-/// install dir (unresolvable `$HOME`) is a silent no-op, matching how
-/// `current_host_boot`-style host lookups degrade elsewhere in this codebase.
+const HERDING_SKILL: &str = include_str!("../assets/bundled-skills/herding/SKILL.md");
+
+/// Seed bundled skills into the configured search directory once.
 fn ensure_default_skills(cfg: &newt_core::Config) -> anyhow::Result<()> {
     match cfg.skill_install_dir() {
-        Some(dir) => seed_gila_skill(&dir),
+        Some(dir) => seed_default_skills(&dir),
         None => Ok(()),
     }
 }
 
-/// Write [`GILA_SKILL`] to `<skills_root>/gila-personal-assistant/SKILL.md`
-/// if missing. Per-file-idempotent like `PersonaStore::ensure_defaults`: a
-/// user who deletes it gets it back next launch; an empty file suppresses it.
-/// Split out from [`ensure_default_skills`] so the write itself is testable
-/// against an explicit temp dir rather than the real `$HOME`.
-fn seed_gila_skill(skills_root: &std::path::Path) -> anyhow::Result<()> {
-    let skill_dir = skills_root.join("gila-personal-assistant");
-    let path = skill_dir.join("SKILL.md");
-    if !path.exists() {
-        std::fs::create_dir_all(&skill_dir)?;
-        std::fs::write(&path, GILA_SKILL)?;
+/// Keep local edits, including an empty file deliberately suppressing a skill.
+fn seed_default_skills(skills_root: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write;
+    for (name, text) in [
+        ("gila-personal-assistant", GILA_SKILL),
+        ("herding", HERDING_SKILL),
+    ] {
+        let skill_dir = skills_root.join(name);
+        let path = skill_dir.join("SKILL.md");
+        if !path.exists() {
+            std::fs::create_dir_all(&skill_dir)?;
+            match std::fs::File::create_new(&path) {
+                Ok(mut file) => file.write_all(text.as_bytes())?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
     Ok(())
 }
@@ -10064,7 +10066,7 @@ fn is_lone_esc(bytes: &[u8]) -> bool {
     bytes == [0x1b]
 }
 
-/// Ctrl-C arrives as `ETX` (`0x03`) once ISIG is off (see `CbreakGuard`). We
+/// Ctrl-C arrives as `ETX` (`0x03`) once ISIG is off (see `RawModeGuard::cbreak`). We
 /// treat an interrupt as `0x03` appearing ANYWHERE in the read buffer, not only
 /// as a lone `[0x03]` (#1303 FIX A): a single 64-byte read can coalesce the
 /// `0x03` with other bytes — e.g. a trailing SGR-mouse event `ESC[<..M` under

@@ -23,9 +23,8 @@
 //!   `interaction_view_pty_test::a_nested_frame_does_not_restore_the_terminal_early`
 //!   caught the RichTUI frame doing exactly it (C2b, #1891).
 //!
-//! Saving and restoring the termios instead — the way `StdinToken` does for
-//! line mode — makes nested ownership simply compose: each guard restores
-//! what IT found, so an inner guard hands back "raw", not "cooked".
+//! Raw editors, the interrupt watcher and line-oriented prompts all use
+//! the same guard. Each guard restores the exact settings it inherited.
 //!
 //! # Restoration is a `Drop` obligation
 //!
@@ -35,13 +34,21 @@
 
 use std::io;
 
-/// Raw mode for as long as this lives; on drop, EXACTLY the prior mode.
+// Crossterm has one global raw mode without a nesting count. The outer
+// guard remembers whether it actually changed that mode.
+#[cfg(not(unix))]
+static RAW_OWNERS: std::sync::Mutex<(usize, bool)> = std::sync::Mutex::new((0, false));
+
+/// A scoped terminal mode. Drop restores the inherited settings.
 ///
 /// Composes under nesting: each guard restores what it found, so an inner
 /// guard dropping inside an outer one restores to raw rather than to cooked.
 pub struct RawModeGuard {
     #[cfg(unix)]
     prev: Option<libc::termios>,
+    // Release a borrowed keyboard only after Drop restores termios.
+    #[cfg(all(unix, crossterm_keyboard_query))]
+    _keyboard: Option<super::input::keyboard::Loan>,
 }
 
 impl RawModeGuard {
@@ -54,25 +61,71 @@ impl RawModeGuard {
     /// Reading or restoring stdin's terminal settings failed.
     #[cfg(unix)]
     pub fn suspend(&self) -> io::Result<impl Drop + '_> {
-        // SAFETY: same owned stdin termios round-trip as enter; the temporary
-        // guard records the current raw mode instead of replacing the owner's
-        // original snapshot. Both normal exit and unwind restore in order.
-        unsafe {
-            let mut current: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(libc::STDIN_FILENO, &mut current) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let saved = self
-                .prev
-                .as_ref()
-                .expect("a live guard retains its snapshot");
-            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self {
-                prev: Some(current),
-            })
+        let saved = self
+            .prev
+            .as_ref()
+            .expect("a live guard retains its snapshot");
+        Self::lend(|mode| *mode = *saved)
+    }
+
+    #[cfg(unix)]
+    fn lend(apply: impl FnOnce(&mut libc::termios)) -> io::Result<Self> {
+        #[cfg(crossterm_keyboard_query)]
+        {
+            let loan = super::input::keyboard::lend();
+            let mut guard = Self::change(apply)?;
+            guard._keyboard = loan;
+            Ok(guard)
         }
+        #[cfg(not(crossterm_keyboard_query))]
+        Self::change(apply)
+    }
+
+    #[cfg(unix)]
+    fn change(apply: impl FnOnce(&mut libc::termios)) -> io::Result<Self> {
+        let fd = libc::STDIN_FILENO;
+        // SAFETY: capture stdin into an initialized buffer and install a
+        // modified copy. A successful change always has exactly one owner.
+        let mut previous = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut previous) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut next = previous;
+        apply(&mut next);
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &next) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            prev: Some(previous),
+            #[cfg(crossterm_keyboard_query)]
+            _keyboard: None,
+        })
+    }
+
+    /// Receive each key including Ctrl+C as a byte. Keep the inherited
+    /// output translation so normal turn output still starts on fresh lines.
+    ///
+    /// # Errors
+    ///
+    /// Reading or updating stdin's terminal settings failed.
+    #[cfg(unix)]
+    pub fn cbreak() -> io::Result<Self> {
+        Self::change(|mode| {
+            mode.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+            mode.c_cc[libc::VMIN] = 0;
+            mode.c_cc[libc::VTIME] = 0;
+        })
+    }
+
+    /// A line-oriented prompt may nest inside a cbreak turn. Preserve the
+    /// signal policy and restore the parent before releasing stdin.
+    #[cfg(unix)]
+    pub(super) fn prompt() -> io::Result<Self> {
+        Self::lend(|mode| {
+            mode.c_lflag |= libc::ICANON | libc::ECHO;
+            mode.c_cc[libc::VMIN] = 1;
+            mode.c_cc[libc::VTIME] = 0;
+        })
     }
 
     /// Take raw mode, remembering what to put back.
@@ -84,28 +137,21 @@ impl RawModeGuard {
     pub fn enter() -> io::Result<Self> {
         #[cfg(unix)]
         {
-            // SAFETY: termios round-trip on stdin, restored on drop.
-            let prev = unsafe {
-                let fd = libc::STDIN_FILENO;
-                let mut prev: libc::termios = std::mem::zeroed();
-                if libc::tcgetattr(fd, &mut prev) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let mut raw = prev;
-                libc::cfmakeraw(&mut raw);
-                if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                prev
-            };
-            Ok(Self { prev: Some(prev) })
+            // SAFETY: the callback receives a copy of stdin's actual mode.
+            Self::change(|mode| unsafe { libc::cfmakeraw(mode) })
         }
         #[cfg(not(unix))]
         {
-            // No termios; fall back to crossterm's global, which carries the
-            // nesting hazard above. Windows nesting is untested here and is
-            // the reason this arm is documented rather than silent.
-            crossterm::terminal::enable_raw_mode()?;
+            let mut owners = RAW_OWNERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if owners.0 == 0 {
+                owners.1 = !crossterm::terminal::is_raw_mode_enabled()?;
+                if owners.1 {
+                    crossterm::terminal::enable_raw_mode()?;
+                }
+            }
+            owners.0 += 1;
             Ok(Self {})
         }
     }
@@ -121,6 +167,16 @@ impl Drop for RawModeGuard {
             }
         }
         #[cfg(not(unix))]
-        let _ = crossterm::terminal::disable_raw_mode();
+        {
+            let mut owners = RAW_OWNERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owners.0 -= 1;
+            if owners.0 == 0 && owners.1 {
+                let _ = crossterm::terminal::disable_raw_mode();
+            }
+        }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 08:03 EST | Date: 2026-12-26

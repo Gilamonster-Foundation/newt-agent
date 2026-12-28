@@ -109,6 +109,20 @@ impl Surface {
                     "lean editor missing: {screen:?}"
                 );
                 assert!(!cockpit, "lean case selected the cockpit");
+                // #1416. A real PTY may still be Stream. Never negotiate keys there.
+                for sequence in [
+                    "\x1b[?u",
+                    "\x1b[c",
+                    "\x1b[>1u",
+                    "\x1b[<1u",
+                    "\x1b[>4;2m",
+                    "\x1b[>4;0m",
+                ] {
+                    assert!(
+                        !screen.contains(sequence),
+                        "Stream sent {sequence:?}: {screen:?}"
+                    );
+                }
                 assert!(
                     !screen.contains("\x1b[?1049h"),
                     "stream entered the alternate screen"

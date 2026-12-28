@@ -41,7 +41,7 @@ use crate::prompt_visibility_test::wait_for_child;
 const CHILD_TEST: &str = "interaction_view_pty_test::interaction_view_child";
 
 /// Generous: this tier runs under parallel load on shared runners.
-const REACH_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const REACH_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The child half: takes the real terminal over exactly as an inline
@@ -1836,11 +1836,16 @@ fn drive_present_mode(
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    // Let the first frame land. `collect` owns its own reply counter, and
-    // `first` keeps accumulating, so hand it the running one for this segment.
-    for _ in 0..30 {
+    // #1416. Taking raw mode precedes the cursor query and first draw.
+    // A slow child can still be waiting for its query response after an
+    // arbitrary delay. Hold input until the dialog body actually lands.
+    let deadline = Instant::now() + REACH_TIMEOUT;
+    while Instant::now() < deadline {
         first.push_str(&pty.screen());
         answer_cursor_report(&pty, &first, &mut answered);
+        if first.contains("run_command") || first.contains("bash") {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -2463,7 +2468,7 @@ fn drive_active_turn(key: &str) -> (String, usize, String, bool, bool) {
             raw_during = true;
         }
         // The frame is up once it has queried the cursor AND drawn.
-        if raw_during && all.contains("\u{1b}[6n") {
+        if raw_during && all.contains("\u{1b}[6n") && all.contains("run_command") {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -2556,4 +2561,4 @@ fn a_frame_opened_mid_turn_is_not_painted_over_by_the_spinner() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:27 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:02 EST | Date: 2026-12-27

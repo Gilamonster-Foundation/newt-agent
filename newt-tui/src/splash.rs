@@ -8,7 +8,7 @@
 use std::io::{self, Write};
 
 use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::style::{
     Color as CtColor, Print, ResetColor, SetBackgroundColor, SetForegroundColor,
 };
@@ -372,8 +372,8 @@ fn show_splash_plain(
                 .split(area);
             f.render_widget(Paragraph::new(Text::from(lines)), cols[1]);
         })?;
-        if event::poll(std::time::Duration::from_millis(100))? {
-            if let Some(cont) = splash_handle_key(&event::read()?, setup.as_mut()) {
+        if let Some(input) = newt_core::tty::input::next(std::time::Duration::from_millis(100))? {
+            if let Some(cont) = splash_handle_key(&input, setup.as_mut()) {
                 break cont;
             }
         }
@@ -430,8 +430,8 @@ fn splash_wait_with_spinner(
         }
         queue!(out, ResetColor)?;
         out.flush()?;
-        if event::poll(std::time::Duration::from_millis(100))? {
-            if let Some(cont) = splash_handle_key(&event::read()?, setup.as_mut()) {
+        if let Some(input) = newt_core::tty::input::next(std::time::Duration::from_millis(100))? {
+            if let Some(cont) = splash_handle_key(&input, setup.as_mut()) {
                 return Ok(cont);
             }
         }
@@ -611,3 +611,5 @@ mod tests {
         ))));
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:22 EST | Date: 2026-12-25

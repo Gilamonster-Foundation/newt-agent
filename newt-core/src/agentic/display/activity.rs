@@ -1,7 +1,7 @@
 //! Give each accepted display its own live sink and one terminal transition.
 //! The presentation layer can never call the tool or edit a conversation.
 use super::ToolDisplay;
-use crate::agentic::{ActionOutcome, FileChangePresentation, LiveToolOutput, ToolActivity};
+use crate::agentic::{ActionOutcome, FileChangePresentation, LiveOutput, ToolActivity};
 use std::{io::Write, sync::Arc};
 
 pub(super) struct Action {
@@ -42,10 +42,10 @@ impl Action {
 }
 
 impl<W: Write> ToolDisplay<W> {
-    pub(crate) fn activity_stream(&self) -> Option<Arc<dyn LiveToolOutput>> {
+    pub(crate) fn activity_stream(&self) -> Option<Arc<dyn LiveOutput>> {
         self.action
             .as_ref()
-            .map(|a| a.sink.clone() as Arc<dyn LiveToolOutput>)
+            .map(|a| a.sink.clone() as Arc<dyn LiveOutput>)
     }
 
     pub(crate) fn execution(&mut self, execution: Option<crate::ExecOutcome>) {
@@ -64,3 +64,5 @@ impl<W: Write> ToolDisplay<W> {
         }
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
