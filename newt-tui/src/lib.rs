@@ -10008,50 +10008,21 @@ fn print_metrics(metrics: &newt_core::TurnMetrics, color: bool) {
     io::stdout().flush().ok();
 }
 
-fn print_thinking(color: bool) {
-    if color {
-        // Frame-0 placeholder matching the animated spinner the inference loop
-        // takes over (newt-core animates the probe wait in place), so there is
-        // no glyph jump between this instant feedback and the live line.
-        //
-        // #1413: taken from the canonical frame set rather than written as a
-        // literal. The "no glyph jump" promise above is only true if this glyph
-        // and the one newt-core animates come from the same array — a literal
-        // makes that a coincidence maintained by hand.
+/// #1408. Give the provider spinner the same row as the immediate cue.
+/// Dropping an unclaimed guard also handles errors before inference starts.
+fn print_thinking(color: bool) -> Option<impl Drop> {
+    use newt_core::tty::{Sink, TerminalProgressSink, SPINNER_FRAMES};
+    if !color {
+        return None;
+    }
+    TerminalProgressSink::first_frame(Sink::Stdout, |writer| {
         execute!(
-            io::stdout(),
+            writer,
             SetForegroundColor(CtColor::DarkGrey),
-            Print(format!("{} thinking…", newt_core::tty::SPINNER_FRAMES[0])),
+            Print(format!("{} thinking…", SPINNER_FRAMES[0])),
             ResetColor,
         )
-        .ok();
-        io::stdout().flush().ok();
-    }
-}
-
-fn erase_line() {
-    // Clear-to-end-of-line: the animated thinking line ("⏳ ⠋ thinking… 12.3s")
-    // can be wider than a fixed blank run, so `\x1b[K` wipes whatever is there.
-    //
-    // #1413 — STILL ARBITER-BYPASSING, deliberately, and here is why the
-    // obvious fix is wrong.
-    //
-    // This erase pairs with `print_thinking` (~800 lines up in `run_chat`), so
-    // the row is ephemeral for the whole turn. The tempting fix is to hold a
-    // `Terminal::lease` across that span and let `LineLease::drop` erase. It
-    // would deadlock the spinner: `lease` is exclusive on `Inner.line_held`,
-    // and `print_thinking`'s own comment says newt-core "takes over" this row —
-    // `Spinner::start_with_caps` inside `stream_response` leases it. A
-    // turn-length lease here starves that call for `LEASE_WAIT` and it returns
-    // `None`: no thinking spinner, every turn. That is the same failure mode
-    // rejected for the live-spill viewport in #1410.
-    //
-    // The real fix is to model the HANDOFF — newt-tui paints a placeholder,
-    // newt-core adopts the same row — which is #1312's spinner migration, not a
-    // local change. Until then this stays open-coded, and the pairing above is
-    // the reason, not an oversight.
-    print!("\r\x1b[K");
-    io::stdout().flush().ok();
+    })
 }
 
 // ---------------------------------------------------------------------------
