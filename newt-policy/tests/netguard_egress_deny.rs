@@ -1,24 +1,6 @@
-//! Blocker-2 real-resource proof for the seccomp egress-deny floor
-//! (`newt_policy::netguard`) — the network half of b1 that Landlock (TCP-only)
-//! cannot provide.
-//!
-//! The invariant IS the kernel refusing `socket()` for off-box families after a
-//! seccomp filter is installed — no mock can stand in for the syscall the kernel
-//! denies. This grounds the mocked `netguard` unit tests (which only prove the
-//! BPF program *builds*).
-//!
-//! Method: build the deny program in the parent, `fork`, install it in the child
-//! (post-fork the child runs only raw syscalls + `_exit`, so it is
-//! async-signal-safe), and have the child probe each family. The parent asserts
-//! the child's exit code, which encodes exactly which sockets the kernel allowed
-//! vs denied:
-//!
-//! - AF_INET / AF_INET6 (TCP + UDP) — an unprivileged process CAN normally open
-//!   these, so their denial is a clean proof the seccomp filter is doing the work
-//!   (this is the UDP/DNS gap Landlock leaves open);
-//! - AF_PACKET (raw) — denied;
-//! - AF_UNIX (local IPC) — still ALLOWED (governed by the fs fence, not seccomp).
-
+//! #1599. Apply the Linux filter in a child process and check the existing
+//! socket refusals together with the anonymous pair used for internal IPC.
+//! The child must use only raw syscalls and _exit after fork.
 #![cfg(target_os = "linux")]
 
 use newt_policy::netguard::egress_deny_program;
@@ -30,12 +12,13 @@ const INET_NOT_DENIED: i32 = 2; // seccomp did not stop a TCP socket → floor b
 const INET_WRONG_ERRNO: i32 = 3; // denied, but not our EACCES
 const INET6_NOT_DENIED: i32 = 4;
 const PACKET_NOT_DENIED: i32 = 5;
-const UNIX_DENIED: i32 = 6; // over-broad: local IPC must survive
+const UNIX_NOT_DENIED: i32 = 6;
+const PAIR_DENIED: i32 = 7;
 const APPLY_FAILED: i32 = 10;
 
 #[test]
 #[serial]
-fn seccomp_denies_all_off_box_socket_families_but_allows_unix() {
+fn seccomp_denies_direct_and_local_sockets_but_preserves_internal_pairs() {
     // Build the BPF program in the parent (no allocation happens in the child).
     let prog = egress_deny_program().expect("egress-deny BPF program builds");
 
@@ -68,10 +51,20 @@ fn seccomp_denies_all_off_box_socket_families_but_allows_unix() {
         if sp >= 0 {
             unsafe { libc::_exit(PACKET_NOT_DENIED) };
         }
-        // Local IPC must still work (fs-fence governs its path, not seccomp).
+        // No ambient local sockets. A fresh anonymous pair remains private.
         let su = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-        if su < 0 {
-            unsafe { libc::_exit(UNIX_DENIED) };
+        if su >= 0 || errno() != libc::EACCES {
+            unsafe { libc::_exit(UNIX_NOT_DENIED) };
+        }
+        for kind in [
+            libc::SOCK_STREAM,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+        ] {
+            let mut pair = [-1; 2];
+            // SAFETY: writable space for both descriptors, closed at child exit.
+            if unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) } != 0 {
+                unsafe { libc::_exit(PAIR_DENIED) };
+            }
         }
         unsafe { libc::_exit(OK) };
     }
@@ -85,7 +78,7 @@ fn seccomp_denies_all_off_box_socket_families_but_allows_unix() {
     assert_eq!(
         code, OK,
         "seccomp egress floor failed (child exit {code}): 2=TCP-not-denied, \
-         3=wrong-errno, 4=UDPv6-not-denied, 5=raw-not-denied, 6=unix-wrongly-denied, \
+         3=wrong-errno, 4=UDPv6-not-denied, 5=raw-not-denied, 6=unix-not-denied, 7=pair-denied, \
          10=apply-failed"
     );
 }
@@ -99,3 +92,5 @@ fn seccomp_apply(prog: &seccompiler::BpfProgram) -> Result<(), String> {
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

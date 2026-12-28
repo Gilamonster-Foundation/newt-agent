@@ -290,3 +290,60 @@ fn require_passes_only_when_verified() {
     .is_ok());
     assert!(require(verify_b1()).is_err());
 }
+
+/// #749 / #1599. Even a working disclosure filter proves just that
+/// property. A direct socket guard and a build namespace do not supply
+/// a live, broker-exclusive route for a credential-bearing session.
+#[test]
+fn b1_requires_live_evidence_for_every_property() {
+    let absent = || {
+        let Verification::Absent { deviation, reason } = verify_b1() else {
+            panic!("the session has no exclusive broker evidence");
+        };
+        assert_eq!(deviation, "b1-os-isolation");
+        assert!(reason.contains("per-session"), "{reason}");
+        assert!(!reason.contains("0.7.15"), "{reason}");
+        assert!(!reason.contains("CLOEXEC-based"), "{reason}");
+        reason
+    };
+    let before = absent();
+    for property in B1Property::REQUIRED {
+        assert!(before.contains(property.name()), "{before}");
+    }
+    {
+        let _guard = scoped_session_disclosure(probe_filter());
+        let active = absent();
+        assert!(
+            !active.contains(B1Property::DisclosureFiltering.name()),
+            "{active}"
+        );
+        for property in B1Property::REQUIRED {
+            if property != B1Property::DisclosureFiltering {
+                assert!(active.contains(property.name()), "{active}");
+            }
+        }
+        let label = ScopedCredential {
+            label: "fixture".into(),
+        };
+        assert_eq!(seed_live_credential(&label).unwrap_err().reason, active);
+        assert_eq!(
+            admit_untrusted_remote("fixture").unwrap_err().reason,
+            active
+        );
+    }
+    assert_eq!(absent(), before);
+}
+
+/// #1599. A private build can have its own loopback. Successful Linux
+/// direct guards must describe their narrower scope accurately.
+#[test]
+fn network_evidence_distinguishes_direct_denial_from_exclusive_mediation() {
+    if let Verification::Verified { evidence } = verify_network_confinement() {
+        assert!(evidence.contains("DenyDirect"), "{evidence}");
+        assert!(evidence.contains("PrivateBuild"), "{evidence}");
+        assert!(evidence.contains("local-deputy-egress"), "{evidence}");
+        assert!(!evidence.contains("0.7.15"), "{evidence}");
+    }
+}
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

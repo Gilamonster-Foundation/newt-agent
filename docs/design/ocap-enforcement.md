@@ -1,114 +1,105 @@
-# OCAP enforcement — the runtime side of the deviation ratchet
+# Runtime admission of isolated requests
 
-**Status:** Design + first scaffold (2026-06-18). The runtime checker
-(`newt-core/src/ocap.rs`) and the architecture for closing the three critical
-deviations. **No real isolation is built yet** — this lands the *interface* and
-the *fail-closed gates*, so the dangerous paths are structurally unreachable and
-`just ocap-check` gains real teeth.
-**Builds on:** `docs/security/ocap-deviations.md` (the register + ratchet),
-`docs/design/captured-shell-ocap.md` + `captured-shell-cross-platform.md` (the
-threat model + per-OS sandbox), the threat-model verdict (`unsound-needs-rework`:
-authority algebra sound, enforcement unbuilt; **redaction is NOT the boundary** —
-egress-proxy + keep-the-token-out-of-the-box is).
+A host can approve one HTTPS request for one isolated Linux process.
+An ordinary shell, an unrelated turn or a remote peer cannot use that
+approval. The [deviation register](../security/ocap-deviations.md) tracks
+these boundaries separately (#749, #1599).
 
-## 1. The model
+The v0.9.0 acceptance check covers Linux. It uses a real isolated
+process, a synthetic credential and a mock HTTPS transport. It verifies
+one decision without contacting a service. Windows named-pipe isolation
+remains [open](../security/ocap-deviations.md#local-deputy-egress).
 
-> effective authority = meet( the human's grant , what the currently-verified
-> invariants can actually enforce ).
+## 1. Authority
 
-A dangerous capability is available **iff** all its required OCAP invariants
-*verify*; else it is **fail-closed OFF** with honest evidence. Enforcement is
-two-sided and both sides are now wired:
+The effective grant is the intersection of what the operator approved
+and what the current route can enforce. The [runtime
+verifier](../../newt-core/src/ocap.rs) checks the properties in
+`B1Property::REQUIRED`. It describes missing evidence on refusal.
 
-- **Runtime** (`newt-core/src/ocap.rs`): a checker returns
-  `Verification::{Verified{evidence} | Absent{deviation, reason}}`; a dangerous
-  capability calls `require(verify_X())?` before doing anything. Today every
-  verifier returns `Absent`, so every dangerous path refuses.
-- **CI** (`scripts/ocap_check.py`, `just ocap-check`): statically asserts every
-  `OCAP-DANGER:<id>` site carries its `OCAP-GATE:<id>` within 20 lines while the
-  deviation is open. The gates **cannot be removed** without turning the build red.
+`verify_b1()` has no live isolated request. It always returns `Absent`.
+Even a working disclosure filter can satisfy only that one property.
+The generic entry points `seed_live_credential` and
+`admit_untrusted_remote` remain disabled. A historical receipt never
+unlocks either gate.
 
-The scaffold ships **3 `OCAP-DANGER` sites** — `seed_live_credential` (gated on
-`b1-os-isolation` *and* `disclosure-gate-live-path`) and `admit_untrusted_remote`
-(gated on `b1-os-isolation`) — all fail-closed.
+## 2. Execution routes
 
-## 2. Closing `b1-os-isolation` (the critical one)
-
-**Invariant:** uid-namespace + Landlock fs + seccomp + a **default-deny netns**
-whose *only* egress is a broker proxy (DNS included). `verify_b1()` flips to
-`Verified` only when the full stack is present and fail-closed **at session
-seed** — re-checked per session (no COW-cloned-pod skip).
-
-Per-OS floor (`captured-shell-cross-platform.md`):
-
-| OS | Mechanism |
+| Route | What it can establish |
 |---|---|
-| Linux | Landlock (fs + net, kernel ≥ 6.7) + seccomp + user/net namespaces + egress proxy |
-| macOS | Seatbelt (`sandbox-exec`) profile / App Sandbox + egress proxy |
-| Windows | AppContainer + Job Object + WFP filters + egress proxy |
+| Denied-network Linux shell, confined stdio MCP and ordinary confined executor | Direct and local socket denial. Anonymous stream and sequenced-packet pairs support internal communication. |
+| Linux private build | Isolated loopback on successful setup. Setup failure selects denial. Both cases deny host Unix sockets. |
+| Isolated Linux broker session | A bounded request and reply on dedicated pipes for one process. The child has no socket authority. |
+| Other targets and builds without confinement | No admission through the isolated broker. The existing platform-specific policies for ordinary work still apply. |
 
-The **egress proxy is the boundary**, not redaction: the worker's netns has no
-route to the internet except the proxy, which holds the credential and presents
-it to *allowed* destinations. A monitor bypass inside the box still cannot reach
-the network.
+Bridle supplies an exclusive borrow of a live isolated session. The
+[broker](../../newt-core/src/ocap/broker/session.rs) checks it again after
+name resolution and credential lookup, and before returning a status.
+The session supplies filesystem, network, environment, descriptor and
+process lifetime restrictions. An unsupported setup must refuse. An
+availability check on the machine cannot establish any of these properties
+for a particular child.
 
-## 3. Closing `disclosure-gate-live-path`
+## 3. Disclosure filtering
 
-**Invariant:** *every* tool result passes a **single disclosure filter** before
-it is pushed into `messages` — one chokepoint, on the live path (not just the
-next-turn observation, and not shape-only regex). `verify_disclosure_gate()`
-flips to `Verified` when (a) all disclosure paths share one chokepoint and (b) a
-**canary** value seeded at session start never appears in any `{"role":"tool"}`
-message or summary. The robust filter is **by known value** (the broker knows the
-exact secret), not by shape — re-encoding defeats shape-matching.
+Install a session disclosure guard on the executor thread. It must
+redact its registered values, including the exact synthetic or scoped
+credential selected by this request. The service checks the live guard
+again after asynchronous work. An absent, empty or unrelated filter
+stops the operation. The broker filters the fixed reply and withholds it
+if the text changes. Headers, response bodies and transport diagnostics
+never enter the child reply.
 
-## 4. The credential broker (`seed_live_credential` / the `pa login` use case)
+## 4. One approved HTTPS GET
 
-The operator runs `pa login`, which mints short-lived scoped tokens. Instead of
-writing the token into the agent's environment (ambient authority the model can
-read and exfiltrate), the broker design:
+The trusted host calls
+[`serve_approved_get`](../../newt-core/src/ocap/broker.rs) with an
+isolated session, one operator-approved URL, a non-secret credential
+label, a fresh effective grant for this operation, a host-only audit
+directory and a credential resolver. This is a host library API. It
+does not install a general-purpose proxy or add an interactive command.
 
-1. keeps the **token value out of the box** — the worker/model never sees it;
-2. the broker (in the trusted plane, behind the egress proxy) **presents the
-   token to outbound requests** to allowed hosts only;
-3. `seed_live_credential` carries only a non-secret `label` for the ledger.
+1. The child sends one label. The host checks the label and its request
+   content ID, the session, the live filter, the destination, the call
+   allowance and grant generation.
+2. The host records its intent before DNS or credential lookup.
+   [Address screening](../../newt-core/src/web_fetch/broker.rs) uses the
+   system resolver, excludes private addresses and pins the result. The
+   client disables redirects, retries and ambient proxies.
+3. Only the host resolves the scoped value. The [dispatch
+   check](../../newt-core/src/ocap/broker/session.rs) accounts for every
+   required property before the host sends the authorized GET. A
+   successful response permits the fixed reply `ok`.
+4. After a successful child exit the [journal](../../newt-core/src/ocap/broker/audit.rs)
+   records completion against the intent. It stores content IDs for the
+   approval, request and fence, plus the outcome. Invalid history stops
+   further use. Cancellation can leave an unresolved intent. A failed or
+   missing completion does not establish that no request was sent.
 
-It refuses (`FailClosed`) until **both** `verify_b1` and `verify_disclosure_gate`
-pass — so a live credential is never seeded into an unsandboxed, un-gated box.
-This is the *practical caveat* in the register made enforceable: function is kept
-by keeping the dangerous part disabled, bounded by construction.
+The [integration fixture](../../newt-core/src/ocap/broker/session_tests.rs)
+uses a native child and an in-memory request sink. Its token is synthetic.
+It checks the authorization boundary without exercising a live service.
 
 ## 5. Separation of duties (`sod-proposer-not-worker`)
 
-A future verifier `verify_sod()` gates **auto-apply of any proposed policy**: the
-proposer must be a cryptographically distinct, more-trusted identity than the
-confined worker (`proposer_fp != worker_fp`), and observe-then-propose must be
-taint-aware (down-weight worker-controlled transcript). Until then, every policy
-promotion needs a human approval bound to the lowered-`Caveats` hash.
+Policy promotion still needs human approval bound to the lowered
+`Caveats` hash. Automatic application requires an independent proposer
+identity and a review that accounts for worker influence on observations.
+The existing `verify_sod()` gate continues to refuse automatic promotion.
 
-## 6. The ratchet: how a deviation closes
+Ordinary process grants, dependency fetching and remote admission retain
+their own approval requirements. A successful broker request says
+nothing about another executable or an operator-supplied workflow script.
 
-1. Build the invariant's enforcement (e.g. the Linux Landlock+netns+proxy stack).
-2. Flip its `verify_*()` from `Absent` to `Verified{evidence}` (evidence = what
-   was confirmed at session seed).
-3. The fail-closed gate now passes → the capability **unlocks** — the ceiling
-   rises *toward, never above* the human's grant.
-4. Update the register entry's `Status: OPEN → CLOSED`; `ocap-check`'s code guard
-   stops requiring the marker (closed deviations are exempt), and a regressed
-   verifier is caught by the runtime refusal + the canary/ratchet tests.
+## 6. Validation
 
-Zero open deviations = full OCAP = full function.
+Run `just ocap-check` to check the register, guarded sites and the
+unreachability of the generic entry points. Run
+`cargo test -p newt-core --lib -- ocap::` to check admission, disclosure
+and the isolated-session contract. The supported Linux test also
+requires the corresponding kernel facilities. Use
+`cargo test -p newt-policy --test netguard_egress_deny` for the helper's
+network policy and `cargo test -p newt-core --test af_unix_deputy --test net_guard_executor`
+for the ordinary Linux executor routes.
 
-## 7. Scope
-
-**In this scaffold:** the `Verification` interface, fail-closed `verify_b1` /
-`verify_disclosure_gate`, the `seed_live_credential` / `admit_untrusted_remote`
-gates with `OCAP-DANGER`/`OCAP-GATE` markers, unit tests, and the `ocap-check`
-teeth.
-
-**Out of scope (follow-ups):** the real per-OS sandbox + egress proxy (B1); the
-single disclosure chokepoint + canary harness; the broker transport; `verify_sod`
-+ the proposer key; wiring `just ocap-check` into the pre-push hook / CI as a
-blocking gate (deferred to avoid colliding with concurrent CI changes — do it
-once the credential path begins to land); the policy-authoring assistant (the
-multi-path caveat helper).
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:44 EST | Date: 2026-12-27

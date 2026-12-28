@@ -1,35 +1,12 @@
-//! Kernel egress default-deny for confined children — the network half of the
-//! b1 floor that Landlock cannot provide.
+//! Linux deny-all network guard for confined children (#1599).
 //!
-//! agent-bridle's Landlock net fence kernel-denies **TCP only** (ABI-v4
-//! `LANDLOCK_ACCESS_NET_CONNECT_TCP`). UDP, DNS (UDP/TCP :53), ICMP, and raw
-//! packet egress are NOT covered — a hostile child under `net: none` can still
-//! resolve names and exfiltrate over UDP. This module closes that with a
-//! seccomp-BPF filter that denies the `socket()` syscall for the off-box address
-//! families (`AF_INET` / `AF_INET6` / `AF_PACKET`), so **no** network socket can
-//! be created regardless of protocol.
+//! The guard closes inherited descriptors and denies socket creation,
+//! including local sockets. It keeps only anonymous Unix stream and
+//! sequenced-packet pairs for communication inside the confined job.
 //!
-//! It needs no privilege, user namespace, or root: an unprivileged process may
-//! install a seccomp filter once `PR_SET_NO_NEW_PRIVS` is set (which
-//! [`seccompiler::apply_filter`] does). This is the enforcement path chosen
-//! because unprivileged network namespaces are unavailable on hosts that set
-//! `kernel.apparmor_restrict_unprivileged_userns=1` (Ubuntu ≥ 23.10) — seccomp
-//! is host-policy-independent.
-//!
-//! `AF_UNIX` (local IPC) is deliberately allowed. **Correction (closure-proof,
-//! `af_unix_deputy.rs`):** contrary to an earlier note here, Landlock does NOT
-//! govern unix-socket `connect` — its `AccessFs` rights have no such right — so a
-//! confined child can `connect()` to a host AF_UNIX deputy at BOTH a pathname
-//! (outside the fs fence) AND an abstract name. So allowing `AF_UNIX` leaves an
-//! INDIRECT-egress residual (a network-relaying local deputy), tracked as the
-//! ACTIVE `local-deputy-egress` deviation and closed only by the deferred netns /
-//! mediated-egress floor (#1599). The direct-socket floor here still stands: no
-//! `AF_INET`/`AF_INET6`/`AF_PACKET` socket can be created.
-//!
-//! Deny-all builds select their network floor together with Landlock before
-//! this helper executes: private loopback in a fresh network namespace, or
-//! both existing denials on setup failure. The internal inherited-build path
-//! preserves that already-installed floor. Other lanes keep this family deny.
+//! Private builds inherit their own pre-exec network policy. It can retain
+//! private loopback on successful setup. No ordinary guard is sufficient
+//! evidence for the separate credential-bearing broker.
 
 /// Whether the seccomp egress-deny floor can be built and installed on this
 /// platform. Linux-only; elsewhere the confined executor fails closed before a
@@ -48,40 +25,49 @@ mod linux {
         SeccompFilter, SeccompRule, TargetArch,
     };
 
-    /// The address families that reach off the box. Denying `socket()` for these
-    /// is a total egress deny for the child: TCP, UDP, DNS, ICMP, and raw.
-    fn egress_families() -> [u64; 3] {
-        [
-            libc::AF_INET as u64,
-            libc::AF_INET6 as u64,
-            libc::AF_PACKET as u64,
-        ]
+    /// The only internal IPC socket pairs we retain are anonymous Unix
+    /// streams and sequenced packets. Preserve the usual descriptor flags.
+    fn pair_denials() -> Result<Vec<SeccompRule>, String> {
+        let differs = |index, value: i32| {
+            SeccompCondition::new(
+                index,
+                SeccompCmpArgLen::Dword,
+                SeccompCmpOp::Ne,
+                value as u64,
+            )
+            .map_err(|e| e.to_string())
+        };
+        let rule = |conditions| SeccompRule::new(conditions).map_err(|e| e.to_string());
+        // Conditions in a rule are ANDed. A type outside every supported
+        // combination is denied, as is any other domain or protocol.
+        let mut outside_allowed_types = Vec::new();
+        for kind in [libc::SOCK_STREAM, libc::SOCK_SEQPACKET] {
+            for flags in [
+                0,
+                libc::SOCK_CLOEXEC,
+                libc::SOCK_NONBLOCK,
+                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            ] {
+                outside_allowed_types.push(differs(1, kind | flags)?);
+            }
+        }
+        Ok(vec![
+            rule(vec![differs(0, libc::AF_UNIX)?])?,
+            rule(vec![differs(2, 0)?])?,
+            rule(outside_allowed_types)?,
+        ])
     }
 
-    /// Build the deny-egress BPF program without installing it (so it can be
-    /// constructed in a parent and applied in a post-`fork` child, and so it is
-    /// unit-testable). One rule per off-box family, matched on `socket()`'s
-    /// `domain` argument (arg 0).
+    /// Build the filter for a denied-network child before installation.
     pub fn egress_deny_program() -> Result<BpfProgram, String> {
-        let rules: Vec<SeccompRule> = egress_families()
-            .into_iter()
-            .map(|fam| {
-                let cond = SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, fam)
-                    .map_err(|e| e.to_string())?;
-                SeccompRule::new(vec![cond]).map_err(|e| e.to_string())
-            })
-            .collect::<Result<_, String>>()?;
-
-        let mut per_syscall: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-        per_syscall.insert(libc::SYS_socket, rules);
-
+        let per_syscall = BTreeMap::from([
+            (libc::SYS_socket, Vec::new()),
+            (libc::SYS_socketpair, pair_denials()?),
+            (libc::SYS_io_uring_setup, Vec::new()),
+        ]);
         let filter = SeccompFilter::new(
             per_syscall,
-            // Default for every other syscall — and for `socket()` with a
-            // non-matched family (e.g. AF_UNIX): allow.
             SeccompAction::Allow,
-            // A matched off-box `socket()`: fail with EACCES (a clean, catchable
-            // "permission denied" the child sees as an unreachable network).
             SeccompAction::Errno(libc::EACCES as u32),
             TargetArch::try_from(std::env::consts::ARCH).map_err(|e| e.to_string())?,
         )
@@ -139,13 +125,11 @@ mod linux {
         pub const TCP_WRONG_ERRNO: i32 = 3;
         pub const UDP_NOT_DENIED: i32 = 4;
         pub const RAW_NOT_DENIED: i32 = 5;
-        pub const UNIX_WRONGLY_DENIED: i32 = 6;
+        pub const UNIX_NOT_DENIED: i32 = 6;
     }
 
-    /// Probe, on the CURRENT thread (which must already have the filter
-    /// installed), that off-box `socket()` is kernel-denied while `AF_UNIX`
-    /// survives. Returns `Ok(())` when the floor holds, else the failing
-    /// [`probe_code`]. Uses only raw syscalls — safe post-`fork`.
+    /// Check the installed direct and local socket restrictions on this
+    /// thread. The guard reports the first failure to its caller.
     ///
     /// # Safety
     /// Calls `libc::socket`/`close`; must run after `install_egress_deny`.
@@ -173,12 +157,14 @@ mod linux {
             unsafe { libc::close(sp) };
             return Err(probe_code::RAW_NOT_DENIED);
         }
-        // Local IPC must still work (fs fence governs its path, not seccomp).
         let su = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-        if su < 0 {
-            return Err(probe_code::UNIX_WRONGLY_DENIED);
+        if su >= 0 {
+            unsafe { libc::close(su) };
+            return Err(probe_code::UNIX_NOT_DENIED);
         }
-        unsafe { libc::close(su) };
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EACCES) {
+            return Err(probe_code::UNIX_NOT_DENIED);
+        }
         Ok(())
     }
 
@@ -223,7 +209,7 @@ mod linux {
 
         // Build spawns already installed their network floor atomically with
         // Landlock in the child: either a private loopback namespace or the
-        // original deny-all filters. Reinstalling a family denial here would
+        // deny-all filters. Reinstalling the full socket denial here would
         // destroy loopback in the successful namespace. This internal selector
         // is supplied only by the build spawn path, never from model argv/env.
         let inherited_build = args.peek().is_some_and(|a| a == "--inherit-build-network");
@@ -311,3 +297,5 @@ mod tests {
         assert!(egress_deny_supported());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

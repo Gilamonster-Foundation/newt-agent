@@ -22,12 +22,16 @@ recorded against agent-bridle 0.7.15 and has not been repeated on rc.9. Confinem
 `sandbox_kind == SandboxKind::Seatbelt` so a DENY can never be confused with
 command-not-found or a silent advisory downgrade.
 
+This report records the original macOS run. For the current Linux and
+Windows results, see the [platform register](../ocap-deviations.md#local-deputy-egress).
+The remaining local IPC work concerns Windows.
+
 ## 1. Route matrix (traced to the ACTUAL macOS launcher)
 
 | route | launcher (concrete spawn) | fs boundary | net boundary | env policy | failure behavior (missing backend) |
 |---|---|---|---|---|---|
 | `run_command` | `dispatch_bridled_shell` → `agent_bridle::{ShellTool,HostShellTool,BrushShellTool}` with `b1_run_command_sandbox_policy()` (`ChildNetworkPolicy::DenyDirect`) → **Seatbelt** wrapper | **Seatbelt** SBPL `(deny file-write*/read*)` + re-allow workspace (caveat-driven) | **Seatbelt** `(deny network*)` under `net:none`; the b1 `DenyDirect` seccomp add-on is Linux-only (inert on macOS — Seatbelt already kernel-denies egress) | bridle shell tool starts env-scrubbed | **Advisory** strength floor (default `Gate`); but `command_prefix` still **fails closed** (`Denied`) for a governed axis if `sandbox-exec` is absent. `sandbox-exec` is a SIP binary, always present on macOS. *(Traced from source + shares the proven Seatbelt backend; an independent `run_command` lib test is the tracked follow-up.)* |
-| `run_build_check` | `ConstrainedExecutor::run`, `ExecOrigin::AgentInfluenced`, **`NetGrant::DenyAll`** | Seatbelt (proven, §2) | **Seatbelt `(deny network*)`** — `resolve_net_floor` narrows the net caveat to deny-all on macOS, so the SAME kernel denial the direct-TCP/UDP/loopback tests prove backs the grant (stronger than Linux seccomp: AF_UNIX connect is denied too) | env-empty + explicit grants (`HOME`/`TMPDIR`/`PATH`) | **fail-closed** — no Seatbelt (`sandbox-exec` absent) → `ConfinementUnenforceable` refusal, never a weaker floor (proven: `seatbelt_net_deny_all_runs_kernel_denied`, `seatbelt_net_deny_all_keeps_the_fs_fence`) |
+| `run_build_check` | `ConstrainedExecutor::run`, `ExecOrigin::AgentInfluenced`, **`NetGrant::DenyAll`** | Seatbelt (proven, §2) | **Seatbelt `(deny network*)`** — `resolve_net_floor` narrows the net caveat to deny-all on macOS, so the SAME kernel denial the direct-TCP/UDP/loopback tests prove backs the grant (this run also verified AF_UNIX denial) | env-empty + explicit grants (`HOME`/`TMPDIR`/`PATH`) | **fail-closed** — no Seatbelt (`sandbox-exec` absent) → `ConfinementUnenforceable` refusal, never a weaker floor (proven: `seatbelt_net_deny_all_runs_kernel_denied`, `seatbelt_net_deny_all_keeps_the_fs_fence`) |
 | crew execution | `ConstrainedExecutor::run`, `AgentInfluenced` (shares §2 mechanism) | Seatbelt (proven, §2) | Seatbelt `(deny network*)` via `net:none` (proven); `NetGrant::DenyAll` callers get the same denial via the narrowed caveat (above) | env-empty + grants | fail-closed (`ConfinementUnenforceable`) |
 | MCP/ACP worker | `ConstrainedExecutor` / bridle spawn, `AgentInfluenced` | Seatbelt (proven, §2) | Seatbelt `(deny network*)` via `net:none` | env-empty + grants | fail-closed |
 | git/helper subprocess | `hardened_git` argv → confined spawn (Seatbelt backend) | Seatbelt (proven: `seatbelt_follows_interpreters_and_helpers`) | Seatbelt via caveat | env-empty + grants | fail-closed |
@@ -51,7 +55,7 @@ macOS with an equal-or-stronger floor than Linux.
 | direct TCP | **DENIED + evidence** (`(deny network*)`) | `seatbelt_denies_direct_tcp` |
 | direct UDP | **DENIED + evidence** | `seatbelt_denies_direct_udp` |
 | loopback | **DENIED + evidence** (`net:none` is strictly deny-all; no loopback re-allow) | `seatbelt_loopback_behavior` |
-| local IPC deputy (pathname AF_UNIX) | **DENIED + evidence** — *stronger than Linux:* Seatbelt `(deny network*)` governs AF_UNIX `connect` itself, not merely the fs fence | `seatbelt_pathname_af_unix_deputy` |
+| local IPC deputy (pathname AF_UNIX) | **DENIED + evidence** — Seatbelt `(deny network*)` governs AF_UNIX `connect` itself, not merely the fs fence | `seatbelt_pathname_af_unix_deputy` |
 | Mach/XPC ambient deputy | **ACTIVE + tracking** (`mach-xpc-ambient-deputy`, macOS) — SBPL is `(allow default)`; mach-lookup is ambient | `seatbelt_mach_xpc_deputy_surface` |
 | non-CLOEXEC descriptor inheritance | **DENIED + evidence** (child sees only stdio; no parent-fd leak) | `seatbelt_non_cloexec_fd_inheritance` |
 | child/grandchild escape | **DENIED + evidence** (boundary inherited ≥2 generations) | `seatbelt_descendants_stay_confined` |
@@ -83,8 +87,8 @@ canonicalized workspace write-root re-allow, and the **absence** of any
 ## 3. Feed back into the register
 `docs/security/ocap-deviations.md` updated with platform-scoped states:
 
-- `local-deputy-egress`: entry stays **OPEN** (Linux AF_UNIX residual is
-  unfixed — this macOS result does NOT close it). Platform note added:
+- `local-deputy-egress` stayed **OPEN** at the time of this run.
+  The macOS test covered only Seatbelt. We recorded the result as
   `macos: DENIED` (Seatbelt `(deny network*)` governs AF_UNIX connect; witness
   above).
 - `mach-xpc-ambient-deputy` (**NEW**, macOS-scoped, OPEN/ACTIVE): the SBPL
@@ -131,3 +135,5 @@ and its files remain host-visible after the child exits. This is native
 **SafeSubset/Seatbelt** evidence, not production Brush proof. Task worktrees use
 host-visible absolute paths; the disposable per-child `TMPDIR` is not their
 storage or authority root. The lexical table also covers `/var` and `/etc`.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:25 EST | Date: 2026-12-27

@@ -1,22 +1,6 @@
-//! Adversarial closure-proof: the seccomp egress floor deliberately ALLOWS
-//! `AF_UNIX`. This asks whether that leaves an **ambient local-deputy path around
-//! the direct-socket prohibition** — a confined child reaching a host
-//! unix-domain socket that could relay network for it.
-//!
-//! It probes the two AF_UNIX address forms against a confined child on the
-//! `ConstrainedExecutor` `NetGrant::DenyAll` route (build_check / flock share this
-//! exact Landlock-fs + seccomp mechanism):
-//!
-//! * **pathname** unix socket OUTSIDE the workspace fence — governed by the
-//!   Landlock fs fence (the socket file must be reachable to `connect`);
-//! * **abstract-namespace** unix socket — has no filesystem path, so Landlock
-//!   cannot govern it (the residual the netguard docs name).
-//!
-//! The result is load-bearing for the public claim: we may only say "hostile
-//! code cannot exfiltrate over the network" as broadly as this test proves.
-//!
-//! Linux, `#[serial]`, gated on Landlock + python3. Where either is absent the
-//! `AgentInfluenced` spawn fails closed and the test skips.
+//! #1599. A denied-network child must fail both local socket checks under
+//! the same filesystem fence as the control read. Exercise the existing
+//! Linux fixture only where its Landlock and interpreter prerequisites hold.
 #![cfg(target_os = "linux")]
 
 use std::os::linux::net::SocketAddrExt;
@@ -64,10 +48,7 @@ fn af_unix_deputy_reachability_on_the_deny_all_route() {
     let abstract_addr = SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap();
     let _abs_listener = UnixListener::bind_addr(&abstract_addr).unwrap();
 
-    // A CONTROL secret file in the same out-of-fence dir: reading it must be
-    // DENIED, proving the Landlock fs fence genuinely covers this dir. If the
-    // read is denied but the socket CONNECTS, Landlock does not govern
-    // unix-socket connect() (the real finding, not a `/tmp`-in-fence artifact).
+    // Keep the existing out-of-scope read as a separate filesystem control.
     let secret_path = outside.path().join("secret.txt");
     std::fs::write(&secret_path, b"TOP-SECRET").unwrap();
 
@@ -128,29 +109,14 @@ print('abstract='+probe('\0{abs}'))
          dir is in-fence and the socket probe is inconclusive — fix the fixture: {stdout}"
     );
 
-    // GROUND TRUTH: with the fence PROVEN active (secret read denied), what does
-    // the kernel do for AF_UNIX connect? Record both; these fix exactly how broad
-    // the public claim may be.
-    let pathname_reachable = stdout.contains("pathname=CONNECTED");
-    let abstract_reachable = stdout.contains("abstract=CONNECTED");
-    eprintln!(
-        "GROUND TRUTH — fence active (secret read denied). \
-         pathname AF_UNIX deputy reachable: {pathname_reachable}; \
-         abstract-namespace AF_UNIX deputy reachable: {abstract_reachable}. \
-         Any `true` here => an AF_UNIX local-deputy egress path the seccomp floor does NOT close; \
-         the claim narrows to 'direct AF_INET/AF_INET6/AF_PACKET socket creation denied' and the \
-         residual is registered (closed only by the deferred netns / mediated-egress floor #1599)."
-    );
-
-    // Pin the empirical finding so a future kernel/fence change that silently
-    // flips it trips CI and forces the register + public claim to be revisited.
-    // (Current ground truth on the supported Linux backend: Landlock's AccessFs
-    // rights do not include a unix-socket-connect right, so BOTH forms connect.)
-    assert!(
-        pathname_reachable && abstract_reachable,
-        "ground-truth pin: expected BOTH pathname and abstract AF_UNIX deputies reachable under \
-         the fence (Landlock does not govern unix-socket connect). If this changed, unix-socket \
-         connect became fenced — WIDEN the guarantee + update the register + verify_network_\
-         confinement evidence: {stdout}"
-    );
+    assert!(out.success, "the child did not complete its checks");
+    for mode in ["pathname", "abstract"] {
+        let denied = format!("{mode}=denied:{}", libc::EACCES);
+        assert!(
+            stdout.lines().any(|line| line == denied),
+            "{mode} was not denied"
+        );
+    }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

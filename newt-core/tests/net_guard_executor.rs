@@ -50,8 +50,7 @@ fn run(req: &ExecRequest) -> Option<ConfinedOutput> {
 #[test]
 #[serial]
 fn guard_denies_egress_for_the_live_child_via_the_executor() {
-    // The guard's own probe, run THROUGH the executor: exit 0 iff seccomp denied
-    // TCP/UDP/raw while AF_UNIX survived — proving the floor reached the child.
+    // Run the guard's own direct and local socket checks through the executor.
     let ws = tempdir().unwrap();
     let req = ExecRequest::new(
         ExecOrigin::AgentInfluenced,
@@ -94,11 +93,7 @@ fn a_nested_shell_and_descendant_cannot_open_a_socket() {
 #[test]
 #[serial]
 fn build_tool_caveats_under_deny_all_deny_a_build_steps_egress() {
-    // The exact contract run_build_check + flock now apply (b1 slice 1b):
-    // build_tool_caveats (net: none) + NetGrant::DenyAll. Run the guard's egress
-    // probe under that contract — exit 0 iff seccomp denied TCP/UDP/raw while
-    // AF_UNIX survived, proving a hostile `build.rs` / test cannot resolve a name
-    // or exfiltrate over UDP (the leg the net:none Landlock TCP-deny alone misses).
+    // Exercise the denied-network floor with the actual build caveats.
     let ws = tempdir().unwrap();
     let req = ExecRequest::new(
         ExecOrigin::AgentInfluenced,
@@ -155,3 +150,5 @@ fn deny_all_refuses_when_the_guard_binary_is_missing() {
         other => panic!("expected fail-closed refusal when the guard is missing, got {other:?}"),
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

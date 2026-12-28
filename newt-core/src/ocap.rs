@@ -14,12 +14,15 @@
 //! site carries its `OCAP-GATE:<id>` while the deviation is open — so these gates
 //! cannot be removed without turning the build red.
 //!
-//! Everything here is **fail-closed**: the verifiers return [`Verification::Absent`]
-//! until the real OS-isolation / disclosure-filter / broker code lands, so the
-//! dangerous paths are structurally unreachable — bounded *by construction*, not by
-//! discipline. See `docs/design/ocap-enforcement.md` for the architecture.
+//! The disclosure verifier checks the active thread. Admission of a live
+//! credential or untrusted remote also needs execution evidence for this
+//! session. Missing evidence keeps both gates closed. See
+//! `docs/design/ocap-enforcement.md`.
 
 use std::fmt;
+
+#[cfg(feature = "confine")]
+pub mod broker;
 
 /// The result of checking one OCAP invariant at runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,39 +172,15 @@ pub struct B1Floor {
 }
 
 impl B1Floor {
-    /// The status of the **live attacker-exec path** (`run_command` →
-    /// `dispatch_bridled_shell` → agent-bridle shell) today.
+    /// Known structural gaps on the confined shell route. This is a
+    /// description of the implementation, never proof about a given child.
     ///
-    /// That path spawns through agent-bridle's `ShellTool`, which applies a
-    /// Landlock filesystem fence + the seccomp `socket()`-family egress deny
-    /// (agent-bridle 0.7.15 `ChildNetworkPolicy::DenyDirect`, wired in slice 2).
-    /// So of the required properties, as of the b1 slice stack:
-    ///
-    /// * [`DirectNetworkEgressDenied`] IS now proven on this path — no
-    ///   AF_INET/AF_INET6/AF_PACKET socket can be created (seccomp), grounded by
-    ///   `run_command_child_under_net_none_cannot_open_a_socket_b1`. (Not in the
-    ///   unmet set below.)
-    /// * [`MediatedEgressOnly`] is **not** proven — there is no mediated egress
-    ///   broker (deferred, #1599), and worse, a confined child can still reach a
-    ///   host AF_UNIX deputy (pathname + abstract; `af_unix_deputy.rs`), so egress
-    ///   is not broker-only. This is the property `local-deputy-egress` tracks.
-    /// * [`InheritedHandleIsolation`] is **not** proven on this path — the
-    ///   run_command route's fd hygiene is CLOEXEC-based, not the explicit
-    ///   `close_range(3,~0)` the `ConstrainedExecutor` `DenyAll` lane performs
-    ///   (`run_command_route_fd_hygiene_is_cloexec_based_not_explicit_close`).
-    /// * [`ProcessTreeContainment`] is **not** proven on this path — cgroup
-    ///   subtree-kill is wired into the `ConstrainedExecutor` lane, not this shell
-    ///   path.
-    ///
-    /// So `verify_b1` stays `Absent` naming [`MediatedEgressOnly`] — the
-    /// credential-bearing floor genuinely still absent — never the (now-met)
-    /// direct-egress property. This constructor reports the *known structural*
-    /// gaps; it never manufactures a proof.
-    ///
-    /// [`DirectNetworkEgressDenied`]: B1Property::DirectNetworkEgressDenied
-    /// [`MediatedEgressOnly`]: B1Property::MediatedEgressOnly
-    /// [`InheritedHandleIsolation`]: B1Property::InheritedHandleIsolation
-    /// [`ProcessTreeContainment`]: B1Property::ProcessTreeContainment
+    /// Linux's safe-subset shell uses Bridle's descriptor guard, and the
+    /// separate net guard closes inherited descriptors too. Neither proves
+    /// inherited-handle isolation across all routes for a live session.
+    /// Private builds may use isolated loopback or direct-denial fallback.
+    /// Neither establishes exclusive mediation or process tree ownership.
+    /// See `docs/security/ocap-deviations.md`, #749 and #1599.
     #[must_use]
     pub fn live_attacker_path() -> Self {
         Self {
@@ -210,6 +189,45 @@ impl B1Floor {
                 B1Property::InheritedHandleIsolation,
                 B1Property::ProcessTreeContainment,
             ],
+        }
+    }
+
+    /// Session admission starts with no evidence. The existing disclosure
+    /// verifier alone can confirm its property on this thread. A host
+    /// feature check cannot attest what a running child actually inherited.
+    /// No caller-supplied flags or report fields can satisfy these checks.
+    fn current_session() -> Self {
+        let disclosure = verify_disclosure_gate().is_verified();
+        Self {
+            unmet: B1Property::REQUIRED
+                .into_iter()
+                .filter(|property| {
+                    !matches!(property, B1Property::DisclosureFiltering) || !disclosure
+                })
+                .collect(),
+        }
+    }
+
+    /// Evaluate the same complete set for the ordinary gate and for the
+    /// broker's live, borrowed request. Reports cannot authorize a request.
+    fn verify_b1(self) -> Verification {
+        if self.is_complete() {
+            return Verification::Verified {
+                evidence: "All required properties checked for this isolated request".into(),
+            };
+        }
+        let missing = self
+            .unmet
+            .into_iter()
+            .map(B1Property::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Verification::Absent {
+            deviation: "b1-os-isolation",
+            reason: format!(
+                "Missing per-session evidence for {missing}. Admission requires verified properties, \
+                 not a fixed uid-ns/netns stack. Only a live isolated broker request can qualify."
+            ),
         }
     }
 
@@ -229,52 +247,11 @@ impl B1Floor {
     }
 }
 
-/// Verify **b1-os-isolation** as a set of proven security PROPERTIES on the live
-/// attacker-exec path — filesystem confinement, direct-egress denial,
-/// mediated-egress-only, environment + credential isolation, inherited-handle
-/// isolation, process-tree containment, disclosure filtering, and fail-closed
-/// enforcement — each established by whatever mechanism the platform backend
-/// uses (NOT a fixed uid-ns/netns stack). See [`B1Property`].
-///
-/// **Stays [`Verification::Absent`] by construction** for two independent
-/// reasons, either of which alone forbids the flip:
-///
-/// 1. The live path (`run_command` → agent-bridle shell) does not yet prove the
-///    network-egress properties — see [`B1Floor::live_attacker_path`].
-/// 2. Proof is per-session *runtime evidence* that the actual child inherited
-///    the enforcement; there is no such evidence seam yet, so no property can be
-///    marked proven from host availability alone.
-///
-/// It is the SOLE remaining runtime lock on [`seed_live_credential`] +
-/// [`admit_untrusted_remote`]; flipping it hollowly would admit a live token
-/// into a still-reachable box. The flip is a later slice: the live `run_command`
-/// path fenced through the agent-bridle child-network policy + a per-session
-/// canary grounding test.
+/// Without a borrowed isolated request the ordinary gate always refuses.
+/// A verified broker transaction cannot confer authority on this caller.
 #[must_use]
 pub fn verify_b1() -> Verification {
-    let floor = B1Floor::live_attacker_path();
-    let reason = match floor.first_unmet() {
-        Some(p) => format!(
-            "b1 credential-floor property not proven on the live attacker-exec path \
-             (run_command → agent-bridle shell): {} — DIRECT off-box socket creation \
-             IS now denied there (seccomp, agent-bridle 0.7.15 DenyDirect), but there \
-             is no mediated-egress broker (deferred, #1599) and a confined child can \
-             still reach a host AF_UNIX deputy (local-deputy-egress), so egress is not \
-             broker-only; fd hygiene on this path is CLOEXEC-based and cgroup \
-             subtree-kill is not wired here. b1 is a set of PROVEN properties, each met \
-             by ANY sufficient mechanism, not a fixed uid-ns/netns stack",
-            p.name()
-        ),
-        // Unreachable today (the live path has unmet properties). Even a complete
-        // structural floor stays Absent until a per-session run records evidence.
-        None => "b1 structural floor complete but live-session enforcement is \
-                 unproven (per-session evidence seam + canary grounding test pending)"
-            .to_string(),
-    };
-    Verification::Absent {
-        deviation: "b1-os-isolation",
-        reason,
-    }
+    B1Floor::current_session().verify_b1()
 }
 
 /// Verify **disclosure-gate-live-path**: every tool result passes a single
@@ -1026,29 +1003,10 @@ pub fn verify_fail_closed_execution() -> Verification {
     }
 }
 
-/// Verify **untrusted-child DIRECT network confinement** — the *narrow*,
-/// provable property that an attacker-influenced child cannot create a DIRECT
-/// off-box socket (`AF_INET` / `AF_INET6` / `AF_PACKET` → `EACCES`). This is the
-/// basic network floor, split out from the stronger credential-bearing
-/// [`verify_b1`]: every `AgentInfluenced` child runs under the seccomp
-/// egress-deny floor by default (the `ConstrainedExecutor` `DenyAll` lane via
-/// `newt-net-guard`; the `run_command` shell via agent-bridle 0.7.15
-/// `ChildNetworkPolicy::DenyDirect`), and the spawn is REFUSED if the floor
-/// cannot be established.
-///
-/// `Verified` iff both halves are enforceable on this host: the seccomp filter
-/// ([`newt_policy::netguard::egress_deny_supported`]) and the Landlock fs fence
-/// ([`crate::confined_exec::kernel_fs_fence_available`]).
-///
-/// **This does NOT claim the child cannot reach the network at all.** The
-/// seccomp floor deliberately allows `AF_UNIX`, and Landlock does not govern
-/// unix-socket `connect`, so a confined child can still reach a host AF_UNIX
-/// deputy (`af_unix_deputy.rs`) — an INDIRECT-egress residual tracked as the
-/// ACTIVE `local-deputy-egress` deviation. This verifier asserts only the
-/// direct-socket denial, and must not unlock credential-seeding (that needs
-/// [`verify_b1`], which additionally requires the deferred mediated-egress
-/// broker). Grounded by `net_guard_executor.rs` +
-/// `run_command_child_under_net_none_cannot_open_a_socket_b1`.
+/// Check availability of the Linux direct network guard and filesystem
+/// fence. The ordinary route uses direct socket denial. Private builds can
+/// have isolated loopback. This check cannot establish exclusive mediation
+/// or any per-session property needed by [`verify_b1`].
 #[must_use]
 pub fn verify_network_confinement() -> Verification {
     #[cfg(target_os = "linux")]
@@ -1057,17 +1015,10 @@ pub fn verify_network_confinement() -> Verification {
             && crate::confined_exec::kernel_fs_fence_available()
         {
             Verification::Verified {
-                evidence: "every live attacker-exec path denies direct egress by default, \
-                           fail-closed: the ConstrainedExecutor callers (build_check / flock) run \
-                           under NetGrant::DenyAll -> newt-net-guard seccomp socket() deny for \
-                           AF_INET/AF_INET6/AF_PACKET (net_guard_executor.rs), and run_command's \
-                           agent-bridle shell installs the same seccomp deny at the spawn owner via \
-                           ChildNetworkPolicy::DenyDirect (agent-bridle 0.7.15), proven by \
-                           run_command_child_under_net_none_cannot_open_a_socket_b1 — all beneath \
-                           the Landlock fs fence. NARROW claim: no DIRECT off-box socket (AF_INET/\
-                           AF_INET6/AF_PACKET) can be created on any path. NOT a no-egress claim — \
-                           AF_UNIX local-deputy egress is a separate ACTIVE residual \
-                           (local-deputy-egress)"
+                evidence: "Linux direct network and filesystem guards are available. \
+                           DenyDirectAndLocal also denies local sockets. PrivateBuildNoLocal \
+                           can use isolated loopback or fall back to denial. Neither is \
+                           exclusive broker evidence (local-deputy-egress, #1599)."
                     .into(),
             }
         } else {
@@ -1139,11 +1090,7 @@ impl RuntimeEvidence {
         match g {
             Guarantee::FsConfinement => self.fs_object_bound.clone(),
             Guarantee::ProcessConfinement => Self::meet(&self.constrained_executor, &self.b1),
-            // NetworkConfinement reflects the FULL floor (b1). The seccomp
-            // egress-deny floor ([`verify_network_confinement`]) is real but
-            // OPT-IN (`NetGrant::DenyAll`) and does not cover the agent-bridle
-            // `run_command` model-exec path, so it does not by itself make the
-            // whole-agent guarantee Enforced — we do not over-claim here.
+            // The direct guard alone cannot establish exclusive mediation.
             Guarantee::NetworkConfinement => self.b1.clone(),
             Guarantee::EnvIsolation => self.constrained_executor.clone(),
             Guarantee::CredentialIsolation => Self::meet(&self.constrained_executor, &self.b1),
@@ -1256,3 +1203,5 @@ pub fn require_achieved(report: &SecurityReport, g: Guarantee) -> Result<(), Fai
 #[cfg(test)]
 #[path = "ocap_tests/mod.rs"]
 mod ocap_tests;
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25

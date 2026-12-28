@@ -45,8 +45,7 @@ fn linux_report_matches_live_verifier_state() {
         ));
     }
     let report = bare;
-    // NetworkConfinement still names the full credential-bearing b1 floor
-    // (the seccomp egress deny is opt-in and does not cover run_command).
+    // Direct denial leaves exclusive mediation unproven.
     assert!(matches!(
         report.achieved(Guarantee::NetworkConfinement),
         Achieved::Unverified {
@@ -212,3 +211,5 @@ fn current_report_reflects_build_platform() {
     // backstop is not in effect here.
     assert!(!report.is_enforced(Guarantee::DisclosureFiltering));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
