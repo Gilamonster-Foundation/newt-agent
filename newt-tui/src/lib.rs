@@ -5807,9 +5807,9 @@ impl PersonaStore {
         (Self::DEFAULT_NAME, CODER_PERSONA),
         ("coach", COACH_PERSONA),
         ("personal-assistant", PERSONAL_ASSISTANT_PERSONA),
-        ("steady", include_str!("../../personas/steady.md")),
-        ("direct", include_str!("../../personas/direct.md")),
-        ("sociable", include_str!("../../personas/sociable.md")),
+        ("steady", include_str!("../assets/personas/steady.md")),
+        ("direct", include_str!("../assets/personas/direct.md")),
+        ("sociable", include_str!("../assets/personas/sociable.md")),
     ];
 
     fn ensure_defaults(&self) -> anyhow::Result<()> {
@@ -5846,16 +5846,16 @@ const LEGACY_CODER_SEED_V082: &str = include_str!("legacy_coder_seed_v0.8.2.txt"
 /// The default coder persona (#2935): a short placeholder the user can edit.
 /// Using DEFAULT_SOUL here would send the soul twice when `--persona coder` is
 /// active (once from the identity block, once from the persona overlay).
-const CODER_PERSONA: &str = include_str!("../../personas/coder.md");
+const CODER_PERSONA: &str = include_str!("../assets/personas/coder.md");
 
 /// The read-only coach persona shipped as a repo template (FR-16, #1000), so
 /// `shipped_role_templates_parse` type-checks its front-matter beside the others.
-const COACH_PERSONA: &str = include_str!("../../personas/coach.md");
+const COACH_PERSONA: &str = include_str!("../assets/personas/coach.md");
 
 /// The Personal Assistant persona shipped as a repo template (#1021, FR-PA-3),
 /// so `shipped_role_templates_parse` type-checks its front-matter beside the
 /// others.
-const PERSONAL_ASSISTANT_PERSONA: &str = include_str!("../../personas/personal-assistant.md");
+const PERSONAL_ASSISTANT_PERSONA: &str = include_str!("../assets/personas/personal-assistant.md");
 
 /// FR-4 (#1041): names in `skills` that do NOT resolve to a `SKILL.md` under
 /// `search_dirs` — a persona's declared-but-missing skill bindings. Empty when
@@ -10905,4 +10905,4 @@ mod http_loop_tests;
 #[doc(hidden)]
 pub mod native_permission_test;
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 23:42 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:57 EST | Date: 2026-12-29

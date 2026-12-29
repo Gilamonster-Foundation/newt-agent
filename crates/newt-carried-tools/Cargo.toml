@@ -1,6 +1,6 @@
 [package]
 name = "newt-carried-tools"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -27,3 +27,5 @@ uu_date = "=0.12.0"
 
 [lints]
 workspace = true
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:45 EST | Date: 2026-12-29
