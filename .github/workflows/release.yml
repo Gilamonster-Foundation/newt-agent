@@ -135,14 +135,7 @@ jobs:
 
       - name: Build binaries
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p newt-agent -p newt-mcp-server
-
-      # #3151: on macOS the host's own `date` and `grep` are BSD, so the carried
-      # command pack ships beside `newt` as `tools/`, staged below by the script a
-      # user runs by hand (scripts/unix/install-carried-tools.sh).
-      - name: Build the carried command pack (macOS)
-        if: matrix.label == 'macos-arm64'
-        run: cargo build --release --locked --target ${{ matrix.target }} -p newt-carried-tools
+          cargo build --release --locked --target ${{ matrix.target }} -p newt-agent -p newt-mcp-server -p newt-carried-tools
 
       # platforms.json declares the glibc floor the npm shim enforces; the
       # binary is built on the pinned image above. If the builder's glibc
@@ -156,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           floor=$(jq -r '.[] | select(.key == "linux-x64") | .glibcMin' npm/platforms.json)
-          for bin in newt newt-mcp-server; do
+          for bin in newt newt-mcp-server newt-carried-tools newt-ambient-brush; do
             need=$(objdump -T "target/${{ matrix.target }}/release/${bin}" | grep -oE 'GLIBC_[0-9.]+' | sed 's/^GLIBC_//' | sort -V | tail -1)
             echo "${bin}: needs glibc ${need}; declared floor ${floor}"
             if [[ "$(printf '%s\n%s\n' "$need" "$floor" | sort -V | tail -1)" != "$floor" ]]; then
@@ -175,32 +168,36 @@ jobs:
           cp target/${{ matrix.target }}/release/newt "$STAGE/"
           cp target/${{ matrix.target }}/release/newt-mcp-server "$STAGE/"
           cp LICENSE README.md "$STAGE/"
-          if [ "${{ matrix.label }}" = "macos-arm64" ]; then
-            scripts/unix/install-carried-tools.sh \
-              --binary "target/${{ matrix.target }}/release/newt-carried-tools" \
-              --newt-directory "$STAGE"
-          fi
+          scripts/unix/test-carried-staging.sh
+          scripts/unix/install-carried-tools.sh \
+            --binary "target/${{ matrix.target }}/release/newt-carried-tools" \
+            --brush "target/${{ matrix.target }}/release/newt-ambient-brush" \
+            --newt-directory "$STAGE"
           tar -czf "$STAGE.tar.gz" "$STAGE"
-          if [ "${{ matrix.label }}" = "macos-arm64" ]; then
-            # Test what ships: the pack as the archive extracts it, not the staging directory.
-            # A release without the pack, or with one that does not run, fails here.
-            verify="$(mktemp -d)"
-            tar -xzf "$STAGE.tar.gz" -C "$verify"
-            scripts/unix/test-carried-tools.sh "$verify/$STAGE/tools"
-          fi
+          # Check the extracted files. A missing tool or an unusable link holds the release.
+          verify="$(mktemp -d)"
+          trap 'rm -rf "$verify"' EXIT
+          tar -xzf "$STAGE.tar.gz" -C "$verify"
+          scripts/unix/test-carried-tools.sh --require-brush "$verify/$STAGE/tools"
           echo "ARCHIVE=$STAGE.tar.gz" >> "$GITHUB_ENV"
 
       - name: Stage release contents (Windows)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $VERSION = "${env:GITHUB_REF_NAME}" -replace '/', '-'
           $STAGE = "newt-agent-$VERSION-${{ matrix.label }}"
           New-Item -ItemType Directory -Path $STAGE
           Copy-Item "target/${{ matrix.target }}/release/newt.exe" $STAGE/
           Copy-Item "target/${{ matrix.target }}/release/newt-mcp-server.exe" $STAGE/
           Copy-Item LICENSE, README.md $STAGE/
+          $release = "target/${{ matrix.target }}/release"
+          ./scripts/windows/Install-CarriedTools.ps1 -BinaryPath "$release/newt-carried-tools.exe" -BrushPath "$release/newt-ambient-brush.exe" -NewtDirectory $STAGE
           Compress-Archive -Path $STAGE -DestinationPath "$STAGE.zip"
+          $verify = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath "$STAGE.zip" -DestinationPath $verify
+          ./scripts/windows/Test-CarriedTools.ps1 -ToolsDirectory "$verify/$STAGE/tools" -RequireBrush
           echo "ARCHIVE=$STAGE.zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Upload archive artifact
@@ -246,6 +243,7 @@ jobs:
           tar -xzf "incoming/newt-agent-${TAG}-linux-x86_64.tar.gz" -C incoming/
           cp "incoming/newt-agent-${TAG}-linux-x86_64/newt" staging/
           cp "incoming/newt-agent-${TAG}-linux-x86_64/newt-mcp-server" staging/
+          cp -a "incoming/newt-agent-${TAG}-linux-x86_64/tools" staging/
           chmod +x staging/newt staging/newt-mcp-server
       - uses: dtolnay/rust-toolchain@stable
       # nfpm via `go install` — name-agnostic and version-pinned; Go is
@@ -262,6 +260,14 @@ jobs:
           mkdir -p dist
           nfpm pkg --config packaging/nfpm.yaml --packager deb --target dist/
           nfpm pkg --config packaging/nfpm.yaml --packager rpm --target dist/
+          extract="$(mktemp -d)"
+          trap 'rm -rf "$extract"' EXIT
+          dpkg-deb -x dist/*.deb "$extract"
+          for name in newt newt-mcp-server; do
+            test "$(realpath "$extract/usr/bin/$name")" = "$extract/usr/lib/newt-agent/$name"
+            test -x "$extract/usr/bin/$name"
+          done
+          scripts/unix/test-carried-tools.sh --require-brush "$extract/usr/lib/newt-agent/tools"
           ls -la dist/
       - name: Upload packages
         uses: actions/upload-artifact@v4
@@ -772,12 +778,12 @@ jobs:
   # ── npm binary shim (@gilamonster/<bin> + newt-agent umbrella) ────────────
   #
   # Delivers the `newt` + `newt-mcp-server` binaries to npm users the uv/esbuild
-  # way (newt-agent#1221): one tiny per-platform package carrying just the
-  # prebuilt binary + os/cpu, per-binary umbrellas `@gilamonster/<bin>` listing
+  # way (newt-agent#1221): one platform package per binary, with private tools
+  # for the CLI, and per-binary umbrellas `@gilamonster/<bin>` listing
   # them as optionalDependencies, and the unscoped `newt-agent` umbrella
   # (`npm i -g newt-agent` -> `newt`). No postinstall. Sources + design: npm/.
   #
-  # Ships only what build-binaries produces (-p newt-agent -p newt-mcp-server);
+  # Ships the CLI, command pack and MCP server from build-binaries.
   # newt-mcp-data / newt-provider-openai names are reserved but not built yet.
   #
   # Auth: npm OIDC trusted publishing. Each of the nine shipped packages must
@@ -840,16 +846,12 @@ jobs:
           for shim in "@gilamonster/newt" "@gilamonster/newt-mcp-server"; do
             bin="${shim##*/}"
             out="dist-npm/${bin}-${{ matrix.key }}"
-            # #3151: ship `date`, `grep` and `rg` from the carried command pack the archive
-            # holds (macOS only) beside newt: the two GNU behaviours the host lacks and the
-            # ripgrep `grep` needs. The rest of the pack stays out of the package for size.
-            pack="incoming/newt-agent-${GITHUB_REF_NAME}-${{ matrix.label }}/tools"
+            # The CLI keeps its private tools beside the binary on every platform.
             tools=()
-            if [ "$bin" = newt ] && [ -d "$pack" ]; then
-              subset="$RUNNER_TEMP/newt-npm-tools"
-              mkdir -p "$subset"
-              cp "$pack/date" "$pack/grep" "$pack/rg" "$pack/LICENSE-uutils" "$pack"/ripgrep-* "$subset/"
-              tools=(--tools "$subset")
+            if [ "$bin" = newt ]; then
+              pack="incoming/newt-agent-${GITHUB_REF_NAME}-${{ matrix.label }}/tools"
+              test -f "$pack/brush${{ matrix.binary_ext }}"
+              tools=(--tools "$pack")
             fi
             node npm/scripts/build-platform-package.mjs \
               --name "$shim" \
@@ -904,4 +906,5 @@ jobs:
                 npm publish --provenance --access public --tag "$channel"
               fi )
           done
-# Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 17:39 EDT | Date: 2026-08-12
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
