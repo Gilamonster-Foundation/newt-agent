@@ -1,35 +1,95 @@
 # Native carried tools
 
-Standalone ambient command pack for #2776. This crate does not change Newt's
-shell routing or authorize any confined/private worker dispatch. License follows
-the workspace; uutils 0.12.0 is MIT (LICENSE-uutils). The ripgrep archive carries
-its own COPYING, LICENSE-MIT and UNLICENSE, retained by the installer.
-BusyBox-w32 is GPLv2 (LICENSE-busybox); its corresponding-source URL ships alongside.
+Newt ships a private `tools/brush` on Linux x86-64 and macOS arm64, and
+`tools/brush.exe` on Windows x86-64. It runs scripts and pipelines natively.
+It needs no VM, WSL, Bash installation or change to the host shell.
 
-## Build and install (Windows x86-64)
+From an unpacked release on Linux or macOS, try
 
-```powershell
-cargo build -p newt-carried-tools --release --locked
-cargo build -p newt-agent --bin newt-ambient-brush --release --locked
-./scripts/windows/Install-CarriedTools.ps1 `
-  -BinaryPath target/release/newt-carried-tools.exe -NewtDirectory <release-dir>
-Copy-Item target/release/newt-ambient-brush.exe <release-dir>/tools/
-./scripts/windows/Test-CarriedTools.ps1 -ToolsDirectory <release-dir>/tools
+```sh
+./tools/brush -c 'printf "%s\n" beta alpha | sort | head -1'
+./tools/brush -- "my script.sh" "two words"
 ```
 
-The release directory must exist and must not contain `tools`. Installation
-stages into a temporary directory, verifies the pinned upstream archive before
-extraction, then moves the completed tools directory into place. It never edits
-PATH or overwrites a live installation. `-RipgrepArchive` permits offline use of
-the exact same verified archive. `-BusyboxArchive` similarly accepts the pinned
-BusyBox executable (upstream distributes it uncompressed). Build the multicall for the destination OS.
+In PowerShell, use
 
-PR 2's layout contract, relative to `newt.exe`:
+```powershell
+.\tools\brush.exe -c 'printf "%s\n" beta alpha | sort | head -1'
+.\tools\brush.exe -- "my script.sh" "two words"
+```
+
+The first command prints `alpha`. The second runs your script with one argument.
+Use `-c 'commands' [name [args...]]` to set `$0` and the positional arguments.
+Prefix a script name that starts with a dash with `--`.
+
+Brush searches its own tools first and exports that search path to child
+commands. It skips login files. Inside Brush, `bash script.sh` and
+`bash -c 'commands'` start fresh Brush state with the caller's directory,
+exported variables and redirections. An `exit` ends that invocation.
+Unsupported flags and nesting beyond eight calls return 2. Interactive Bash,
+automatic shebang substitution and full GNU compatibility are outside this
+command's scope.
+
+Running this executable directly uses **your account's permissions**. For
+a confined Newt session on Linux or macOS, Agent Bridle runs the same two
+bare `bash` forms in its own worker. File and command grants still apply.
+An explicit path like `/bin/bash` requests that external program. Confined
+Windows sessions keep the restricted shell. See
+[Windows ambient commands](../../docs/windows-ambient-shell.md).
+
+## Find the executable
+
+- In a release archive, look beside `newt`. Chocolatey keeps the same
+  layout in the extracted package and creates no shims for private tools.
+- In a deb or RPM, run `/usr/lib/newt-agent/tools/brush`.
+- With Homebrew, run `"$(brew --prefix newt)/libexec/tools/brush"`.
+- The npm CLI platform package contains `tools/` beside its native binary.
+  The separate MCP npm package omits the pack.
+- A Cargo build produces `newt-ambient-brush` and `newt-carried-tools`.
+  Stage them as below to use the private command names and bundled utilities.
+
+## Build and stage on Linux or macOS
+
+Run from the workspace root. Use a fresh destination on the target platform.
+
+```sh
+cargo build --release --locked -p newt-agent -p newt-carried-tools
+mkdir -p target/portable
+cp target/release/newt target/portable/
+./scripts/unix/install-carried-tools.sh \
+  --binary target/release/newt-carried-tools \
+  --brush target/release/newt-ambient-brush --newt-directory target/portable
+./scripts/unix/test-carried-tools.sh --require-brush target/portable/tools
+```
+
+Pass `--ripgrep-archive <file>` for an offline install. The script also
+supports manual staging on Intel macOS. On macOS Newt looks for the tools
+beside the resolved executable. On Linux the standalone Brush command
+selects the pack and Newt keeps its existing host search order.
+
+## Build and stage on Windows
+
+```powershell
+cargo build --release --locked -p newt-agent -p newt-carried-tools
+New-Item -ItemType Directory -Path target/portable
+Copy-Item target/release/newt.exe target/portable/
+./scripts/windows/Install-CarriedTools.ps1 `
+  -BinaryPath target/release/newt-carried-tools.exe `
+  -BrushPath target/release/newt-ambient-brush.exe -NewtDirectory target/portable
+./scripts/windows/Test-CarriedTools.ps1 -ToolsDirectory target/portable/tools -RequireBrush
+```
+
+Both installers require a destination without a `tools` entry. They check
+the pinned downloads and stage the complete directory before moving it into
+place. On Windows, `-RipgrepArchive` and `-BusyboxArchive` accept local files
+with the same checksums. The installer tries the BusyBox mirror only when
+the upstream download fails. A checksum mismatch stops installation.
 
 ```text
 tools/newt-carried-tools.exe
 tools/{cat,head,tail,wc,ls,mkdir,rm,cp,mv,sort,uniq,tr,cut,echo,date,grep,which}.exe
 tools/{sed,awk,xargs}.exe
+tools/brush.exe
 tools/newt-ambient-brush.exe
 tools/rg.exe
 tools/ripgrep-{COPYING,LICENSE-MIT,UNLICENSE}
@@ -38,39 +98,17 @@ tools/LICENSE-busybox
 tools/busybox-SOURCE.txt
 ```
 
-Per-name executables are hardlinks where supported, otherwise byte copies.
-Archives that do not preserve hardlinks may expand their size; installers can
-recreate them using this script. Invocation dispatches by executable basename.
-`grep.exe` invokes only the absolute adjacent `rg.exe`, with inherited stdio,
-never a shell or PATH search. PR 2 must prepend this tools directory to its
-sanitized child PATH so descendants can also resolve names. Only sed, awk and xargs are exposed from BusyBox: there is no busybox.exe,
-sh.exe or applet installation step. This limits PATH exposure, not the compiled
-capabilities of the upstream multicall binary.
+The installer uses hardlinks where supported and copies otherwise. Archives
+that expand links take more space. The multicall binary selects a utility by
+executable name. `grep.exe` invokes the adjacent `rg.exe` by absolute path.
+Only `sed`, `awk` and `xargs` have BusyBox names. The pack installs no
+`bash.exe`, `sh.exe` or `busybox.exe` entry.
 
-All 15 uutils crates are pinned to 0.12.0. The installer obtains upstream ripgrep
-14.1.1 x86_64-pc-windows-msvc.zip, pinned SHA256
+The 15 uutils crates use 0.12.0 (MIT). The Windows ripgrep
+14.1.1 x86_64-pc-windows-msvc.zip pin is
 `d0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1`.
-This is a foreign upstream checksum, verified using the same SHA256 pattern as
-Newt's Chocolatey packaging, not a new Newt artifact identity scheme. Update the
-version, archive pin and native evidence together. Other architectures are not
-packaged by this installer. This PR provides staging; wiring release distribution
-and default-on shell selection belongs to the following integration.
-
-## macOS (#3151)
-
-The macOS release archive carries the pack as `tools/` beside `newt`, and the Homebrew
-formula installs it there. `newt` finds it through any symlink and puts it ahead of the
-host's BSD commands on its shells' `PATH`. To stage it by hand:
-
-```sh
-cargo build -p newt-carried-tools --release --locked
-./scripts/unix/install-carried-tools.sh \
-  --binary target/release/newt-carried-tools --newt-directory <release-dir>
-./scripts/unix/test-carried-tools.sh <release-dir>/tools
-```
-
-The script verifies the pinned ripgrep archive first and moves `tools/` into place only
-if it does not exist yet.
+The Unix installer pins the corresponding archive for each architecture.
+Keep upstream notices, checksums and native tests together when updating them.
 
 ## Added commands (#2795)
 
@@ -131,3 +169,5 @@ No GNU long-option surface is claimed.
 Portable tests protect argv semantics; the Windows CI package lane grounds them
 with real installed executables, including the former silent `-rn` corruption,
 `-E` encoding confusion, no-match counts, and command names with a spaced cwd.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
