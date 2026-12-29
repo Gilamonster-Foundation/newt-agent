@@ -91,7 +91,22 @@ writeFileSync(join(out, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
 copyFileSync(binary, join(out, fileName));
 writeFileSync(join(out, 'LICENSE'), license);
 if (entry.os !== 'win32') chmodSync(join(out, fileName), 0o755);
-if (tools !== undefined) cpSync(tools, join(out, 'tools'), { recursive: true, dereference: true });
+if (tools !== undefined) {
+  const destination = join(out, 'tools');
+  cpSync(tools, destination, { recursive: true, dereference: true });
+  // A private build umask must not strand a shared install with owner-only
+  // commands. Normalize the Unix pack's executable names, leaving notices alone.
+  if (entry.os !== 'win32') {
+    const commands = [
+      'brush', 'rg', 'newt-carried-tools', 'cat', 'head', 'tail', 'wc', 'ls', 'mkdir', 'rm',
+      'cp', 'mv', 'sort', 'uniq', 'tr', 'cut', 'echo', 'date', 'grep', 'which',
+    ];
+    for (const name of commands) {
+      const tool = join(destination, name);
+      if (statSync(tool, { throwIfNoEntry: false })?.isFile()) chmodSync(tool, 0o755);
+    }
+  }
+}
 writeFileSync(
   join(out, 'README.md'),
   `# ${pkg.name}\n\nPrebuilt \`${binName}\` binary for ${entry.os}-${entry.cpu}. Installed automatically ` +
@@ -99,3 +114,5 @@ writeFileSync(
 );
 
 console.log(`built ${pkg.name}@${version} -> ${out}`);
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
