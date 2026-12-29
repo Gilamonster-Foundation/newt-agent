@@ -28,8 +28,9 @@ path = "src/lib.rs"
 [dependencies]
 tempfile.workspace = true
 async-trait.workspace = true
-# Reuse the shell's existing portable PATH/PATHEXT lookup for doctor.
+# The standalone interpreter and doctor's portable PATH/PATHEXT lookup.
 brush-core = { package = "brush-ocap-core", version = "=0.6.0-rc.3" }
+brush-builtins = { package = "brush-ocap-builtins", version = "=0.3.0-rc.3" }
 newt-core.workspace = true
 newt-policy.workspace = true
 newt-router.workspace = true
@@ -136,13 +137,10 @@ workspace = true
 newt-core = { workspace = true, features = ["test-util"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-brush-builtins = { package = "brush-ocap-builtins", version = "=0.3.0-rc.3" }
-
 # Explicit serial real-resource tier; nextest only discovers this entrypoint.
 [[test]]
 name = "toolchain_signing"
 path = "tests/toolchain_signing.rs"
 harness = false
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:51 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
