@@ -21,9 +21,10 @@ The flag overrides configuration. This preference selects syntax only; it does
 not disable OCAP, bypass a broker or lease, or widen an exec floor. Confined
 routes retain their existing engines and authenticated transport.
 
-The parent prepends `tools/` beside the embedding host executable to the child PATH and
-exports that PATH to descendants. The separately packaged command pack supplies
-external utilities there; installing this route alone does not install tools.
+The parent puts the host executable's adjacent `tools/` directory first on
+the child PATH. Descendants inherit that path. The Windows ZIP and npm CLI
+package include these utilities. For a Cargo build, follow the
+[staging instructions](../crates/newt-carried-tools/README.md).
 The child inherits the operator's environment except Newt's stripped control
 and credential variables. It reads no interactive input. Output uses the usual
 live drain and command result, including exit status and timeout reporting.
@@ -37,16 +38,20 @@ supervision.
 
 ## Installing the runner
 
-The runner is a separate binary target of the `newt-agent` package. It links
-the Brush interpreter directly, without re-entering CLI/server startup:
+The Windows release ZIP carries two names for the same interpreter.
+The supervised child `tools/newt-ambient-brush.exe` reads the parent's
+complete JSON command through EOF. Use `tools/brush.exe` for direct commands
+and files. It accepts ordinary input and adds the adjacent tools to its own
+search path. Neither installer changes the system PATH.
 
 ```powershell
-cargo build --release --locked -p newt-agent --bin newt-ambient-brush
+.\tools\brush.exe -c 'printf "%s\n" beta alpha | sort | head -1'
+.\tools\brush.exe -- "my script.sh" "two words"
 ```
 
-Stage the command pack using `scripts/windows/Install-CarriedTools.ps1` from
-the carried-tools change first; that installer requires a fresh `tools/`.
-Then copy `target/release/newt-ambient-brush.exe` into that SAME `tools/`
-directory next to the host executable. Do not create a second directory or
-install the runner before the fresh-directory pack installer. The removed
-`newt __ambient-brush` entrypoint is not an installation fallback.
+For a source build, stage both entry points in one call to
+[`Install-CarriedTools.ps1`](../crates/newt-carried-tools/README.md#build-and-stage-on-windows)
+with `-BrushPath`. The installer requires a fresh destination. The removed
+`newt __ambient-brush` entry point remains unavailable.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
