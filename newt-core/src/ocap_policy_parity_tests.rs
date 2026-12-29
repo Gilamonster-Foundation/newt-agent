@@ -4,7 +4,7 @@
 //! the signing payload (a signature minted by one must verify under the other), which entries
 //! survive verification and why the rest are dropped, and the precedence law.
 //!
-//! Bridle 0.8.0-rc.11 uses the same TOML parser as Newt. The remaining
+//! Bridle 0.8.0 uses the same TOML parser as Newt. The remaining
 //! difference in non-ASCII signature handling is recorded below.
 
 use crate::ocap_policy as ours;
@@ -471,4 +471,4 @@ fn a_signature_that_is_not_ascii_is_refused_here_and_panics_in_bridle() {
     assert!(outcome.is_err(), "bridle refuses it now: delete this test");
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:43 EST | Date: 2026-12-27
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:53 EST | Date: 2026-12-29
