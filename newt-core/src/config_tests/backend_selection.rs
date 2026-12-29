@@ -708,8 +708,15 @@ fn an_embedded_route_never_composes_as_a_multiplexer() {
 /// declared card is never said back as a rebind to the member's model. A
 /// request that could not be said back as it is (a card bound to another
 /// model, an endpoint carrying a credential) is refused, never changed.
+///
+/// On Windows in PR #3925 a parallel test could change NEWT_PROVIDER
+/// between the two selections for an unnamed override. Keep both reads
+/// on the fixture's default backend even when the caller set a provider.
 #[test]
+#[serial_test::serial(real_fs)]
 fn a_member_is_told_a_backend_by_name_and_the_request_only_where_it_shaped_it() {
+    let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+    crate::process_env::remove_var("NEWT_PROVIDER");
     let base = Config {
         backends: vec![
             BackendConfig {
@@ -796,3 +803,5 @@ fn a_member_is_told_a_backend_by_name_and_the_request_only_where_it_shaped_it() 
     });
     assert_eq!(told, Ok(named(&name)));
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:32 EST | Date: 2026-12-29
