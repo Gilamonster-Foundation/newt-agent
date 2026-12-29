@@ -23,11 +23,9 @@
 //!
 //! # The constraint is unrepresentable, not merely linted
 //!
-//! [`SurfaceInteraction`] derives `Serialize`/`Deserialize`, and that is the
-//! guard. `std::sync::mpsc::SyncSender` has no `Serialize` impl, and neither
-//! does `AtomicBool` — so adding either to this type is a **compile error**
-//! rather than something review has to notice. "It can cross a process" stops
-//! being a claim and becomes a property the compiler checks.
+//! [`SurfaceInteraction`] requires serialization and value equality.
+//! `std::sync::mpsc::SyncSender` lacks `Serialize` and `AtomicBool` lacks `Eq`.
+//! Adding either to the derived type is a compile error.
 //!
 //! The two `compile_fail` doctests on [`SurfaceInteraction`] prove the
 //! negative, and `c1::the_semantic_type_survives_a_round_trip` proves the
@@ -105,12 +103,12 @@ pub enum Attention {
 /// }
 /// ```
 ///
-/// Nor can `TurnStarted`'s cancellation flags, for the same reason —
-/// `AtomicBool` has no `Serialize` impl either:
+/// Serde's `rc` feature can serialize a snapshot of `TurnStarted`'s flag.
+/// The live flag still fails the interaction's equality requirement.
 ///
 /// ```compile_fail
 /// # use serde::Serialize;
-/// #[derive(Serialize)]
+/// #[derive(PartialEq, Eq, Serialize)]
 /// struct WithAFlag {
 ///     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 /// }
@@ -395,10 +393,10 @@ mod c1 {
     fn the_thread_shaped_types_cannot_be_expressed_here() {
         // If the derive were removed, this would not compile — which is the
         // guard. Asserting it here means the guard has a named owner.
-        fn assert_serializable<T: Serialize + for<'de> Deserialize<'de>>() {}
-        assert_serializable::<SurfaceInteraction>();
-        assert_serializable::<Disposition>();
-        assert_serializable::<Attention>();
+        fn assert_value<T: Eq + Serialize + for<'de> Deserialize<'de>>() {}
+        assert_value::<SurfaceInteraction>();
+        assert_value::<Disposition>();
+        assert_value::<Attention>();
     }
 
     /// Disposition and attention are INDEPENDENT. A blocking ask that does

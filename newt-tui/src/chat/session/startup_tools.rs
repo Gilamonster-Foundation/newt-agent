@@ -116,6 +116,8 @@ impl Launch<'_> {
             })
         };
         Tools {
+            #[cfg(feature = "mesh")]
+            dock: None,
             smart_config,
             smart_sessions,
             devops,

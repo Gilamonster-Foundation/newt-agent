@@ -889,7 +889,13 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /doctor                  - check token counting (also /status doctor). A 403 triggers a short chat probe.",
         "  /status                  - session and environment summary (the default view)",
         "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · doctor · info",
-        "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
+        "  /dock [status|disable|enable] - list approved peers or switch remote docking off/on for this machine",
+        #[cfg(feature = "mesh")]
+        "  /dock server [port] | stop - share only this session over Agent Mesh with approved peers or disconnect",
+        #[cfg(feature = "mesh")]
+        "  /dock client [key@ip:port [id]] - show the client key or connect to a Newt server",
+        #[cfg(feature = "mesh")]
+        "  /dock view [all] | send <prompt> - refresh the remote transcript or queue a prompt (ordinary input stays local)",
         "  /settings permissions allow - same as /permissions (/allow is retired)",
         "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
         "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",

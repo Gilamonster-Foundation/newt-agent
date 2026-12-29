@@ -38,17 +38,17 @@
     <button id="next" type="button">Next</button>
     <nav class="dots-nav" id="dots-nav" aria-label="Jump to step"></nav>
   </div>
-  <p class="fine">Placeholders only. Types come from <code>newt-mesh/src/dock.rs</code>. The transport lives in the sibling agent-mesh repo, and newt-mesh is built outside the default workspace. Keys: left/right arrows step, space plays or pauses.</p>
+  <p class="fine">Placeholders only. Types come from <code>newt-identity/src/dock/mod.rs</code>. The transport lives in the sibling agent-mesh repo, and newt-mesh is built outside the default workspace. Keys: left/right arrows step, space plays or pauses.</p>
 </section>
 
 <h2>What each stage maps to</h2>
 <div class="tw"><table><thead><tr><th>Stage</th><th>What it does</th><th>Where</th><th>Status</th></tr></thead><tbody>
-<tr><td>Identify</td><td>Per-machine keys derived from one operator root.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-mesh/src/dock.rs"><code>newt-mesh/src/dock.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
-<tr><td>Discover</td><td>mDNS capability tags on the LAN; direct pubkey@addr dial.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-mesh/src/dock.rs"><code>newt-mesh/src/dock.rs</code></a></td><td class="status"><span class="impl">Implemented (LAN)</span></td></tr>
-<tr><td>Uplink</td><td>Host dials out and long-polls the hub.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-mesh/src/uplink.rs"><code>newt-mesh/src/uplink.rs</code></a></td><td class="status"><span class="impl">Implemented (interim)</span></td></tr>
+<tr><td>Identify</td><td>Per-machine keys derived from one operator root.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-identity/src/dock/mod.rs"><code>newt-identity/src/dock/mod.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
+<tr><td>Discover</td><td>mDNS capability tags on the LAN; direct pubkey@addr dial.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-identity/src/dock/mod.rs"><code>newt-identity/src/dock/mod.rs</code></a></td><td class="status"><span class="impl">Implemented (LAN)</span></td></tr>
+<tr><td>Uplink</td><td>Host dials out and long-polls the hub.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-identity/src/uplink.rs"><code>newt-identity/src/uplink.rs</code></a></td><td class="status"><span class="impl">Implemented (interim)</span></td></tr>
 <tr><td>Pair</td><td>Commit-reveal numeric comparison, approved at the terminal.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-core/src/dock_registry.rs"><code>newt-core/src/dock_registry.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
 <tr><td>Authorize</td><td>Signed registry rows with a scope.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-core/src/dock_registry.rs"><code>newt-core/src/dock_registry.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
-<tr><td>Mirror and inject</td><td>Snapshots and a host-queued prompt.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-mesh/src/dock.rs"><code>newt-mesh/src/dock.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
+<tr><td>Mirror and inject</td><td>Snapshots and a host-queued prompt.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-identity/src/dock/mod.rs"><code>newt-identity/src/dock/mod.rs</code></a></td><td class="status"><span class="impl">Implemented</span></td></tr>
 <tr><td>Delegated caveats</td><td>Attenuation is checked and handed to local plugins; the dock stage does not use caveats.</td><td><a href="https://github.com/Gilamonster-Foundation/newt-agent/blob/main/newt-mesh/src/caveats.rs"><code>newt-mesh/src/caveats.rs</code></a></td><td class="status"><span class="impl">Partly implemented</span></td></tr>
 <tr><td>Cross-operator trust, live streaming</td><td>Different operators pairing; push mirroring.</td><td></td><td class="status"><span class="impl design">Not built</span></td></tr>
 </tbody></table></div>

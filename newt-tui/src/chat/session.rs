@@ -102,6 +102,8 @@ pub(super) struct Preferences {
 }
 
 pub(super) struct Tools {
+    #[cfg(feature = "mesh")]
+    dock: Option<Box<mesh::ActiveDock>>,
     pub(super) smart_config: Option<newt_core::config::SmartHarnessConfig>,
     pub(super) smart_sessions: smart_sessions::Sessions,
     pub(super) devops: Option<crate::devops::DevOps>,
@@ -283,6 +285,8 @@ mod finish;
 mod general_commands;
 mod grants_commands;
 mod limits;
+#[cfg(feature = "mesh")]
+mod mesh;
 #[cfg(feature = "rich-tui")]
 mod model_panels;
 mod navigation_commands;

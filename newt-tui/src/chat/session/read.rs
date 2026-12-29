@@ -49,13 +49,14 @@ impl Session<'_> {
             // runs as D2 (this session stays the sole writer). Printed through
             // the same line path as every other newt notice, between turns.
             let preview: String = injected.body.chars().take(60).collect();
+            let preview = crate::transcript_pager::escaped_line(&preview);
             let ellipsis = if injected.body.chars().count() > 60 {
                 "…"
             } else {
                 ""
             };
             print_newt(
-                &format!("[web] injected prompt → \"{preview}{ellipsis}\" (runs now; D2)"),
+                &format!("[remote] incoming prompt → \"{preview}{ellipsis}\""),
                 self.ui.color,
                 self.ui.verbose,
             );

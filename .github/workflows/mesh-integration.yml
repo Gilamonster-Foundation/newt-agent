@@ -45,6 +45,7 @@ on:
     branches: ["main", "release/**"]
     paths:
       - "newt-mesh/**"
+      - "newt-identity/**"
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"
@@ -56,6 +57,7 @@ on:
     branches: ["main", "release/**"]
     paths:
       - "newt-mesh/**"
+      - "newt-identity/**"
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"

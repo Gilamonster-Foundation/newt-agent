@@ -396,11 +396,42 @@ impl ConversationStore {
         title: &str,
         persona: Option<&str>,
     ) -> anyhow::Result<()> {
+        self.create_row(id, title, persona, false)
+    }
+
+    /// Materialize a fresh, locally held tab before its first prompt so a
+    /// dock can address it. An existing row is always left intact.
+    ///
+    /// # Errors
+    /// Refuses a foreign workspace or missing local claim, checked in the
+    /// same transaction as the insert. Propagates storage failures.
+    pub fn ensure_claimed(
+        &self,
+        id: &str,
+        title: &str,
+        persona: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.create_row(id, title, persona, true)
+    }
+
+    fn create_row(
+        &self,
+        id: &str,
+        title: &str,
+        persona: Option<&str>,
+        claimed_only: bool,
+    ) -> anyhow::Result<()> {
         validate_record_id(id)?;
         let now = (self.claim_clock)();
         {
             let conn = self.lock_conn();
             let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            if claimed_only {
+                anyhow::ensure!(
+                    live_owner_row(&tx, id)?.is_some_and(|owner| self.owns_claim(&owner)),
+                    "this process does not own the session"
+                );
+            }
             // Workspace fence: `id` is a GLOBAL primary key and REPLACE fires
             // `ON DELETE CASCADE` — without this check, re-creating an id that
             // belongs to ANOTHER workspace would silently destroy that
@@ -419,6 +450,9 @@ impl ConversationStore {
                         "conversation id `{id}` already exists in another workspace \
                          (key {owner}); refusing to overwrite across the workspace fence"
                     );
+                }
+                if claimed_only {
+                    return Ok(());
                 }
                 let has_prompt_receipts: bool = tx.query_row(
                     "SELECT EXISTS(

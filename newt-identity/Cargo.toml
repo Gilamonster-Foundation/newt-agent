@@ -11,7 +11,16 @@ description = "Per-user object-capability identity for newt-agent: a root UserKe
 keywords = ["newt", "agent", "ocap", "capability", "identity"]
 categories = ["authentication", "command-line-utilities"]
 
+[features]
+mesh = ["dep:agent-mesh-bus", "dep:agent-mesh-core", "dep:anyhow", "dep:serde", "dep:tokio", "dep:tracing"]
+
 [dependencies]
+agent-mesh-bus = { version = "0.8.3", optional = true }
+agent-mesh-core = { package = "agent-mesh-protocol", version = "0.8.3", optional = true }
+anyhow = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 newt-core = { workspace = true }
 # The published, pure-Rust (ed25519-dalek + blake3) identity crate. Depending
 # on the *registry* release — not the `../agent-mesh` path dep that keeps
@@ -26,6 +35,7 @@ chrono.workspace = true
 content-addressable.workspace = true
 
 [dev-dependencies]
+newt-policy.workspace = true
 tempfile.workspace = true
 
 [lints]

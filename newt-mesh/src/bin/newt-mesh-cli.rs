@@ -21,6 +21,7 @@
 //! default newt workspace stays buildable without a side-by-side
 //! `../agent-mesh/` checkout. See `docs/decisions/mesh_integration.md`.
 
+use newt_mesh::dock::{dock_identity, parse_endpoint as parse_hub};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -174,15 +175,6 @@ fn state_dir_or_default(state_dir: Option<PathBuf>) -> Result<PathBuf> {
         .context("cannot locate the newt state dir; pass --state-dir")
 }
 
-/// The operator identity and dock instance a dock key is derived from.
-fn dock_identity(state_dir: &std::path::Path) -> Result<(UserKey, String)> {
-    let identity = state_dir.join("identity.pem");
-    let user = UserKey::load(&identity)
-        .with_context(|| format!("load the operator identity {}", identity.display()))?;
-    let instance = newt_mesh::dock_instance(state_dir).context("read the dock instance name")?;
-    Ok((user, instance))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -201,19 +193,6 @@ fn dock_key(state_dir: &std::path::Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Parse `<hub-key>@<ip>:<port>` into the hub's dial endpoint.
-fn parse_hub(spec: &str) -> Result<newt_mesh::PeerEndpoint> {
-    let (key, addr) = spec
-        .split_once('@')
-        .context("the hub is `<hub-key>@<ip>:<port>`")?;
-    let key = newt_core::dock_registry::decode_agent_pubkey(key)
-        .context("the hub key must be 64 hex characters")?;
-    let addr: std::net::SocketAddr = addr
-        .parse()
-        .with_context(|| format!("`{addr}` is not an `<ip>:<port>`"))?;
-    Ok(newt_mesh::PeerEndpoint::new(key, addr))
 }
 
 /// Run the `dock` subcommand.

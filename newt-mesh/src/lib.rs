@@ -56,11 +56,15 @@
 
 pub mod ask;
 pub mod caveats;
+// Exercise the same dock implementation as the terminal against the
+// sibling checkout used by the cross-repository integration tests.
+#[path = "../../newt-identity/src/dock/mod.rs"]
 pub mod dock;
 pub mod error;
 pub mod plugin_envelope;
 pub mod protocol;
 pub mod service;
+#[path = "../../newt-identity/src/uplink.rs"]
 pub mod uplink;
 
 pub use agent_mesh_bus::PeerEndpoint;

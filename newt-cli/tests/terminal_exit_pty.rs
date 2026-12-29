@@ -304,6 +304,41 @@ net = []
     (server, root, config)
 }
 
+/// Ground the dock command and scope tests in a real session. Showing the
+/// client identity must leave the terminal idle, and a disabled or ephemeral
+/// host must refuse sharing before opening an endpoint.
+#[cfg(feature = "mesh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn dock_controls_do_not_start_an_implicit_connection() {
+    let (_server, root, config) = provider_fixture().await;
+    let result = common::newt_at(root.path())
+        .timeout(BUDGET)
+        .env("NEWT_NO_MODEL_PULL", "1")
+        .args(["--plain", "--no-splash", "--ephemeral", "--config"])
+        .arg(config)
+        .write_stdin(concat!(
+            "/dock disable\n/dock server\n/dock status\n/dock enable\n",
+            "/dock server\n/dock client\n/dock status\n/dock send hello\n/exit\n"
+        ))
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&result.get_output().stdout);
+    for expected in [
+        "docking disabled",
+        "sharing requires a saved session",
+        "client words:",
+        "Agent Mesh idle",
+        "first connect using",
+    ] {
+        assert_eq!(out.matches(expected).count(), 1, "{out}");
+    }
+    assert!(
+        !out.contains("server key:") && !out.contains(ANSWER),
+        "{out}"
+    );
+}
+
 /// #3794. Run the real chat loop with a real pipe, both with and without
 /// --plain. Long input is echoed once. No Rich TUI projection may leak
 /// into a log, including the disclosure handle on the third wrapped row.

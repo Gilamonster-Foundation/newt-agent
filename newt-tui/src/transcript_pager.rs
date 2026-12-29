@@ -36,22 +36,24 @@ pub(crate) struct OutputView {
     search_match: Option<usize>,
 }
 
+/// Render untrusted text without allowing it to drive the terminal.
+pub(crate) fn escaped_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(feature = "rich-tui")]
 fn escaped(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
     lines
         .into_iter()
-        .map(|line| {
-            line.as_ref()
-                .chars()
-                .flat_map(|c| {
-                    if c.is_control() {
-                        c.escape_default().collect::<Vec<_>>()
-                    } else {
-                        vec![c]
-                    }
-                })
-                .collect()
-        })
+        .map(|line| escaped_line(line.as_ref()))
         .collect()
 }
 
