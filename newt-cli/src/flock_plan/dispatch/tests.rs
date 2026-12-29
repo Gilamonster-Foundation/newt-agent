@@ -28,7 +28,7 @@ async fn cancelled_permit_owner_releases_its_slot_immediately() {
                 })
             })
             .collect();
-        let mut queued = Box::pin(runtime.acquire());
+        let mut queued = std::pin::pin!(runtime.acquire());
         let mut cx = Context::from_waker(Waker::noop());
         for owner in &mut owners {
             assert!(owner.as_mut().poll(&mut cx).is_pending());
@@ -198,4 +198,4 @@ model = "fixture"
     assert_eq!(hosted.api_key.as_deref(), Some("synthetic"));
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:33 EST | Date: 2026-12-23
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:39 EST | Date: 2026-12-28
