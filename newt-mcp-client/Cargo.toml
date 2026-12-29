@@ -38,7 +38,7 @@ reqwest.workspace = true
 # stdio servers spawn advisory and HTTP uses the DNS-pinned client alone.
 # One line, `version` first: scripts/build_agent_stack.py and
 # scripts/relax_agent_stack_versions.py rewrite the version by regex.
-agent-bridle = { version = "=0.8.0-rc.11", features = ["spawn-tokio", "os-sandbox"], optional = true }
+agent-bridle = { version = "=0.8.0", features = ["spawn-tokio", "os-sandbox"], optional = true }
 # The throwaway `Tool` used to mint the spawn `ToolContext` through the gate (`confine` only).
 async-trait = { workspace = true, optional = true }
 
@@ -79,4 +79,4 @@ rustix.workspace = true
 [lints]
 workspace = true
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 18:49 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:53 EST | Date: 2026-12-29
