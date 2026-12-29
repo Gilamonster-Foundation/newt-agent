@@ -9,10 +9,40 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-29
+
+### Approve one change and check the result
+
+Review the file a member can edit and the command that will check its
+work. Dismiss the request to come back to it later. After the task,
+reopen the result to inspect the diff, check status and review. In the
+[release rehearsal](https://github.com/Gilamonster-Foundation/newt-agent/blob/v0.9.0/docs/releases/0.9.0.md),
+only the approved parser edit landed, and only after its check passed.
+
+- **Terminal.** Docked is the default on capable terminals. Scroll back
+  and click an older prompt to expand it. Choose the experimental Framed
+  view if you want a fixed header.
+- **Plans.** Shepherd runs plans by default. Use `/flock` for members.
+  Before upgrading, review the [migration guide](https://github.com/Gilamonster-Foundation/newt-agent/blob/v0.9.0/docs/guide/flock.md)
+  for the removed crew settings and headless contract v3.
+- **Tools.** Newt uses Agent Bridle 0.8.0. The release archives include
+  a native Brush command for Linux, macOS and Windows. Confined Windows
+  commands still use the restricted shell.
+
+### Terminal fixes and `cargo install`
+
+The prebuilt binaries include three fixes to crossterm, the terminal library newt uses. A crates.io install builds stock crossterm 0.28.1 without them. There, newt can hang at startup or when a panel opens if terminal input keeps failing, a keypress or resize can go unnoticed until the next one, and the prompt's position after a resize is estimated instead of measured.
+
+To build from source with the fixes, install from the tag:
+
+```sh
+cargo install --git https://github.com/Gilamonster-Foundation/newt-agent --tag v0.9.0 --locked newt-agent
+```
+
 ### Added
 
 - Run `tools/brush` on Linux and macOS or `tools/brush.exe` on Windows
-  to use the [bundled shell and commands](crates/newt-carried-tools/README.md).
+  to use the [bundled shell and commands](https://github.com/Gilamonster-Foundation/newt-agent/blob/v0.9.0/crates/newt-carried-tools/README.md).
   In confined sessions on Linux and macOS, `bash script.sh` and
   `bash -c 'commands'` now run inside Brush with the existing grants.
   Explicit interpreter paths keep their approval checks. Confined Windows
@@ -256,7 +286,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 ### Changed
 
 - **Shepherd runs CLI plans by default** (#3584, #3833).
-  [Migration guide](docs/guide/flock.md). `newt plan <file>` still previews.
+  [Migration guide](https://github.com/Gilamonster-Foundation/newt-agent/blob/v0.9.0/docs/guide/flock.md). `newt plan <file>` still previews.
   Use `--execute` to approve a file and its checks. `--one-shot` on a file or
   `--goal` uses `--locked-verify`, the configured check or a project check.
   `--shepherd` remains a no-op for one release. Unchanged steps can pass.
@@ -320,9 +350,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   excerpt, the excerpt under the pointer is highlighted, and a drag selects
   and copies text inside the cockpit. Set `mouse_viewport = false` under
   `[tui]`, or start newt with `NEWT_MOUSE=0`, to give the mouse back to the
-  terminal. A wheel-up over no open spill window hands the mouse to the
-  terminal so the wheel scrolls its history; the next key takes it back.
-- The workspace version is 0.9.0.
+  terminal. In Rich, wheel up outside an open result to browse recent rows.
+  Press End or Esc to return to the draft. Alt+wheel up gives the terminal
+  control of older history. Press Right at the prompt to restore clicks.
+- The workspace version is 0.9.0. Two independent packages move to 0.1.1.
+  `agent-toolchain` adds commit attribution hooks and `newt-carried-tools`
+  adds `date`.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
   focuses the newest one: ↑↓ and PgUp/PgDn scroll it, Tab and Shift+Tab move to
@@ -368,7 +401,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   with no alias (#3160). Convert a launcher's policy with `SandboxRoots::from(&policy)`.
 - The policy layer is its own crate, `newt-policy` (#3160). `newt_core::{caveats, danger, fs_aliases, netguard, paths, permission_challenge, permissions, posture}` are gone, with no re-export, and so are the crate-root names taken from `caveats` and `permissions` (`PermissionGate`, `DenialKind`, `CaveatsExt`, `permits_path` and the rest); import them from `newt_policy`, which supersedes the `newt_core::permissions` and `newt_core::caveats` paths named in the entries below. `CaveatProfile`, `ScopeSpec`, `ScopeKeyword` and `NamedPermissionPreset` moved from `newt_core::role_profile` to `newt_policy::preset`, and `ModeConfig` from `newt_core::config` to `newt_policy::posture`. `posture::build_posture` takes the `[modes]` and `[permission_presets]` tables instead of `&Config`, and its skill loader may return any `Display` error. `git_caveats` and `redact` stay in `newt-core`.
 - The tier router is its own crate, `newt-router`. `newt_core::router` (with `router::Classification`), `newt_core::Router` and `newt_core::Tier` are gone, with no re-export; import them from `newt_router` (#2234).
-- The descriptor guard shares `agent-bridle-fdguard` 0.8.0-rc.7 through the existing vendor patch. The unpublished local copy is removed; `newt_core::fs_cap::WorkspaceDir::from_granted_root` takes `agent_bridle_fdguard::GrantedRoot`. Without `confine`, no agent-bridle-core, agent-bridle-tool-shell or agent-bridle facade is allowed; small leaf crates may be shared (owner decision 2026-11-27).
+- The descriptor guard uses `agent-bridle-fdguard` 0.8.0 from crates.io.
+  `newt_core::fs_cap::WorkspaceDir::from_granted_root` takes
+  `agent_bridle_fdguard::GrantedRoot`. Builds without `confine` may share
+  leaf crates but exclude the Bridle facade, core and shell.
 - The confined steps of the staging broker are a child module, `newt_core::git_staging::confined`
   (#3160): `newt_core::git_staging::{confined_fetch, confined_git, run_confined_git}` are gone,
   with no re-export; use `newt_core::git_staging::confined::` instead. They behave as before.
@@ -405,14 +441,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `rustc -vV` probe in `target/.rustc_info.json` and replayed the error on every later command
   in that project.
   If a build still shows a stale sccache error, delete `target/.rustc_info.json`.
-- Published newt-core did not compile from crates.io. It needed agent-bridle
-  code that only this workspace's `[patch]` supplies, and a crates.io user
-  gets the unpatched release. The newt-agent-py sdist could not build either:
-  it kept the `[patch]` but not the paths it names. A release now holds the
-  crates.io upload and the sdist, with a warning, while any published crate
-  builds a `[patch]`ed dependency or a `[patch]` names a path. The binaries,
-  npm packages and wheels still ship from a green run, and the GitHub release
-  no longer attaches the sdist (#3163).
+- Previously, the published `newt-core` required code available only in
+  the workspace, and the Python source distribution referred to missing
+  paths (#3163). Release checks now hold both source uploads for a local
+  path patch. A Git patch needs an approved revision and a successful
+  build of affected crates without the patch.
 - On a llama.cpp router, newt took the training context the router lists in
   `/v1/models` as the model's context window. So a long session overran the
   window the server runs and failed with a 400. Newt now also asks `/props`
@@ -1719,4 +1752,4 @@ support per model family.
 - crates.io publish requires the agent-bridle **stub-shell** toggle (`just
   shell-stub`); `main`/release must not carry the brush git dep.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:48 EST | Date: 2026-12-29
