@@ -713,7 +713,7 @@ async fn persona_set_keep_context_preserves_history() {
     );
 }
 
-/// All shipped role templates under `<repo>/personas/` parse into valid,
+/// All shipped role templates and embedded defaults parse into valid,
 /// role-bound `RoleProfile`s with distinct tool sets (incl. the FR-16
 /// coach and the #1021 personal-assistant).
 #[test]
@@ -722,14 +722,15 @@ fn shipped_role_templates_parse() {
         .parent()
         .expect("newt-tui is a workspace member");
     let personas = repo_root.join("personas");
-    for name in [
-        "dragon-rider",
-        "wing-commander",
-        "worker",
-        "coach",
-        "personal-assistant",
+    let defaults = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/personas");
+    for (name, dir) in [
+        ("dragon-rider", &personas),
+        ("wing-commander", &personas),
+        ("worker", &personas),
+        ("coach", &defaults),
+        ("personal-assistant", &defaults),
     ] {
-        let path = personas.join(format!("{name}.md"));
+        let path = dir.join(format!("{name}.md"));
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("missing shipped template {}: {e}", path.display()));
         let rp = newt_core::RoleProfile::parse(&raw)
@@ -879,4 +880,4 @@ fn coach_altitude_annotates_coach_soul_label_in_report() {
     );
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:38 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:57 EST | Date: 2026-12-29
