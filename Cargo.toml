@@ -189,15 +189,15 @@ edition = "2021"
 # separate follow-up; left as-is here to keep this change minimal.
 rust-version = "1.98"
 license = "Apache-2.0"
-repository = "https://github.com/hartsock/newt-agent"
-homepage = "https://github.com/hartsock/newt-agent"
+repository = "https://github.com/Gilamonster-Foundation/newt-agent"
+homepage = "https://gilamonster-foundation.github.io/newt-agent/"
 authors = ["Shawn Hartsock <hartsock@users.noreply.github.com>"]
 
 [workspace.dependencies]
 agent-frame = { path = "agent-frame", version = "=0.9.0" }
 agent-harness = { package = "newt-harness", path = "agent-harness", version = "=0.9.0" }
 agent-harness-py = { path = "agent-harness-py", version = "=0.9.0" }
-agent-toolchain = { path = "agent-toolchain", version = "=0.1.0" }
+agent-toolchain = { path = "agent-toolchain", version = "=0.1.1" }
 # Core utilities
 anyhow = "1.0"
 # Git and other Windows children need ordinary path spellings where equivalent.
@@ -494,4 +494,4 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:53 EST | Date: 2026-12-29
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:45 EST | Date: 2026-12-29
