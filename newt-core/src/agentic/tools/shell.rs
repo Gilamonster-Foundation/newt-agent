@@ -95,9 +95,8 @@ fn exec_path_dirs(
 
 /// The pack of carried commands installed beside the newt executable (`<dir>/tools`), if
 /// there is one (#3151): GNU-compatible `date` and `grep -P`, for a host whose own are BSD.
-/// Only macOS packages it (other Unix hosts ship GNU tools, and nothing there pins a
-/// program to a path); Windows' ambient Brush route puts the same directory first on its
-/// own `PATH`. No directory, no change.
+/// macOS uses the pack to supply GNU commands. Linux keeps its host search
+/// order. Standalone Brush and the Windows ambient worker set their own PATH.
 pub(crate) fn carried_tools_dir() -> Option<std::path::PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
@@ -4855,4 +4854,4 @@ mod route_selection_tests {
     }
 }
 
-// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:08 EST | Date: 2026-12-25
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

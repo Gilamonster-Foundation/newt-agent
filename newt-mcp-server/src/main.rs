@@ -12,15 +12,16 @@
 
 use anyhow::Result;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // Carried-coreutils dispatch (agent-bridle #206): if invoked as
-    // `newt-mcp-server --invoke-bundled <name> …` (the brush engine's carried
-    // coreutils shim re-execing us), run the in-process uutils coreutil and exit
-    // before touching the JSON-RPC wire.
+fn main() -> Result<()> {
+    // A re-executed Brush worker runs its own Tokio runtime. Dispatch it and
+    // the bundled tools before entering the server runtime or touching stdio.
     if let Some(code) = newt_core::maybe_dispatch() {
         std::process::exit(code);
     }
+    tokio::runtime::Runtime::new()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     // Declare fd 1 a protocol channel before anything else can paint on it.
     // Routing tracing to stderr (below) covers logging; this covers the OTHER
     // family of stdout writers — spinners and progress readouts — which no
@@ -103,3 +104,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:46 EST | Date: 2026-12-28

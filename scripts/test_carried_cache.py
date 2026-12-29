@@ -99,5 +99,53 @@ class CarriedCacheTests(unittest.TestCase):
         self.assertIn("throw", helper)
 
 
+    def test_release_checks_the_extracted_brush_on_each_system(self):
+        """An archive could pass the build while omitting or breaking Brush."""
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        build = release.split("\n  build-binaries:\n", 1)[1].split("\n  linux-packages:", 1)[0]
+        step = next(s for s in build.split("\n      - ") if s.startswith("name: Build binaries"))
+        self.assertNotIn("if:", step)
+        self.assertIn("-p newt-agent", step)
+        self.assertIn("-p newt-carried-tools", step)
+        self.assertIn("in newt newt-mcp-server newt-carried-tools newt-ambient-brush;", build)
+        unix, windows = build.split("name: Stage release contents (Windows)", 1)
+        unix = unix.split("name: Stage release contents (Unix)", 1)[1]
+        self.assertNotIn("macos-arm64", unix)
+        self.assertIn("--brush ", unix)
+        self.assertLess(unix.index("--brush "), unix.index("tar -czf"))
+        self.assertLess(unix.index("tar -xzf"), unix.index("test-carried-tools.sh --require-brush"))
+        self.assertIn('"$verify/$STAGE/tools"', unix)
+        self.assertLess(windows.index("-BrushPath "), windows.index("Compress-Archive"))
+        self.assertLess(windows.index("Expand-Archive"), windows.index("Test-CarriedTools.ps1"))
+        self.assertIn("-RequireBrush", windows)
+        self.assertIn("newt-ambient-brush.exe", windows)
+        self.assertIn("$verify", windows.split("Test-CarriedTools.ps1", 1)[1])
+
+    def test_windows_ci_uses_the_installer_for_both_names(self):
+        """Manual copies hid a missing portable name in Windows releases."""
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        lane = ci.split("\n  windows:\n", 1)[1].split("\n  macos:", 1)[0]
+        install = next(line for line in lane.splitlines() if "Install-CarriedTools.ps1" in line)
+        self.assertIn("-BrushPath target/debug/newt-ambient-brush.exe", install)
+        self.assertNotIn("Copy-Item target/debug/newt-ambient-brush.exe", lane)
+        smoke = next(line for line in lane.splitlines() if "Test-CarriedTools.ps1" in line)
+        self.assertIn("-RequireRunnerTemp", smoke)
+        self.assertIn("-RequireBrush", smoke)
+        self.assertIn("--test portable_brush", lane)
+        self.assertIn("--test windows_ambient_brush", lane)
+
+    def test_platform_packages_keep_the_native_pack_private(self):
+        """The earlier macOS npm subset omitted Brush and broke Windows paths."""
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn('cp -a "incoming/newt-agent-${TAG}-linux-x86_64/tools" staging/', release)
+        wrap = release.split("name: Wrap + publish platform packages", 1)[1]
+        cli = wrap.split('if [ "$bin" = newt ]; then', 1)[1].split("\n            fi", 1)[0]
+        self.assertIn('brush${{ matrix.binary_ext }}', cli)
+        self.assertIn('tools=(--tools "$pack")', cli)
+        self.assertIn('"${tools[@]}"', wrap)
+        self.assertNotIn('cp "$pack/date"', wrap)
+
 if __name__ == "__main__":
     unittest.main()
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

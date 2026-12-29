@@ -4,6 +4,12 @@ The `newt-agent` crate provides the `newt` command and CLI entry points for the
 local coding agent. The [workspace README](../README.md) covers installation,
 configuration, and interactive use.
 
+The [portable command pack](../crates/newt-carried-tools/README.md) includes
+`tools/brush` (`tools/brush.exe` on Windows). Run it with `-c 'commands'` or a
+script path. It uses your account's permissions and looks for bundled tools
+first. A Cargo build calls the interpreter `newt-ambient-brush` until you stage
+the pack.
+
 With Smart Harness enabled, `newt --resume <conversation> --adopt-frame`
 explicitly admits that selected saved conversation into Frame. The saved
 history is verified and retained as quoted historical context; old tool claims
@@ -51,4 +57,4 @@ a new directory with a new tree id, a new review and a new signature.
 
 License: see [LICENSE](../LICENSE).
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 01:24 EDT | Date: 2026-09-18
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

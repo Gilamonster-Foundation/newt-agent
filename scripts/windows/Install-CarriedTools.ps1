@@ -7,11 +7,21 @@ param(
     # Offline packaging may supply the SAME pinned upstream archive.
     [string]$RipgrepArchive,
     # Upstream distributes BusyBox as an executable, not a compressed archive.
-    [string]$BusyboxArchive
+    [string]$BusyboxArchive,
+    # Optional newt-ambient-brush.exe build for supervised and direct use.
+    [ValidateNotNullOrEmpty()][string]$BrushPath
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Get-PinnedArtifact.ps1"
+function New-CarriedAlias([string]$Source, [string]$Destination) {
+    # Hardlinks save disk on NTFS. Copies preserve argv[0] on other filesystems.
+    try { New-Item -ItemType HardLink -Path $Destination -Target $Source -ErrorAction Stop | Out-Null }
+    catch { Copy-Item -LiteralPath $Source -Destination $Destination }
+}
 $binary = (Resolve-Path -LiteralPath $BinaryPath).Path
+if ($BrushPath -and !(Test-Path -LiteralPath $BrushPath -PathType Leaf)) {
+    throw 'BrushPath must point to the built newt-ambient-brush.exe file.'
+}
 $destination = (Resolve-Path -LiteralPath $NewtDirectory).Path
 $tools = Join-Path $destination 'tools'
 if (Test-Path -LiteralPath $tools) { throw 'tools already exists; stage into a fresh release directory.' }
@@ -22,11 +32,13 @@ $archiveName = "ripgrep-$version-x86_64-pc-windows-msvc.zip"
 $sha256 = 'd0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1'
 $busyboxVersion = 'FRP-6075-g169694ebd'
 $busyboxName = "busybox-w64u-$busyboxVersion.exe"
+$busyboxMirror = "https://github.com/Gilamonster-Foundation/newt-agent/releases/download/mirror-busybox-$busyboxVersion/$busyboxName"
 $busyboxSha256 = '6e263d154d8548d1eb936f65d1d8312c80df31c45974e48d6335e4dcc0f4f34c'
 try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     $busybox = Join-Path $stage $busyboxName
-    Get-PinnedArtifact -Uri "https://frippery.org/files/busybox/$busyboxName" -Destination $busybox -Sha256 $busyboxSha256 -Archive $BusyboxArchive
+    Get-PinnedArtifact -Uri "https://frippery.org/files/busybox/$busyboxName" -FallbackUri $busyboxMirror `
+        -Destination $busybox -Sha256 $busyboxSha256 -Archive $BusyboxArchive
     $archive = Join-Path $stage $archiveName
     Get-PinnedArtifact -Uri "https://github.com/BurntSushi/ripgrep/releases/download/$version/$archiveName" -Destination $archive -Sha256 $sha256 -Archive $RipgrepArchive
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $stage 'unpacked')
@@ -35,19 +47,19 @@ try {
     $multicall = Join-Path $pack 'newt-carried-tools.exe'
     Copy-Item -LiteralPath $binary -Destination $multicall
     foreach ($name in @('cat','head','tail','wc','ls','mkdir','rm','cp','mv','sort','uniq','tr','cut','echo','date','grep','which')) {
-        $alias = Join-Path $pack "$name.exe"
-        # Hardlinks save disk on NTFS. Copies preserve argv[0] on other filesystems.
-        try { New-Item -ItemType HardLink -Path $alias -Target $multicall -ErrorAction Stop | Out-Null }
-        catch { Copy-Item -LiteralPath $multicall -Destination $alias }
+        New-CarriedAlias $multicall (Join-Path $pack "$name.exe")
     }
-    # Only these three applet names are exposed. The staging binary is removed
-    # with $stage; no busybox.exe, shell, or --install-generated aliases ship.
+    if ($BrushPath) {
+        $runner = Join-Path $pack 'newt-ambient-brush.exe'
+        Copy-Item -LiteralPath $BrushPath -Destination $runner
+        New-CarriedAlias $runner (Join-Path $pack 'brush.exe')
+    }
+    # Expose only these three BusyBox applets. Leave busybox.exe and its shell
+    # aliases out of the pack.
     $sed = Join-Path $pack 'sed.exe'
     Copy-Item -LiteralPath $busybox -Destination $sed
     foreach ($name in @('awk','xargs')) {
-        $alias = Join-Path $pack "$name.exe"
-        try { New-Item -ItemType HardLink -Path $alias -Target $sed -ErrorAction Stop | Out-Null }
-        catch { Copy-Item -LiteralPath $sed -Destination $alias }
+        New-CarriedAlias $sed (Join-Path $pack "$name.exe")
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../crates/newt-carried-tools/LICENSE-busybox') -Destination $pack
     "busybox-w32 $busyboxVersion (GPL-2.0-only)`nCorresponding source: https://frippery.org/files/busybox/busybox-w32-$busyboxVersion.tgz" |
@@ -63,3 +75,5 @@ try {
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

@@ -4,12 +4,27 @@
 # PATH and an otherwise empty environment, so a pass shows the pack stands on
 # its own, including `grep`, which needs the adjacent ripgrep.
 #
-#   scripts/unix/test-carried-tools.sh <tools-directory>
-set -uo pipefail
+#   scripts/unix/test-carried-tools.sh [--require-brush] <tools-directory>
+set -euo pipefail
 
-tools=${1:?usage: test-carried-tools.sh <tools-directory>}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+test_brush=false
+if [ "${1:-}" = --require-brush ]; then
+  test_brush=true
+  shift
+fi
+[ "$#" -eq 1 ] || { echo "usage: test-carried-tools.sh [--require-brush] <tools-directory>" >&2; exit 2; }
+tools=$1
 [ -d "$tools" ] || { echo "test-carried-tools: no such directory: $tools" >&2; exit 2; }
 tools=$(cd "$tools" && pwd)
+if [[ -e "$tools/brush" || -L "$tools/brush" ]]; then test_brush=true; fi
+if "$test_brush"; then
+  [[ -f "$tools/brush" && -x "$tools/brush" && ! -L "$tools/brush" ]] || fail "missing standalone tools/brush"
+  for name in bash sh; do
+    [[ ! -e "$tools/$name" && ! -L "$tools/$name" ]] || fail "unexpected tools/$name"
+  done
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fixture="$work/fixture"
@@ -18,18 +33,21 @@ printf 'alpha\nbeta\nalpha beta\n' >"$fixture/data.txt"
 printf 'b\na\na\n' >"$fixture/repeat.txt"
 checks=0
 
-fail() { echo "FAIL: $*" >&2; exit 1; }
+run_tool() (
+  local tool=$1
+  shift
+  cd "$fixture" || exit 2
+  exec env -i PATH="$tools" HOME="$work" "$tools/$tool" "$@"
+)
 
 # check <stdin> <expected stdout> <expected exit> <tool> [args...]
 check() {
-  local input=$1 expected=$2 code=$3 tool=$4 out rc
+  local input=$1 expected=$2 code=$3 tool=$4 rc=0
   shift 4
-  out=$(cd "$fixture" && printf '%s' "$input" |
-    env -i PATH="$tools" HOME="$work" "$tools/$tool" "$@" 2>"$work/err"; echo "rc=$?")
-  rc=${out##*rc=}
-  out=${out%rc=*}
+  printf '%s' "$input" | run_tool "$tool" "$@" >"$work/out" 2>"$work/err" || rc=$?
   [ "$rc" = "$code" ] || fail "$tool $* exited $rc, expected $code: $(cat "$work/err")"
-  [ "$out" = "$expected" ] || fail "$tool $* printed <$out>, expected <$expected>"
+  printf '%s' "$expected" | cmp -s - "$work/out" ||
+    fail "$tool $* printed <$(cat "$work/out")>, expected <$expected>"
   checks=$((checks + 1))
 }
 
@@ -64,10 +82,41 @@ check $'refs/heads/x\nremotes/y\nHEAD\n' $'refs/heads/x\n' 0 grep -vP 'remotes/|
 check $'foo=1\nbar=2\n' $'1\n' 0 grep -oP '(?<=foo=)\d'
 
 # An option outside the supported set is refused with the supported set, exit 2.
-refusal=$(cd "$fixture" && env -i PATH="$tools" HOME="$work" "$tools/grep" -q alpha data.txt 2>&1)
-rc=$?
+rc=0
+refusal=$(run_tool grep -q alpha data.txt 2>&1) || rc=$?
 [ "$rc" = 2 ] || fail "grep -q exited $rc, expected 2"
 case $refusal in *"supported:"*) ;; *) fail "grep -q gave no supported set: $refusal";; esac
 checks=$((checks + 1))
 
+if "$test_brush"; then
+  # Match the portable Brush fixtures in scripts/windows/Test-CarriedTools.ps1.
+  check "" "$tools/brush"$'\n' 0 which brush
+  check "" $'ALPHA\nALPHA BETA\n' 0 brush -c 'grep alpha data.txt | tr a-z A-Z'
+  literal="\$HOME *"
+  check "" $'name with spaces\na b\n$HOME *\n' 0 brush -c $'printf "%s\\n" "$0" "$1" "$2"' \
+    "name with spaces" "a b" "$literal"
+  check "" "" 37 brush -c 'exit 37'
+
+  # Preserve NUL and non-UTF-8 bytes through two external commands. Compare
+  # files directly because command substitution cannot carry NUL bytes.
+  printf 'abc\000\377q\n\200xy' >"$fixture/binary data"
+  printf '\000\377q\n\200' >"$work/want"
+  check "" "" 0 brush -c 'head -c 8 "binary data" | tail -c 5 > slice'
+  cmp "$work/want" "$fixture/slice" || fail "Brush changed the binary slice"
+
+  # No bash executable exists on this PATH. The builtin must forward the
+  # script's arguments and exit status through the outer script.
+  cat >"$fixture/outer script.sh" <<'OUTER'
+bash "inner script.sh" "$@"
+OUTER
+  cat >"$fixture/inner script.sh" <<'INNER'
+printf "%s\n" "$#" "$1" "$2"
+exit 23
+INNER
+  check "" $'2\na b\n$HOME *\n' 23 brush -- "outer script.sh" "a b" "$literal"
+  check "" "" 17 brush -c "bash -c 'exit 17'"
+fi
+
 echo "PASS: $checks packaged native command checks"
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

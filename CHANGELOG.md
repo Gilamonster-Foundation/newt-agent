@@ -11,6 +11,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
+- Run `tools/brush` on Linux and macOS or `tools/brush.exe` on Windows
+  to use the [bundled shell and commands](crates/newt-carried-tools/README.md).
+  In confined sessions on Linux and macOS, `bash script.sh` and
+  `bash -c 'commands'` now run inside Brush with the existing grants.
+  Explicit interpreter paths keep their approval checks. Confined Windows
+  commands still use the restricted shell.
+
 - **`/herdr approve`** (#3548, #3573). Answer other agents' approval prompts in your Herdr
   panes within a grant you confirm. Use `/herdr approve reads local-writes all for 2h`,
   or describe it in words and confirm the grant the model drafts. A background
@@ -1712,4 +1719,4 @@ support per model family.
 - crates.io publish requires the agent-bridle **stub-shell** toggle (`just
   shell-stub`); `main`/release must not carry the brush git dep.
 
-Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

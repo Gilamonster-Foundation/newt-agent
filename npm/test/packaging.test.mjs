@@ -146,20 +146,38 @@ test('every platform package packs the release bytes and license', async (t) => 
 // #3151: `npm install` silently drops hardlinks and symlinks, and the release archive
 // hardlinks the carried command pack under every tool name. The package must carry each
 // name as its own file, and every name must still be there after a real install.
-test('a tools directory ships as independent files that survive npm install', {
-  skip: process.platform === 'win32' ? 'the pack is macOS-only and hardlinks need Unix' : false,
-}, (t) => {
+test('the private Brush command pack survives npm install beside newt', (t) => {
   assert.ok(process.env.npm_execpath, 'Run packaging tests through npm test; npm_execpath must identify the npm CLI');
   const root = fixture(t);
   const tools = join(root, 'tools');
-  const names = ['date', 'grep', 'rg'];
+  const windows = process.platform === 'win32';
+  const suffix = windows ? '.exe' : '';
+  const multicall = `newt-carried-tools${suffix}`;
+  const aliases = ['cat', 'date', 'grep', 'wc'].map((name) => name + suffix);
+  const brush = `brush${suffix}`;
+  const names = [multicall, ...aliases, brush, `rg${suffix}`];
   mkdirSync(tools);
-  writeFileSync(join(tools, 'newt-carried-tools'), 'multicall fixture\n');
-  chmodSync(join(tools, 'newt-carried-tools'), 0o755);
-  for (const name of names) linkSync(join(tools, 'newt-carried-tools'), join(tools, name));
-  assert.equal(statSync(join(tools, 'date')).nlink, 4, 'the fixture is hardlinked like the release archive');
+  writeFileSync(join(tools, multicall), 'multicall fixture\n');
+  writeFileSync(join(tools, brush), '#!/usr/bin/env node\nprocess.stdout.write("brush fixture");\n');
+  writeFileSync(join(tools, `rg${suffix}`), 'ripgrep fixture\n');
+  writeFileSync(join(tools, 'LICENSE-uutils'), 'license fixture\n');
+  if (windows) {
+    names.push('newt-ambient-brush.exe');
+    cpSync(join(tools, brush), join(tools, 'newt-ambient-brush.exe'));
+  }
+  // ZIP extracts independent copies. Unix archives preserve the hardlinks.
+  for (const name of aliases) {
+    (windows ? cpSync : linkSync)(join(tools, multicall), join(tools, name));
+  }
+  if (!windows) {
+    assert.equal(statSync(join(tools, multicall)).nlink, aliases.length + 1);
+    // A private build umask previously left installed commands executable
+    // only by the installer. Other users of a global install need them too.
+    for (const name of names) chmodSync(join(tools, name), 0o700);
+    chmodSync(join(tools, brush), 0o644);
+  }
 
-  const platform = { linux: 'linux-x64', darwin: 'darwin-arm64' }[process.platform] ?? 'linux-x64';
+  const platform = { linux: 'linux-x64', darwin: 'darwin-arm64', win32: 'win32-x64' }[process.platform] ?? 'linux-x64';
   const built = script(root, 'build-platform-package.mjs', [
     '--name', '@gilamonster/newt', '--binary', join(root, 'binary'),
     '--key', platform, '--version', '1.2.3', '--out', join(root, 'out'), '--tools', tools,
@@ -167,9 +185,12 @@ test('a tools directory ships as independent files that survive npm install', {
   assert.equal(built.status, 0, built.stderr);
   const out = join(root, 'out');
   assert.ok(JSON.parse(readFileSync(join(out, 'package.json'), 'utf8')).files.includes('tools'));
-  for (const name of ['newt-carried-tools', ...names]) {
-    assert.equal(statSync(join(out, 'tools', name)).nlink, 1, `${name} is a copy, not a link`);
+  for (const name of names) {
+    const staged = statSync(join(out, 'tools', name));
+    assert.equal(staged.nlink, 1, `${name} is a copy, not a link`);
+    if (!windows) assert.equal(staged.mode & 0o777, 0o755, `${name} is executable and owner-writable only`);
   }
+  if (!windows) assert.equal(statSync(join(tools, brush)).mode & 0o777, 0o644, 'preserve the input archive');
 
   const npm = (args, cwd) => spawnSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, encoding: 'utf8' });
   const pack = npm(['pack', '--json', '--ignore-scripts'], out);
@@ -182,9 +203,16 @@ test('a tools directory ships as independent files that survive npm install', {
   const install = npm(['install', '--offline', '--force', '--no-audit', '--no-fund', '--ignore-scripts', join(out, tarball.filename)], project);
   assert.equal(install.status, 0, install.stderr);
   const installed = join(project, 'node_modules', '@gilamonster', `newt-${platform}`, 'tools');
-  for (const name of ['newt-carried-tools', ...names]) {
-    assert.ok(existsSync(join(installed, name)), `${name} survives npm install`);
-    assert.equal(statSync(join(installed, name)).mode & 0o111, 0o111, `${name} stays executable`);
+  for (const name of names) {
+    assert.deepEqual(readFileSync(join(installed, name)), readFileSync(join(tools, name)));
+    if (!windows) assert.equal(statSync(join(installed, name)).mode & 0o111, 0o111, `${name} stays executable`);
+  }
+  assert.equal(existsSync(join(project, 'node_modules', '.bin', 'brush')), false);
+  if (!windows) {
+    assert.equal(statSync(join(installed, 'LICENSE-uutils')).mode & 0o111, 0);
+    const run = spawnSync(join(installed, brush), [], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+    assert.equal(run.stdout, 'brush fixture');
   }
 });
 
@@ -209,3 +237,5 @@ test('without --tools the package carries no tools directory', (t) => {
   assert.match(valueless.stderr, /--tools needs a value/);
   assert.equal(existsSync(join(root, 'out2')), false, 'a refusal builds nothing');
 });
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

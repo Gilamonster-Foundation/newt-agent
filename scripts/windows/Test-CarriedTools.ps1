@@ -2,10 +2,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ToolsDirectory,
-    [switch]$RequireRunnerTemp
+    [switch]$RequireRunnerTemp,
+    # Release archives include both entry points to the same Brush binary.
+    [switch]$RequireBrush
 )
 $ErrorActionPreference = 'Stop'
 $tools = (Resolve-Path -LiteralPath $ToolsDirectory).Path
+if ($RequireBrush) {
+    foreach ($name in @('newt-ambient-brush.exe','brush.exe')) {
+        if (!(Test-Path -LiteralPath (Join-Path $tools $name) -PathType Leaf)) { throw "missing carried command: $name" }
+    }
+}
 # Regression for restored target/carried-package/tools: CI staging must not be cached.
 if ($RequireRunnerTemp) {
     if (!$env:RUNNER_TEMP) { throw 'RUNNER_TEMP is required for uncached CI staging.' }
@@ -25,12 +32,18 @@ $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
 $env:PATH = "$tools;$(Split-Path $cargo);$env:SystemRoot\System32;$env:SystemRoot"
 $env:PATHEXT = '.COM;.EXE;.BAT;.CMD'
 function Check-Tool([string]$Name, [string[]]$Argv, [int]$Exit, $Expected, [string]$InputText = "") {
-    # All fixture arguments are controlled and contain no quotes/backslashes at the end.
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo.FileName = Join-Path $tools "$Name.exe"
-    $p.StartInfo.Arguments = (($Argv | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    if ($null -ne $p.StartInfo.ArgumentList) {
+        foreach ($arg in $Argv) { $p.StartInfo.ArgumentList.Add($arg) }
+    } else {
+        # Windows PowerShell 5.1. No fixture has a backslash before a quote or at the end.
+        $p.StartInfo.Arguments = (($Argv | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' ')
+    }
     $p.StartInfo.WorkingDirectory = $fixture
     $p.StartInfo.UseShellExecute = $false
+    # Exercise the archive alone. Keep the supervisor's PATH for taskkill.
+    if ($Name -eq 'brush') { $p.StartInfo.EnvironmentVariables['PATH'] = $tools }
     $p.StartInfo.RedirectStandardInput = $true
     $p.StartInfo.RedirectStandardOutput = $true
     $p.StartInfo.RedirectStandardError = $true
@@ -115,6 +128,26 @@ try {
     foreach ($notice in @('LICENSE-busybox','busybox-SOURCE.txt')) {
         if (!(Test-Path (Join-Path $tools $notice))) { throw "missing notice: $notice" }
     }
+    if ($RequireBrush) {
+        # Same portable commands and argv as scripts/unix/test-carried-tools.sh.
+        Check-Tool which @('brush') 0 "$(Join-Path $tools 'brush.EXE')`n"
+        Check-Tool brush @('-c', 'grep alpha data.txt | tr a-z A-Z') 0 "ALPHA`nALPHA BETA`n"
+        Check-Tool brush @('-c', 'printf "%s\n" "$0" "$1" "$2"', 'name with spaces', 'a b', '$HOME *') 0 "name with spaces`na b`n`$HOME *`n"
+        Check-Tool brush @('-c', 'exit 37') 37 ''
+
+        # Keep the binary pipeline out of PowerShell's text decoder.
+        [IO.File]::WriteAllBytes((Join-Path $fixture 'binary data'), [byte[]](97,98,99,0,255,113,10,128,120,121))
+        Check-Tool brush @('-c', 'head -c 8 "binary data" | tail -c 5 > slice') 0 ''
+        if (([IO.File]::ReadAllBytes((Join-Path $fixture 'slice')) -join ',') -ne '0,255,113,10,128') {
+            throw 'Brush changed the binary slice'
+        }
+
+        # No bash.exe is on PATH. The builtin must forward arguments and status.
+        [IO.File]::WriteAllText((Join-Path $fixture 'outer script.sh'), 'bash "inner script.sh" "$@"' + "`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $fixture 'inner script.sh'), 'printf "%s\n" "$#" "$1" "$2"; exit 23' + "`n", $utf8)
+        Check-Tool brush @('--', 'outer script.sh', 'a b', '$HOME *') 23 "2`na b`n`$HOME *`n"
+        Check-Tool brush @('-c', "bash -c 'exit 17'") 17 ''
+    }
     Check-Brush "sed -n '2,3p' data.txt" 0 "beta`nalpha beta`n"
     Check-Brush "cp data.txt edit.txt; sed -i 's/alpha/changed/' edit.txt && cat edit.txt" 0 "changed`nbeta`nchanged beta`n"
     Check-Brush 'awk ''{print $1}'' data.txt' 0 "alpha`nbeta`nalpha`n"
@@ -159,3 +192,5 @@ try {
     $env:PATHEXT = $originalPathext
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

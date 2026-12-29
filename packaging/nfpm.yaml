@@ -5,9 +5,9 @@
 #
 # nfpm expands ${VERSION} from the environment. The release workflow
 # (.github/workflows/release.yml, job `linux-packages`) downloads the built
-# linux-x86_64 archive, extracts the two binaries into ./staging/, and runs the
-# two commands above. One config, both Linux package formats — we are opinionated
-# Linux developers and this is the path we actually dogfood.
+# linux-x86_64 archive and copies newt, newt-mcp-server and tools/ into staging/.
+# Both hosts discover tools/ beside their real executable. Relative links keep
+# the same layout when testing a package extracted under a temporary root.
 name: newt-agent
 arch: amd64
 platform: linux
@@ -22,15 +22,68 @@ vendor: "Gilamonster Foundation"
 homepage: "https://github.com/Gilamonster-Foundation/newt-agent"
 license: "Apache-2.0"
 contents:
+  - dst: /usr/lib/newt-agent
+    type: dir
+  - dst: /usr/lib/newt-agent/tools
+    type: dir
   - src: ./staging/newt
-    dst: /usr/bin/newt
+    dst: /usr/lib/newt-agent/newt
     file_info:
       mode: 0755
   - src: ./staging/newt-mcp-server
-    dst: /usr/bin/newt-mcp-server
+    dst: /usr/lib/newt-agent/newt-mcp-server
     file_info:
       mode: 0755
+  - src: ../lib/newt-agent/newt
+    dst: /usr/bin/newt
+    type: symlink
+  - src: ../lib/newt-agent/newt-mcp-server
+    dst: /usr/bin/newt-mcp-server
+    type: symlink
+  - src: ./staging/tools/brush
+    dst: /usr/lib/newt-agent/tools/brush
+    file_info:
+      mode: 0755
+  - src: ./staging/tools/rg
+    dst: /usr/lib/newt-agent/tools/rg
+    file_info:
+      mode: 0755
+  - src: ./staging/tools/newt-carried-tools
+    dst: /usr/lib/newt-agent/tools/newt-carried-tools
+    file_info:
+      mode: 0755
+
+  # nFPM 2.41.3 would copy the archive's hardlinked binary once per name.
+  # Relative links preserve argv[0] dispatch and keep one private copy.
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/cat, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/head, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/tail, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/wc, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/ls, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/mkdir, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/rm, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/cp, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/mv, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/sort, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/uniq, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/tr, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/cut, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/echo, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/date, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/grep, type: symlink}
+  - {src: newt-carried-tools, dst: /usr/lib/newt-agent/tools/which, type: symlink}
+
+  - src: ./staging/tools/LICENSE-uutils
+    dst: /usr/lib/newt-agent/tools/LICENSE-uutils
+  - src: ./staging/tools/ripgrep-COPYING
+    dst: /usr/lib/newt-agent/tools/ripgrep-COPYING
+  - src: ./staging/tools/ripgrep-LICENSE-MIT
+    dst: /usr/lib/newt-agent/tools/ripgrep-LICENSE-MIT
+  - src: ./staging/tools/ripgrep-UNLICENSE
+    dst: /usr/lib/newt-agent/tools/ripgrep-UNLICENSE
   - src: ./LICENSE
     dst: /usr/share/doc/newt-agent/LICENSE
   - src: ./README.md
     dst: /usr/share/doc/newt-agent/README.md
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28

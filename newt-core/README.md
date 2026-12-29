@@ -286,6 +286,15 @@ so it can outlive Newt's own timeout or cancellation. The inspector reports this
 caveat. Projecting a descendant says nothing about its lifetime and does not
 make its native execution independently intercepted or brokered.
 
+## Running a script in a confined session
+
+On Linux and macOS, the Brush worker handles `bash script.sh` and
+`bash -c 'commands'` with the session's file and command grants. Arguments
+and redirects carry through. An explicit path such as `/bin/bash` requests
+an external executable. Windows keeps the restricted shell for confined
+commands. Run the [standalone interpreter](../crates/newt-carried-tools/README.md)
+only for work you intend to run with your own account's permissions.
+
 ## Running Newt during worktree cleanup
 
 Brush starts each shell worker from the running Newt executable. If you
@@ -321,4 +330,4 @@ bytes are rechecked before dispatch. `summarise` is refused. Cancellation,
 unavailable sources or invalid selection never trigger a legacy-summary fallback.
 `re_read` is unchanged. This mode makes no claim of measured model improvement.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:03 EST | Date: 2026-12-25
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
