@@ -144,8 +144,10 @@ jobs:
         if: always()
         run: python3 scripts/test_changed_scope.py
       # HOOK PARITY: CI-only workflow contract; named in .githooks/pre-push.
-      - name: Carried artifact cache contract (#2817)
-        run: python3 scripts/test_carried_cache.py
+      - name: Native packages and carried command contracts
+        run: |
+          python3 scripts/test_carried_cache.py
+          python3 scripts/test_native_packages.py
       # HOOK PARITY: CI-only workflow contract, named in .githooks/pre-push.
       - name: Check npm installer coverage on all three systems
         run: python3 scripts/test_npm_ci.py
@@ -839,9 +841,9 @@ jobs:
           # target/ is cached; every invocation needs a fresh, uncached stage.
           $packageDirectory = Join-Path $env:RUNNER_TEMP ('carried-package-' + [guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $packageDirectory | Out-Null
-          ./scripts/windows/Install-CarriedTools.ps1 -BinaryPath target/debug/newt-carried-tools.exe -NewtDirectory $packageDirectory -BusyboxArchive "$env:RUNNER_TEMP/carried-downloads/busybox.exe" -RipgrepArchive "$env:RUNNER_TEMP/carried-downloads/ripgrep.zip"
-          Copy-Item target/debug/newt-ambient-brush.exe (Join-Path $packageDirectory 'tools')
-          ./scripts/windows/Test-CarriedTools.ps1 -ToolsDirectory (Join-Path $packageDirectory 'tools') -RequireRunnerTemp
+          ./scripts/windows/Test-CarriedPackaging.ps1
+          ./scripts/windows/Install-CarriedTools.ps1 -BinaryPath target/debug/newt-carried-tools.exe -BrushPath target/debug/newt-ambient-brush.exe -NewtDirectory $packageDirectory -BusyboxArchive "$env:RUNNER_TEMP/carried-downloads/busybox.exe" -RipgrepArchive "$env:RUNNER_TEMP/carried-downloads/ripgrep.zip"
+          ./scripts/windows/Test-CarriedTools.ps1 -ToolsDirectory (Join-Path $packageDirectory 'tools') -RequireRunnerTemp -RequireBrush
       - name: Stage trusted AppContainer launcher for ordinary tests
         if: always()
         # Ordinary workspace tests also execute confined native commands.
@@ -901,7 +903,7 @@ jobs:
       # this Windows-native process-tree proof is CI-only on Unix hosts.
       # Tests stage the dedicated runner beside a non-CLI embedding host path.
       - name: Windows ambient Brush route (#2776)
-        run: cargo test -p newt-agent --test windows_ambient_brush -- --nocapture
+        run: cargo test -p newt-agent --test windows_ambient_brush --test portable_brush -- --nocapture
       # The #1746 ConPTY spike's whole product is EVIDENCE, and libtest captures
       # stdout on success — so the probes' verdict lines never reach the log in
       # the workspace test above. Re-run just those probes with --nocapture so
@@ -997,4 +999,4 @@ jobs:
         if: ${{ !cancelled() && steps.installer_node.outcome == 'success' }}
         run: npm --prefix npm test
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 21:52 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
