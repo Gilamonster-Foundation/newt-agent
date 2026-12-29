@@ -890,6 +890,8 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /status                  - session and environment summary (the default view)",
         "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · doctor · info",
         "  /dock [status|disable|enable] - list approved peers or switch remote docking off/on for this machine",
+        #[cfg(not(feature = "mesh"))]
+        "  /dock server | client - session docking requires a release binary or newt-agent built with --features mesh",
         #[cfg(feature = "mesh")]
         "  /dock server [port] | stop - share only this session over Agent Mesh with approved peers or disconnect",
         #[cfg(feature = "mesh")]

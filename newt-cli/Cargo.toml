@@ -78,7 +78,9 @@ tracing-subscriber.workspace = true
 # the turn, #979). This ships the candle deps in the default build, wyvern
 # included (the "lean build stays candle-free" doctrine is retired, pragmatically).
 # `--no-default-features` (install-lean) remains the explicit zero-candle opt-out.
-default = ["rich-tui", "live-spill", "embedded", "ast", "mesh"]
+default = ["rich-tui", "live-spill", "embedded", "ast"]
+# Release binaries and just install opt into the Agent Mesh transport.
+# Keep the extra network stack out of the default Cargo dependency graph.
 mesh = ["newt-tui/mesh"]
 rich-tui = ["newt-tui/rich-tui"]
 live-spill = ["newt-tui/live-spill"]

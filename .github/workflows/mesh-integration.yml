@@ -46,6 +46,10 @@ on:
     paths:
       - "newt-mesh/**"
       - "newt-identity/**"
+      - "newt-cli/Cargo.toml"
+      - "newt-cli/tests/terminal_exit_pty.rs"
+      - "newt-tui/Cargo.toml"
+      - "newt-tui/src/chat/session/mesh.rs"
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"
@@ -58,6 +62,10 @@ on:
     paths:
       - "newt-mesh/**"
       - "newt-identity/**"
+      - "newt-cli/Cargo.toml"
+      - "newt-cli/tests/terminal_exit_pty.rs"
+      - "newt-tui/Cargo.toml"
+      - "newt-tui/src/chat/session/mesh.rs"
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"
@@ -123,6 +131,12 @@ jobs:
         if: always() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         working-directory: newt-agent
         run: cargo test --manifest-path newt-mesh/Cargo.toml
+      - name: Terminal docking with the published transport
+        if: always()
+        working-directory: newt-agent
+        run: |
+          cargo clippy --locked -p newt-agent -p newt-identity -p newt-tui --features newt-agent/mesh --all-targets -- -D warnings
+          cargo test --locked -p newt-agent -p newt-identity -p newt-tui --features newt-agent/mesh --lib --test terminal_exit_pty -- dock session::mesh
       # Nightly drift + on-demand: the FULL suite INCLUDING the live iroh
       # transport round-trips (`--include-ignored`). This is where transport
       # drift against agent-mesh@main is actually caught; its flakiness is

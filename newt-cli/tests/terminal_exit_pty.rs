@@ -307,7 +307,6 @@ net = []
 /// Ground the dock command and scope tests in a real session. Showing the
 /// client identity must leave the terminal idle, and a disabled or ephemeral
 /// host must refuse sharing before opening an endpoint.
-#[cfg(feature = "mesh")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(terminal_exit_pty)]
 async fn dock_controls_do_not_start_an_implicit_connection() {
@@ -324,6 +323,9 @@ async fn dock_controls_do_not_start_an_implicit_connection() {
         .assert()
         .success();
     let out = String::from_utf8_lossy(&result.get_output().stdout);
+    #[cfg(not(feature = "mesh"))]
+    assert_eq!(out.matches("--features mesh").count(), 4, "{out}");
+    #[cfg(feature = "mesh")]
     for expected in [
         "docking disabled",
         "sharing requires a saved session",

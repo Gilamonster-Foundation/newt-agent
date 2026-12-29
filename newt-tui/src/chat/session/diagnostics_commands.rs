@@ -230,8 +230,8 @@ impl Session<'_> {
                     }
                 }
                 #[cfg(not(feature = "mesh"))]
-                other => print_newt(
-                    &format!("unknown /dock subcommand `{other}` — try disable | enable | status"),
+                _ => print_newt(
+                    "This build supports /dock status, disable and enable. For session docking, install a release binary or build newt-agent with --features mesh.",
                     self.ui.color,
                     self.ui.verbose,
                 ),
