@@ -156,7 +156,13 @@
 #   - packaged carried commands (#2776), .github/workflows/ci.yml Windows job:
 #     builds newt-carried-tools and the Brush runner, verifies pinned rg/BusyBox,
 #     stages only approved per-name executables, and runs scripts/windows/Test-CarriedTools.ps1 natively.
-#     Native Brush checks cover sed/awk/xargs/which (#2795).
+#     Test-CarriedPackaging.ps1 checks pinned downloads and Chocolatey shims.
+#     Native Brush checks cover sed/awk/xargs/which (#2795) and portable_brush.
+#     The lint job checks scripts/test_carried_cache.py and scripts/test_native_packages.py.
+#     The .github/workflows/release.yml binary gate runs the same Windows installer,
+#     scripts/unix/test-carried-staging.sh, extracted Unix/Windows tool and Brush
+#     checks and the Linux glibc floor. The Linux package job checks the extracted
+#     deb. All native archive and package builds are CI-only.
 #     Portable argv translation and PATH/PATHEXT tests remain in the scoped Rust gate.
 #   - file read-root native commit regression, .github/workflows/ci.yml test job
 #     and .github/workflows/macos-confined-contract.yml: native_git_broker_pipeline
@@ -744,4 +750,4 @@ while read -r tip; do
     )
 done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
 
-# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
