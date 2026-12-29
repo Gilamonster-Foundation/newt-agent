@@ -10,7 +10,7 @@ ported from the [scrybe](https://github.com/hartsock/scrybe) reference shim
 | `newt-agent/` | [`newt-agent`](https://www.npmjs.com/package/newt-agent) | Unscoped umbrella — `npm i -g newt-agent` → the `newt` CLI. Depends on `@gilamonster/newt`. |
 | `newt/` | `@gilamonster/newt` | `newt` CLI bin shim. Lists per-platform binaries as `optionalDependencies`; execs whichever npm resolved. |
 | `newt-mcp-server/` | `@gilamonster/newt-mcp-server` | `newt-mcp-server` bin shim (same pattern). `npm i -g @gilamonster/newt-mcp-server`. |
-| *(generated)* | `@gilamonster/<bin>-<os>-<arch>` | Per-platform packages carrying just the prebuilt binary + `os`/`cpu` fields (and, for `@gilamonster/newt` on macOS, `tools/` with the carried pack's `date`, `grep` and `rg`). Built by the release job. |
+| *(generated)* | `@gilamonster/<bin>-<os>-<arch>` | Prebuilt binary and its `os`/`cpu` requirements. Each `newt` package also carries the platform's private `tools/` directory beside the executable. |
 
 ## Design
 
@@ -20,6 +20,10 @@ ported from the [scrybe](https://github.com/hartsock/scrybe) reference shim
   shim. Add a binary = one `package.json` (+ a copy of `bin/`, `lib/`, `platforms.json`).
 - **No `postinstall`.** The binary arrives as a normal optional dependency —
   hermetic, offline-cacheable.
+- **Private commands.** Linux, macOS and Windows packages include Brush and
+  the command pack beside `newt`. The npm launcher exposes only `newt` on the
+  user's PATH. The package copies each command because npm drops linked names
+  during installation. The MCP server ships separately without the pack.
 - **`platforms.json`** lists the supported release targets: `darwin-arm64`,
   `linux-x64` (glibc ≥ 2.39 — the release builder's; older hosts get a named error), and `win32-x64`. `sync-versions.mjs` stamps exact pins at
   release, after checking the version against `Cargo.toml`.
@@ -66,3 +70,5 @@ run this workflow's `npm publish`. Registry setup is an operator prerequisite;
 the test suite does not verify it. The jobs use GitHub-hosted runners, Node 22
 (at least 22.14), npm 11 (at least 11.5.1), and `id-token: write`. They publish
 only on version tags and do not use a stored npm token.
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
