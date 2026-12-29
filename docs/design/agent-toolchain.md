@@ -48,9 +48,14 @@ with an independent parsing crate and an OCAP-authorized adapter.
 
 The operator's [Brush fork](https://github.com/hartsock/brush) now carries the
 static filter implementation on `main`, merged through [fork PR #9](https://github.com/hartsock/brush/pull/9).
-Newt uses Agent Bridle `0.8.0-rc.10` and the Brush packages pinned in
+Newt uses Agent Bridle `0.8.0-rc.11` and the Brush packages pinned in
 `Cargo.lock`. Cargo downloads them from the registry. Consumers of
 `newt-core` can use the same versions without local path patches.
+
+In the confined Brush worker, bare `bash script.sh` and `bash -c 'commands'`
+run with the current file and execution grants. Unsupported options return
+status 2. An explicit executable path such as `/bin/bash` still goes through
+external command review.
 
 Brush supplies static filters for command execution and file access.
 Bridle uses the spawn hook to apply the selected child restrictions immediately

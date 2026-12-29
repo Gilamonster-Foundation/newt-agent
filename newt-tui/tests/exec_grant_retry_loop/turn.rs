@@ -10,8 +10,8 @@ use newt_policy::PermissionGate;
 use std::sync::atomic::AtomicBool;
 
 pub async fn run(
-    url: &str,
-    workspace: &str,
+    server: &wiremock::MockServer,
+    workspace: &std::path::Path,
     caveats: &Caveats,
     gate: &mut dyn PermissionGate,
     cancel: &AtomicBool,
@@ -25,13 +25,13 @@ pub async fn run(
             model: "grant-retry-test",
             kind: BackendKind::Openai,
             api_key: Some("sk-test"),
-            workspace,
+            workspace: workspace.to_str().unwrap(),
             max_tool_rounds: 5,
             inference_timeout_secs: 120,
             reader_source: Some(&NoOpReaders),
             permission_gate: Some(gate),
             cancel: Some(cancel),
-            ..fixture::chat_ctx(url, &messages, caveats)
+            ..fixture::chat_ctx(&server.uri(), &messages, caveats)
         },
         &mut NoMcp,
     )

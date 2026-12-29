@@ -40,6 +40,7 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
+            confined_bash().await;
             for command in [EXTERNAL_BASH, "sh script.sh"] {
                 immediate_retry(command).await;
             }
@@ -69,6 +70,36 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Caveats) {
         ..newt_core::confined_exec::workspace_confined_caveats(&root)
     };
     (dir, root, base)
+}
+
+/// Ground the provider's no-prompt path in a real worker with no external
+/// exec grant. Both bare Bash forms must work before any operator decision.
+async fn confined_bash() {
+    let (_dir, root, base) = fixture();
+    let server = MockServer::start().await;
+    let commands = [
+        "bash script.sh",
+        r#"bash -c 'printf "%s\n" "$1" >> marker' probe 'two words'"#,
+    ];
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &Request| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            reply(commands.get(n).copied(), n)
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let mut session = Session::default();
+    let cancel = AtomicBool::new(false);
+    let mut gate = session.turn(base.clone(), "one", &cancel, || {
+        panic!("bare bash requested host execution")
+    });
+    turn::run(&server, &root, &base, &mut gate, &cancel).await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("marker")).unwrap(),
+        "ran\ntwo words\n"
+    );
 }
 
 async fn immediate_retry(command: &'static str) {
@@ -130,14 +161,7 @@ async fn immediate_retry(command: &'static str) {
             _ => panic!("unexpected prompt"),
         }
     });
-    turn::run(
-        &server.uri(),
-        root.to_str().unwrap(),
-        &base,
-        &mut gate,
-        &cancel,
-    )
-    .await;
+    turn::run(&server, &root, &base, &mut gate, &cancel).await;
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     assert_eq!(prompts.load(Ordering::SeqCst), 2);
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran\n");
@@ -177,14 +201,7 @@ async fn expiry(boundary: &str) {
             assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0);
             PermissionAction::AllowOnce
         });
-        turn::run(
-            &server.uri(),
-            root.to_str().unwrap(),
-            &base,
-            &mut gate,
-            &cancel,
-        )
-        .await;
+        turn::run(&server, &root, &base, &mut gate, &cancel).await;
     }
     assert!(!root.join("marker").exists());
     assert_eq!(prompts.load(Ordering::SeqCst), 1);
@@ -213,14 +230,7 @@ async fn expiry(boundary: &str) {
             PermissionAction::Deny
         },
     );
-    turn::run(
-        &server.uri(),
-        root.to_str().unwrap(),
-        &base,
-        &mut gate,
-        &cancel,
-    )
-    .await;
+    turn::run(&server, &root, &base, &mut gate, &cancel).await;
     assert_eq!(
         prompts.load(Ordering::SeqCst),
         2,
