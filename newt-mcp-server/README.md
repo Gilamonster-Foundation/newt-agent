@@ -15,9 +15,16 @@ A stdio JSON-RPC MCP server exposing:
 - `goal_run` — tier-routed inference (wired through the Router +
   BackendRegistry; discovers a local Ollama on startup)
 
+With `confine` enabled on Linux and macOS, `shell_run` accepts
+`bash script.sh` and `bash -c 'commands'` inside the Brush worker. Both use
+the server's existing file and command grants. An explicit executable path
+still requests that program. Windows keeps the restricted shell.
+
 Part of [Newt-Agent](https://github.com/Gilamonster-Foundation/newt-agent), a
 free, friendly, local agentic coder.
 
 ## License
 
 Apache-2.0
+
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:43 EST | Date: 2026-12-28
