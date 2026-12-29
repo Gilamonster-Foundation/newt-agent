@@ -88,9 +88,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle"
-version = "0.8.0-rc.11"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7fadda68c7d4ed238d66ccc93eefc625b9c27593784ad7d6b46f21ed1cbbfbf"
+checksum = "17c0f962f8a1e5a1e9ff20efaecec28fa449c128834c2c4bef4485e1e313b23a"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-tool-shell",
@@ -99,9 +99,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-core"
-version = "0.8.0-rc.11"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cf953caa38005916c6516577cef0544ef231e12328db6f430be98866c4d22c3"
+checksum = "44d21c7cdbba5b651f040bc7d557c8ede627e107cbaa56dd2973ab7bdbe0484d"
 dependencies = [
  "agent-bridle-fdguard",
  "agent-mesh-protocol 0.7.1",
@@ -121,21 +121,23 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-fdguard"
-version = "0.8.0-rc.11"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0cae0251a706c59665c5e2795a7a853515766ced0ffc1672dca20bf1404a465"
+checksum = "fadaaa4b21811b9ab778134977c15e876704efbfa28743e63052e941e21794aa"
 dependencies = [
+ "cc",
  "libc",
  "linux-raw-sys 0.12.1",
  "mach2",
  "seccompiler",
+ "tempfile",
 ]
 
 [[package]]
 name = "agent-bridle-tool-shell"
-version = "0.8.0-rc.11"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7ce35e25fc8ca5412b69c94e66e28e08c0abf5c6e2aa3dd94525bd3083a9906"
+checksum = "211db8e27cf5811be6b5fbe7b89674b837562981da6fa6456ac2cfc7bb7ae19c"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-fdguard",
@@ -158,9 +160,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-tool-web"
-version = "0.8.0-rc.11"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "894011b95bd42c9f9f7d96ff58d13d1ef44aa4b6b001fb81288a99276def08b5"
+checksum = "1c442c2d1e1b0df29f66c389513fffaf7ca25865cf81d4e9f9b10272848a03b1"
 dependencies = [
  "agent-bridle-core",
  "anyhow",
