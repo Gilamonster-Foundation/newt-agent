@@ -48,7 +48,7 @@ with an independent parsing crate and an OCAP-authorized adapter.
 
 The operator's [Brush fork](https://github.com/hartsock/brush) now carries the
 static filter implementation on `main`, merged through [fork PR #9](https://github.com/hartsock/brush/pull/9).
-Newt uses Agent Bridle `0.8.0-rc.11` and the Brush packages pinned in
+Newt uses Agent Bridle `0.8.0` and the Brush packages pinned in
 `Cargo.lock`. Cargo downloads them from the registry. Consumers of
 `newt-core` can use the same versions without local path patches.
 
@@ -385,4 +385,4 @@ history and reflogs. Failed/aborted preparations do not mutate contributor
 history; confirmed commits use the existing ledger lifecycle. A crate move is
 reversible in version control and does not rewrite existing session history.
 
-Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 20:51 EST | Date: 2026-12-27
+Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 10:53 EST | Date: 2026-12-29
