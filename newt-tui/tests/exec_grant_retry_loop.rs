@@ -76,10 +76,17 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Caveats) {
 /// exec grant. Both bare Bash forms must work before any operator decision.
 async fn confined_bash() {
     let (_dir, root, base) = fixture();
+    std::fs::write(
+        root.join("two words.sh"),
+        "printf '%s\\n' \"$1\" > script.out\nexit 7\n",
+    )
+    .unwrap();
     let server = MockServer::start().await;
     let commands = [
         "bash script.sh",
         r#"bash -c 'printf "%s\n" "$1" >> marker' probe 'two words'"#,
+        "bash -- 'two words.sh' 'script argument'; printf '%s\\n' \"$?\" >> script.out",
+        "bash -c 'printf \"%s|%s\\n\" \"$0\" \"$1\"' job 'inline argument' > inline.out",
     ];
     let calls = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -87,7 +94,7 @@ async fn confined_bash() {
             let n = calls.fetch_add(1, Ordering::SeqCst);
             reply(commands.get(n).copied(), n)
         })
-        .expect(3)
+        .expect((commands.len() + 1) as u64)
         .mount(&server)
         .await;
     let mut session = Session::default();
@@ -100,6 +107,15 @@ async fn confined_bash() {
         std::fs::read_to_string(root.join("marker")).unwrap(),
         "ran\ntwo words\n"
     );
+    assert_eq!(
+        std::fs::read_to_string(root.join("script.out")).unwrap(),
+        "script argument\n7\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("inline.out")).unwrap(),
+        "job|inline argument\n"
+    );
+    println!("BRUSH_PORTABLE_SCRIPTS_CONFIRMED");
 }
 
 async fn immediate_retry(command: &'static str) {
@@ -242,3 +258,5 @@ async fn expiry(boundary: &str) {
     );
     println!("expiry control passed: {boundary}");
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:31 EST | Date: 2026-12-28
