@@ -4,6 +4,10 @@ The `newt-agent` crate provides the `newt` command and CLI entry points for the
 local coding agent. The [workspace README](../README.md) covers installation,
 configuration, and interactive use.
 
+Use `--backend-model <model>` to select a model for this launch, including
+when you resume a conversation. This choice takes precedence over the saved
+model in `settings.toml` and leaves the saved setting intact.
+
 The [portable command pack](../crates/newt-carried-tools/README.md) includes
 `tools/brush` (`tools/brush.exe` on Windows). Run it with `-c 'commands'` or a
 script path. It uses your account's permissions and looks for bundled tools
