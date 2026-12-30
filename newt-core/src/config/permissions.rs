@@ -133,6 +133,14 @@ pub struct ToolPermissions {
     /// This selects a displayed action; it grants nothing without an answer.
     #[serde(deserialize_with = "deserialize_mcp_net_prompt_default")]
     pub mcp_net_prompt_default: newt_policy::PermissionAction,
+
+    /// Interpreters (`python3`, `node`, …) a prompted `[s]ession allow` may
+    /// grant. Empty (the default) keeps every interpreter allow-once-only,
+    /// because a standing interpreter grant runs arbitrary code. Opt-in only:
+    /// an ambient `newt.toml`'s permissions are stripped, so a repository
+    /// cannot opt itself in. Never offers a permanent allow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_interpreters: Vec<String>,
 }
 
 fn deserialize_prompt_default<'de, D>(
@@ -179,6 +187,7 @@ impl Default for ToolPermissions {
             prompt: false,
             prompt_default: None,
             mcp_net_prompt_default: newt_policy::PermissionAction::AllowOnce,
+            session_interpreters: Vec::new(),
         }
     }
 }

@@ -53,6 +53,7 @@ impl Launch<'_> {
         let mut permission_state =
             PermissionPromptState::with_persistent_denials(permission_denials_path.as_deref());
         permission_state.generation = generation;
+        permission_state.session_interpreters = workspace_permissions.session_interpreters.clone();
         permission_state.saved_grants = durable_grants.clone();
         permission_state.durable_grants = durable_grants;
         permission_state.prompt_default = cfg

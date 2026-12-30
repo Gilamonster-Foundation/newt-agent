@@ -956,8 +956,8 @@ pub fn run_pilot(_flight_id: &str) -> anyhow::Result<()> {
 // (`setup.rs` is the config wizard logic; `wizard.rs` is the silent prober.)
 pub use crate::permissions::ocap_high_danger_predicate;
 use crate::permissions::{
-    permission_prompting_configured, production_danger_table, prompt_permission_choice,
-    should_prompt_permissions, PermissionPromptState, PromptChoice, PromptPermissionGate,
+    permission_prompting_configured, prompt_permission_choice, should_prompt_permissions,
+    PermissionPromptState, PromptChoice, PromptPermissionGate,
 };
 use crate::setup_tui::run_setup_inline;
 pub use crate::setup_tui::{SetupEvent, SetupHandle};

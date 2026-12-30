@@ -85,6 +85,7 @@ impl Launch<'_> {
                 ask_surface: Some(ask_surface),
                 #[cfg(feature = "rich-tui")]
                 open_panel: terminal_owns_turn.then_some(open_permission_panel),
+                danger: permission_state.danger_table(),
                 state: permission_state,
                 base: startup_caveats.clone(),
                 key_path: key_path.clone(),
@@ -94,7 +95,6 @@ impl Launch<'_> {
                 config_path: permission_config_path.clone(),
                 preset_clamp: None,
                 delegation: cap.delegation(),
-                danger: production_danger_table(),
                 color,
                 verbose,
                 authorization_prompts_enabled: *prompt_permissions_enabled,

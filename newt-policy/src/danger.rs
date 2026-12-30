@@ -31,6 +31,11 @@
 //! One exception: `DenialKind::Build` IS session-allowable despite staying
 //! High tier (dec1-build-grant, #2483 F30) — it is bounded by the calibrated
 //! `build_tool_caveats` fence, not an open-ended interpreter/broad-root grant.
+//!
+//! One opt-in: an interpreter the operator lists in `[tui.permissions]
+//! session_interpreters` is session-allowable ([`DangerTable::session_allowable`]).
+//! It stays High: the banner still shows and a permanent allow is still refused.
+//! The list is empty by default, so nothing changes until the operator names one.
 
 use crate::DenialKind;
 use std::collections::BTreeSet;
@@ -78,6 +83,8 @@ const INTERPRETER_EXEC: &[&str] = &[
 pub struct DangerTable {
     interpreters: BTreeSet<String>,
     broad_fs_roots: Vec<PathBuf>,
+    /// Interpreters the operator opted into session grants for. Empty by default.
+    session_interpreters: BTreeSet<String>,
 }
 
 impl DangerTable {
@@ -89,6 +96,38 @@ impl DangerTable {
         Self {
             interpreters: INTERPRETER_EXEC.iter().map(|s| (*s).to_string()).collect(),
             broad_fs_roots: vec![PathBuf::from("/")],
+            session_interpreters: BTreeSet::new(),
+        }
+    }
+
+    /// Opt these interpreter names into session grants (`[tui.permissions]
+    /// session_interpreters`). Matched as [`DangerTable::classify`] matches an
+    /// interpreter: by file name, with a numeric suffix folded, so `python3`
+    /// covers `/venv/bin/python3.13` and not `python`.
+    #[must_use]
+    pub fn with_session_interpreters(
+        mut self,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.session_interpreters
+            .extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// May a `[s]ession allow` hold this grant? Every Low grant, a `Build`
+    /// grant, and an exec of an interpreter the operator opted in. Never a
+    /// broad fs root: the opt-in names interpreters only.
+    #[must_use]
+    pub fn session_allowable(&self, kind: DenialKind, target: &str) -> bool {
+        match self.classify(kind, target) {
+            DangerTier::Low => true,
+            DangerTier::High => {
+                kind == DenialKind::Build
+                    || (kind == DenialKind::Exec
+                        && interpreter_names(target)
+                            .iter()
+                            .any(|name| self.session_interpreters.contains(*name)))
+            }
         }
     }
 
@@ -176,16 +215,9 @@ impl DangerTable {
     /// file-name component, so `/usr/bin/python3` and `python3` both match. A
     /// trailing `.N` version (`python3.12`) matches its base name (#3033).
     fn is_interpreter(&self, target: &str) -> bool {
-        let trimmed = target.trim();
-        let name = Path::new(trimmed)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(trimmed);
-        let base = name
-            .rsplit_once('.')
-            .filter(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-            .map_or(name, |(base, _)| base);
-        self.interpreters.contains(name) || self.interpreters.contains(base)
+        interpreter_names(target)
+            .iter()
+            .any(|name| self.interpreters.contains(*name))
     }
 
     /// Is `target` a broad fs path — **at or above** any broad root? Granting an
@@ -204,9 +236,49 @@ impl DangerTable {
     }
 }
 
+/// The names an exec target is matched under: its file name, and that name
+/// with a numeric `.N` suffix folded (`python3.13` → `python3`).
+fn interpreter_names(target: &str) -> [&str; 2] {
+    let trimmed = target.trim();
+    let name = Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed);
+    let base = name
+        .rsplit_once('.')
+        .filter(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base);
+    [name, base]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The opt-in is empty by default, matches by interpreter name with the
+    /// numeric suffix folded, covers exec only, and leaves the tier High.
+    #[test]
+    fn session_interpreters_are_opt_in_and_exec_only() {
+        let builtin = DangerTable::builtin();
+        assert!(!builtin.session_allowable(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
+        assert!(builtin.session_allowable(DenialKind::Exec, "cargo"));
+        assert!(builtin.session_allowable(DenialKind::Build, "cargo test"));
+
+        let opted = DangerTable::builtin().with_session_interpreters(["python3"]);
+        assert!(opted.session_allowable(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
+        assert!(opted.session_allowable(DenialKind::Exec, "python3"));
+        assert!(
+            !opted.session_allowable(DenialKind::Exec, "python"),
+            "list each spelling"
+        );
+        assert!(!opted.session_allowable(DenialKind::Exec, "bash"));
+        assert!(!opted.session_allowable(DenialKind::FsWrite, "/"));
+        assert_eq!(
+            opted.classify(DenialKind::Exec, "python3"),
+            DangerTier::High,
+            "the opt-in changes what a session allow may hold, not the tier"
+        );
+    }
 
     /// The pure-classifier contract (§7-F3/F4): interpreter exec names and broad
     /// fs roots are high-danger; a narrow command / path is low. Data-driven —

@@ -17,6 +17,7 @@ macro_rules! manage_mcp {
                 .ui
                 .terminal_owns_turn
                 .then_some($session.ui.open_permission_panel),
+            danger: $session.permissions.permission_state.danger_table(),
             state: &mut $session.permissions.permission_state,
             base: operating_mode_caveats(
                 $session.env.cfg.tool_exposure().read_only,
@@ -47,7 +48,6 @@ macro_rules! manage_mcp {
                     .cloned(),
             ),
             delegation: $session.permissions.cap.delegation(),
-            danger: production_danger_table(),
             color: $session.ui.color,
             verbose: $session.ui.verbose,
             authorization_prompts_enabled: $session.permissions.prompt_permissions_enabled,
