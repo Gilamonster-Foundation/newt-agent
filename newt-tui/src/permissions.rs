@@ -1418,6 +1418,9 @@ pub(crate) struct PromptPermissionGate<
     pub(crate) conversation_id: String,
     pub(crate) log_path: Option<std::path::PathBuf>,
     pub(crate) denials_path: Option<std::path::PathBuf>,
+    /// The trusted config this session writes to, `None` when an ambient
+    /// `newt.toml` shadows it. It decides whether "Allow permanently" is
+    /// offered a store. Which store is `ocap_policy_config`'s (#3699).
     pub(crate) config_path: Option<std::path::PathBuf>,
     /// Re-applied after widening so grants cannot pierce a named preset.
     pub(crate) preset_clamp: Option<newt_core::Caveats>,
@@ -2978,6 +2981,13 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                     // one message used to leave the operator guessing which one
                     // applied and what to do about it. Checked in this order so
                     // each gets its own notice.
+                    // #3699: the store start-up loaded, not one beside a pinned
+                    // `--config`. The reload below replaces the whole policy,
+                    // so another store would also drop the deny rules.
+                    let store = self
+                        .config_path
+                        .as_ref()
+                        .and(self.state.ocap_policy_config.clone());
                     let persistent_scope = if self.delegation.is_some() {
                         // #2535 item 6: a delegated session never establishes
                         // its own root — reading `key_path` under one anyway
@@ -2990,7 +3000,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                              establishes its own root key): granted for this session only",
                         );
                         "session"
-                    } else if self.config_path.is_none() {
+                    } else if store.is_none() {
                         self.notice(
                             window.as_ref(),
                             "permanent allow unavailable (no trusted config path for this \
@@ -3002,7 +3012,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                             .key_path
                             .as_deref()
                             .and_then(|p| newt_identity::load_user_key(p).ok());
-                        match (root, self.config_path.as_deref()) {
+                        match (root, store.as_deref()) {
                             (Some(root), Some(config_path)) => {
                                 match newt_core::ocap_store::persist_approve(
                                     config_path,
