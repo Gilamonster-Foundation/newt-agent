@@ -28,7 +28,7 @@ pub use newt_ocap::guarantee::{
     current_platform_ceiling, Achieved, Guarantee, PlatformCeiling, LINUX_CEILING, MACOS_CEILING,
     UNKNOWN_CEILING, WINDOWS_CEILING,
 };
-pub use newt_ocap::sod::{auto_apply_policy, proposer_distinct, verify_sod};
+pub use newt_ocap::sod::{proposer_distinct, verify_sod};
 pub use newt_ocap::verification::{require, FailClosed, Verification};
 
 // B1Property lives in `newt_ocap::b1`; re-exported at the top of this module.
@@ -316,8 +316,22 @@ pub fn redact_session_ingress(text: &str) -> String {
     })
 }
 
-// Separation of duties (proposer_distinct, verify_sod, auto_apply_policy)
-// lives in `newt_ocap::sod`; re-exported at the top of this module.
+// Separation-of-duties distinctness (proposer_distinct, verify_sod) lives in
+// `newt_ocap::sod`; re-exported at the top of this module. The disabled
+// auto_apply_policy gate below stays here: its OCAP-DANGER/OCAP-GATE site
+// must live in the runtime crate that owns the deviation ratchet.
+
+/// Auto-apply a proposed policy (lower/raise a worker's `Caveats` without a human).
+///
+/// DANGEROUS: with no separation of duties this is privilege escalation by
+/// self-proposal. **Disabled while `sod-proposer-not-worker` is open** — every
+/// promotion needs a human approval bound to the lowered-`Caveats` hash. Fail-closed.
+pub fn auto_apply_policy(proposer_fp: &str, worker_fp: &str) -> Result<(), FailClosed> {
+    // OCAP-DANGER: sod-proposer-not-worker — auto-apply enables self-proposal escalation.
+    // OCAP-GATE: sod-proposer-not-worker
+    require(verify_sod(proposer_fp, worker_fp))?;
+    Ok(())
+}
 
 // Guarantee / Achieved / PlatformCeiling (and the per-platform const ceiling
 // tables + current_platform_ceiling) live in `newt_ocap::guarantee`;

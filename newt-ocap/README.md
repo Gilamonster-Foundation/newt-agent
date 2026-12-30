@@ -12,7 +12,7 @@ no host probes:
 | `verification` | the `Verification` result, the `FailClosed` refusal, and the `require` gate primitive |
 | `b1`         | the `B1Property` set — backend-neutral b1-os-isolation security properties |
 | `disclosure` | the by-VALUE `DisclosureFilter` redaction primitive and its re-encoding model |
-| `sod`        | separation-of-duties: proposer/worker distinctness and the `auto_apply_policy` gate |
+| `sod`        | separation-of-duties: proposer/worker distinctness (`proposer_distinct`, `verify_sod`); the disabled `auto_apply_policy` gate is owned by `newt_core::ocap` |
 | `guarantee`  | the `Guarantee` / `Achieved` / `PlatformCeiling` achieved-security model |
 
 The runtime half — the live verifiers (`verify_b1`, `verify_disclosure_gate`,

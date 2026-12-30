@@ -25,5 +25,5 @@ pub mod verification;
 pub use b1::B1Property;
 pub use disclosure::DisclosureFilter;
 pub use guarantee::{Achieved, Guarantee, PlatformCeiling};
-pub use sod::{auto_apply_policy, proposer_distinct, verify_sod};
+pub use sod::{proposer_distinct, verify_sod};
 pub use verification::{require, FailClosed, Verification};
