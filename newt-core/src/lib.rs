@@ -228,8 +228,12 @@ pub fn maybe_dispatch() -> Option<i32> {
 /// ignored by default appears only in the second.
 #[doc(hidden)]
 pub fn ignored_lane_listing(args: &[String], name: &str) -> Option<Option<String>> {
+    lane_listing(args, name, true)
+}
+
+fn lane_listing(args: &[String], name: &str, ignored: bool) -> Option<Option<String>> {
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    has("--list").then(|| has("--ignored").then(|| format!("{name}: test")))
+    has("--list").then(|| (has("--ignored") == ignored).then(|| format!("{name}: test")))
 }
 
 /// Call at the top of such a binary's `main`, after [`maybe_dispatch`]: during
@@ -237,8 +241,15 @@ pub fn ignored_lane_listing(args: &[String], name: &str) -> Option<Option<String
 /// the real body, which an `--ignored` listing would otherwise trigger.
 #[doc(hidden)]
 pub fn answer_nextest_listing(name: &str) {
+    answer_test_listing(name, true);
+}
+
+/// Answer both discovery passes for a custom test binary. Only the pass
+/// matching its ignored status advertises a test. Real runs fall through.
+#[doc(hidden)]
+pub fn answer_test_listing(name: &str, ignored: bool) {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(listing) = ignored_lane_listing(&args, name) {
+    if let Some(listing) = lane_listing(&args, name, ignored) {
         if let Some(line) = listing {
             println!("{line}");
         }
@@ -411,10 +422,24 @@ pub mod exec_grants;
 
 #[cfg(test)]
 mod ignored_lane_listing_tests {
-    use super::ignored_lane_listing;
+    use super::{ignored_lane_listing, lane_listing};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
+    }
+
+    /// The default shell discovery proof must be counted once. Neither
+    /// listing may launch a worker, and a real run must reach the proof.
+    #[test]
+    fn a_default_lane_is_named_only_in_the_plain_listing() {
+        let listing = |words: &[&str]| lane_listing(&args(words), "proof", false);
+        assert_eq!(
+            listing(&["bin", "--list", "--format", "terse"]),
+            Some(Some("proof: test".to_string()))
+        );
+        assert_eq!(listing(&["bin", "--list", "--ignored"]), Some(None));
+        assert_eq!(listing(&["bin", "--exact", "proof"]), None);
+        assert_eq!(listing(&["bin"]), None);
     }
 
     /// #3156: nextest's discovery pass lists a plain pass and an `--ignored`

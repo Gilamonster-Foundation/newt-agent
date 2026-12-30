@@ -1,12 +1,16 @@
 //! #2796: real worker/host execution grounds command discovery without a host which.
-//! Runs in the normal workspace test job; no model server or installed tools needed.
+//! Runs in the normal workspace test job. Grounds the default listing contract
+//! by launching real workers only on execution, never during test discovery.
 
 fn main() {
     if let Some(code) = newt_core::maybe_dispatch() {
         std::process::exit(code);
     }
     #[cfg(unix)]
-    tokio::runtime::Runtime::new().unwrap().block_on(run());
+    {
+        newt_core::answer_test_listing("shell_discovery", false);
+        tokio::runtime::Runtime::new().unwrap().block_on(run());
+    }
 }
 
 #[cfg(unix)]

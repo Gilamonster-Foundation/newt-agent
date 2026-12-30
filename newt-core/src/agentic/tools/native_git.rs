@@ -748,6 +748,13 @@ async fn run_pre_push(
         .await
 }
 
+/// A diagnostic hint only. Hook output never grants authority to retry.
+fn reports_test_restriction(line: &str) -> bool {
+    line.contains("sandbox-exec: sandbox_apply: Operation not permitted")
+        || (line.contains("Failed to bind an OS port for a mock server.")
+            && (line.contains("PermissionDenied") || line.contains("Permission denied")))
+}
+
 /// Keep staging unreachable for every hook failure, including missing confinement
 /// or timeout. The callback is the existing staging implementation (mocked in units).
 fn after_pre_push<T>(
@@ -762,13 +769,18 @@ fn after_pre_push<T>(
             if outcome == crate::ExecOutcome::Passed {
                 return Ok(stage());
             }
+            let output = shell_envelope_output(&envelope, usize::MAX, false, false, None, None);
             let status = match outcome {
                 crate::ExecOutcome::TimedOut => " Configured command deadline expired.",
                 crate::ExecOutcome::Denied => " Confined execution denied.",
+                crate::ExecOutcome::Failed if output.lines().any(reports_test_restriction) => {
+                    " A test may need a nested sandbox or a local port. Stop and report this. \
+                     Ask the operator to verify the cause and review the command before retrying \
+                     it from the operator terminal with the original hook enabled."
+                }
                 crate::ExecOutcome::Failed => " To diagnose this, preserve the original hook and test it in an isolated fixture.",
                 _ => "",
             };
-            let output = shell_envelope_output(&envelope, usize::MAX, false, false, None, None);
             (status, output, outcome)
         }
         Err(error) => {
@@ -2019,6 +2031,38 @@ mod tests {
             own_guard_advice(crate::ExecOutcome::Denied, Duration::from_secs(120)),
             None
         );
+    }
+
+    #[test]
+    fn pre_push_build_restrictions_explain_the_operator_handoff_without_publishing() {
+        for diagnostic in [
+            "sandbox-exec: sandbox_apply: Operation not permitted",
+            "Failed to bind an OS port for a mock server.: Os { code: 1, kind: PermissionDenied, message: \"Operation not permitted\" }",
+            "Failed to bind an OS port for a mock server.: Permission denied",
+        ] {
+            // A test runner can bury the reason behind a summary longer than the tail.
+            let log = format!("{diagnostic}\n{}runner failed", "more details\n".repeat(200));
+            let hook = serde_json::json!({"exit_code": 101, "stderr": log});
+            let (output, outcome) =
+                after_pre_push(Ok(hook), || panic!("refused hook staged")).unwrap_err();
+            assert_eq!(outcome, crate::ExecOutcome::Failed);
+            assert!(output.contains("operator terminal"), "{output}");
+            assert!(output.contains("hook enabled"), "{output}");
+            assert!(output.contains("remote not contacted"), "{output}");
+            assert!(output.ends_with("runner failed"), "{output}");
+            assert!(output.len() <= 2_200);
+        }
+        for diagnostic in [
+            "assertion failed",
+            "Failed to bind an OS port for a mock server.: AddrInUse\nPermission denied",
+            "Permission denied reading a test fixture",
+        ] {
+            let failed = serde_json::json!({"exit_code": 1, "stderr": diagnostic});
+            let (output, _) =
+                after_pre_push(Ok(failed), || panic!("refused hook staged")).unwrap_err();
+            assert!(!output.contains("operator terminal"), "{output}");
+            assert!(output.contains("preserve the original hook"), "{output}");
+        }
     }
 
     #[test]
