@@ -215,6 +215,10 @@ the child environment scrubbed. On macOS it resolves Git from PATH before
 spawning, avoiding the fork/pre-exec path in parallel launches. Missing or
 unusable PATH fails closed; it does not substitute another Git installation.
 
+The native Git broker carries the interactive session's live permission
+clock into its worker. Repository probes and hook configuration reads check
+the original grant against that clock, including after a revocation.
+
 ## Stream component progress
 
 Supply a `LiveOutput` sink in `ChatCtx.live_output` to see incremental

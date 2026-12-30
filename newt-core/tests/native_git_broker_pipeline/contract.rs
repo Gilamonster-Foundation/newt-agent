@@ -432,6 +432,7 @@ struct Operator {
     allow: bool,
     publication: Option<bool>,
     asked: Vec<String>,
+    clock: Option<newt_policy::generation::SessionClock>,
 }
 
 impl Operator {
@@ -440,11 +441,16 @@ impl Operator {
             allow,
             publication: None,
             asked: Vec::new(),
+            clock: None,
         }
     }
 }
 
 impl PermissionGate for Operator {
+    fn session_clock(&self) -> Option<newt_policy::generation::SessionClock> {
+        self.clock.clone()
+    }
+
     fn requires_publication_review(&self) -> bool {
         true
     }

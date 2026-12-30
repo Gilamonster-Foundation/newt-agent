@@ -18,6 +18,7 @@ use agent_bridle_tool_shell::{
 use agent_toolchain::native_git::helper::{decode_request, HookRequest, HookResponse};
 use agent_toolchain::native_git::{CommitBroker, CommitPolicy, MAX_COMMIT_BYTES};
 use content_addressable::ContentAddressable;
+use newt_policy::generation::SessionClock;
 
 use crate::git_hardening::commit_parents;
 
@@ -183,6 +184,7 @@ fn denied(error: impl std::fmt::Display) -> ToolError {
 #[derive(Clone)]
 pub struct NativeGitBroker {
     purpose: Purpose,
+    clock: Option<SessionClock>,
     helper_dir: Arc<tempfile::TempDir>,
     executable: PathBuf,
     git: PathBuf,
@@ -235,6 +237,7 @@ impl NativeGitBroker {
         }
         Ok(Arc::new(Self {
             purpose,
+            clock: crate::session_generation::clock(),
             helper_dir: Arc::new(helper_dir),
             executable,
             git,
@@ -377,12 +380,12 @@ fn operation_position(args: &[OsString]) -> Option<usize> {
 
 /// Fixed-argv reads run under the SAME authority as the native command, with
 /// hooks/filter programs disabled. No ambient host repository traversal.
-#[derive(Clone)]
 struct RepositoryProbe {
     program: String,
     prefix: Vec<String>,
     cwd: PathBuf,
     caveats: crate::Caveats,
+    clock: Option<SessionClock>,
     env: Vec<(String, String)>,
 }
 
@@ -423,7 +426,6 @@ impl RepositoryProbe {
         args: &[&str],
         control: &BrokerControl,
     ) -> ToolResult<crate::confined_exec::ConfinedOutput> {
-        control.check()?;
         let mut argv = self.prefix.clone();
         for setting in [
             "core.hooksPath=/dev/null",
@@ -436,6 +438,15 @@ impl RepositoryProbe {
             argv.extend(["-c".into(), setting.into()]);
         }
         argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+        self.execute(argv, control)
+    }
+
+    fn execute(
+        &self,
+        argv: Vec<String>,
+        control: &BrokerControl,
+    ) -> ToolResult<crate::confined_exec::ConfinedOutput> {
+        control.check()?;
         let remaining = control
             .deadline()
             .saturating_duration_since(std::time::Instant::now());
@@ -454,7 +465,12 @@ impl RepositoryProbe {
         for (key, value) in &self.env {
             request = request.env(key, value);
         }
-        let output = crate::confined_exec::ConstrainedExecutor::run(&request).map_err(denied)?;
+        // Brush callbacks run outside the dispatch task. Carry its live clock
+        // so every probe observes revocation, including during a commit.
+        let output = crate::session_generation::scope_sync(self.clock.clone(), || {
+            crate::confined_exec::ConstrainedExecutor::run(&request)
+        })
+        .map_err(denied)?;
         control.check()?;
         if output.stdout.len() > MAX_COMMIT_BYTES {
             return Err(denied("repository probe exceeded its bounded result"));
@@ -616,6 +632,7 @@ impl CommandBroker for NativeGitBroker {
             // BrokerMediated supplies the reviewed per-axis enforcement floor;
             // it does not grant any authority beyond this invocation's caveats.
             caveats: context.caveats().clone(),
+            clock: self.clock.clone(),
             env,
         };
         let git_dir = PathBuf::from(probe.text(&["rev-parse", "--absolute-git-dir"], control)?);
@@ -794,7 +811,6 @@ fn original_hooks(
 ) -> ToolResult<PathBuf> {
     // `git config --get` is a native read with the original selectors and
     // environment. Unlike other probes it must observe the original hooksPath.
-    let mut plain = probe.clone();
     let mut args = command.args[..position]
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -808,27 +824,7 @@ fn original_hooks(
         args.push("--get".into());
     }
     args.push("core.hooksPath".into());
-    plain.prefix.clear();
-    // A config query does not execute hooks. It still runs inside the fence.
-    let mut request = crate::confined_exec::ExecRequest::new(
-        // #2693: same fixed-program broker re-dispatch as `RepositoryProbe::output`.
-        crate::confined_exec::ExecOrigin::BrokerMediated,
-        &plain.program,
-        args,
-        &plain.cwd,
-        plain.caveats.clone(),
-    )
-    .timeout(
-        control
-            .deadline()
-            .saturating_duration_since(std::time::Instant::now())
-            .min(std::time::Duration::from_secs(15)),
-    );
-    for (key, value) in &plain.env {
-        request = request.env(key, value);
-    }
-    let result = crate::confined_exec::ConstrainedExecutor::run(&request).map_err(denied)?;
-    control.check()?;
+    let result = probe.execute(args, control)?;
     if result.success {
         let text = String::from_utf8(result.stdout).map_err(denied)?;
         // Git resolves relative hooksPath in its hook working directory, not

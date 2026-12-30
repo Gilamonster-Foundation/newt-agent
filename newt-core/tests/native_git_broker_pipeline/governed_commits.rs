@@ -12,6 +12,7 @@ use std::{fs, path::Path};
 
 pub(super) async fn run() {
     confined_task_commit().await;
+    session_bound_commit().await;
     linked_worktree_commit().await;
     unrelated_commit_refuses_publication().await;
     packed_branch_commit().await;
@@ -97,6 +98,44 @@ fn linked_grants(task: &Path) -> Caveats {
     // the precise Git admin roots for this invocation.
     grants.fs_write = Scope::only([task.display().to_string()]);
     grants
+}
+
+/// Ground the session clock's worker handoff in the real Brush broker.
+/// A live interactive grant must reach the commit hooks and expire on revocation.
+async fn session_bound_commit() {
+    use newt_policy::{generation::SessionGeneration, CaveatsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let (main, task) = init_worktree(&temp.path().canonicalize().unwrap());
+    let old = real_git_output(&task, &["rev-parse", "HEAD"]);
+    let session = WorktreeSession::default();
+    let mut lifetime = SessionGeneration::default();
+    let grants = linked_grants(&task).for_generation(lifetime.current());
+    let mut operator = super::Operator::new(false);
+    operator.clock = Some(lifetime.clock());
+    let args = json!({"command":"git commit --allow-empty -m interactive"});
+    command(
+        &session,
+        &task,
+        &grants,
+        args.clone(),
+        Some(&mut operator),
+        ExecOutcome::Passed,
+    )
+    .await;
+    published(&main, &task, "task", &old, "interactive");
+    lifetime.advance();
+    let refusal = command(
+        &session,
+        &task,
+        &grants,
+        args,
+        Some(&mut operator),
+        ExecOutcome::Denied,
+    )
+    .await;
+    assert!(refusal.contains("expired session generation"), "{refusal}");
+    published(&main, &task, "task", &old, "interactive");
+    assert!(operator.asked.is_empty());
 }
 
 async fn linked_worktree_commit() {
