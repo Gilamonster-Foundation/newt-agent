@@ -565,7 +565,7 @@ fn resource_mismatch_error(
             .any(|escape| escape.eq_ignore_ascii_case(b"%2f"))
     };
     let encoded_slash = has_encoded_slash(expected) != has_encoded_slash(advertised);
-    let approvable = newt_core::mcp::valid_oauth_resource(advertised);
+    let approvable = newt_mcp_config::mcp::valid_oauth_resource(advertised);
     let shown = if approvable {
         advertised.to_owned()
     } else {
@@ -1665,21 +1665,21 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
     if configured
         .client_id
         .as_deref()
-        .is_some_and(|id| !newt_core::mcp::valid_oauth_client_id(id))
+        .is_some_and(|id| !newt_mcp_config::mcp::valid_oauth_client_id(id))
     {
         anyhow::bail!("configured OAuth client ID is malformed");
     }
     if configured
         .scopes
         .as_deref()
-        .is_some_and(|scopes| !newt_core::mcp::valid_oauth_scopes(scopes))
+        .is_some_and(|scopes| !newt_mcp_config::mcp::valid_oauth_scopes(scopes))
     {
         anyhow::bail!("configured OAuth scopes are not an RFC 6749 scope string");
     }
     if configured
         .resource
         .as_deref()
-        .is_some_and(|resource| !newt_core::mcp::valid_oauth_resource(resource))
+        .is_some_and(|resource| !newt_mcp_config::mcp::valid_oauth_resource(resource))
     {
         anyhow::bail!(
             "configured OAuth resource (`oauth_resource`) must be an https URL with a host, in \
@@ -1695,7 +1695,7 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
         );
     }
     if let Some(path) = &configured.callback_path {
-        if !newt_core::mcp::valid_oauth_callback_path(path) {
+        if !newt_mcp_config::mcp::valid_oauth_callback_path(path) {
             anyhow::bail!(
                 "configured OAuth callback path (`oauth_callback_path`) must be an absolute path \
                  of non-empty segments of ASCII letters, digits and `-._~`, none of them `.` or \
@@ -2154,7 +2154,7 @@ pub struct ConfiguredOAuth {
 }
 
 impl ConfiguredOAuth {
-    pub fn from_entry(entry: &newt_core::mcp::McpServerEntry) -> Self {
+    pub fn from_entry(entry: &newt_mcp_config::mcp::McpServerEntry) -> Self {
         Self {
             client_id: entry.oauth_client_id.clone(),
             scopes: entry.oauth_scopes.clone(),

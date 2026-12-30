@@ -66,7 +66,7 @@ pub(super) async fn run() {
         &hook,
         format!(
             "#!/bin/sh\nexec {}\n",
-            newt_core::mcp::shell_quote_arg(&tool.to_string_lossy())
+            newt_mcp_config::mcp::shell_quote_arg(&tool.to_string_lossy())
         ),
     )
     .unwrap();
@@ -301,7 +301,7 @@ pub(super) async fn run() {
         &hook,
         format!(
             "#!/bin/sh\nprintf escaped > {}\n",
-            newt_core::mcp::shell_quote_arg(&marker.to_string_lossy())
+            newt_mcp_config::mcp::shell_quote_arg(&marker.to_string_lossy())
         ),
     )
     .unwrap();
@@ -402,7 +402,7 @@ pub(super) async fn run() {
         &common_hook,
         format!(
             "#!/bin/sh\nprintf poisoned > {}\n",
-            newt_core::mcp::shell_quote_arg(&config.to_string_lossy())
+            newt_mcp_config::mcp::shell_quote_arg(&config.to_string_lossy())
         ),
     )
     .unwrap();

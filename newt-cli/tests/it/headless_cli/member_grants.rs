@@ -81,7 +81,7 @@ async fn probe(launch: Launch, unrestricted: bool, reviewer: bool) {
         fs::create_dir_all(dir).unwrap();
         let file = dir.join("parser.rs");
         let shell = dir.join("from-command");
-        let quoted = newt_core::mcp::shell_quote_arg(shell.to_str().unwrap());
+        let quoted = newt_mcp_config::mcp::shell_quote_arg(shell.to_str().unwrap());
         let mut command = format!("echo '// after' > {quoted}");
         if dir == &build {
             command = format!(r#"test -d "$TMPDIR" && echo staged > "$TMPDIR/stage" && {command}"#);
@@ -105,7 +105,7 @@ async fn probe(launch: Launch, unrestricted: bool, reviewer: bool) {
     // This command requires access to BOTH saved roots. It was the original
     // symptom, with no write_file calls in the member report.
     let stray = sibling.join("stray");
-    let quoted = newt_core::mcp::shell_quote_arg(stray.to_str().unwrap());
+    let quoted = newt_mcp_config::mcp::shell_quote_arg(stray.to_str().unwrap());
     let args = json!({"command": format!("git worktree add -q -b stray {quoted}")});
     calls.push(json!({"id": "stray", "type": "function",
         "function": {"name": "run_command", "arguments": args.to_string()}}));

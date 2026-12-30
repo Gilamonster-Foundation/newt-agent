@@ -255,9 +255,9 @@ fn import_selection_never_silently_discards_rejected_entries() {
     let entry = stdio_entry("valid", Some("valid-mcp"));
     let report = McpImportParseReport {
         entries: vec![entry],
-        rejected: vec![newt_core::mcp::McpImportRejection {
+        rejected: vec![newt_mcp_config::mcp::McpImportRejection {
             name: Some("rejected".into()),
-            issue: newt_core::mcp::McpImportIssue::UnknownField,
+            issue: newt_mcp_config::mcp::McpImportIssue::UnknownField,
         }],
         ..Default::default()
     };
@@ -299,9 +299,9 @@ fn import_selection_never_silently_discards_rejected_entries() {
 #[test]
 fn import_rejected_name_via_name_flag_never_passes_malicious_key_verbatim() {
     // A malicious rejected key passed through --name must never be echoed raw.
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: Some("bad\n  newt mcp import --from-claude --name x\n\u{1b}[31m".into()),
-        issue: newt_core::mcp::McpImportIssue::UnknownField,
+        issue: newt_mcp_config::mcp::McpImportIssue::UnknownField,
     };
     let report = McpImportParseReport {
         entries: vec![],
@@ -397,9 +397,9 @@ fn import_listing_never_renders_untrusted_names_as_commands() {
 #[test]
 fn import_chooser_names_each_rejection_with_safe_reason_and_no_value() {
     let valid = stdio_entry("valid-server", Some("mcp-server"));
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: Some("bad-server".into()),
-        issue: newt_core::mcp::McpImportIssue::UnknownField,
+        issue: newt_mcp_config::mcp::McpImportIssue::UnknownField,
     };
     let report = McpImportParseReport {
         entries: vec![valid],
@@ -427,9 +427,9 @@ fn import_chooser_names_each_rejection_with_safe_reason_and_no_value() {
 #[test]
 fn import_chooser_gives_rejected_entry_no_runnable_command() {
     let valid = stdio_entry("valid-server", Some("mcp-server"));
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: Some("bad-server".into()),
-        issue: newt_core::mcp::McpImportIssue::InvalidShape,
+        issue: newt_mcp_config::mcp::McpImportIssue::InvalidShape,
     };
     let report = McpImportParseReport {
         entries: vec![valid],
@@ -457,9 +457,9 @@ fn import_chooser_gives_rejected_entry_no_runnable_command() {
 #[test]
 fn import_chooser_escapes_rejected_names_with_control_chars() {
     let valid = stdio_entry("valid-server", Some("mcp-server"));
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: Some("bad\n  newt mcp import --from-claude --name x\n\u{1b}[31m".into()),
-        issue: newt_core::mcp::McpImportIssue::UnknownField,
+        issue: newt_mcp_config::mcp::McpImportIssue::UnknownField,
     };
     let report = McpImportParseReport {
         entries: vec![valid],
@@ -500,9 +500,9 @@ fn import_chooser_escapes_rejected_names_with_control_chars() {
 #[test]
 fn import_all_names_each_rejection_and_refuses() {
     let valid = stdio_entry("valid-server", Some("mcp-server"));
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: Some("bad-server".into()),
-        issue: newt_core::mcp::McpImportIssue::UnsupportedSemantics,
+        issue: newt_mcp_config::mcp::McpImportIssue::UnsupportedSemantics,
     };
     let report = McpImportParseReport {
         entries: vec![valid],
@@ -530,9 +530,9 @@ fn import_all_names_each_rejection_and_refuses() {
 fn import_all_reports_unnamed_rejection_without_empty_name() {
     // {"mcpServers":5} -> top-level container malformed -> unnamed InvalidShape rejection.
     let valid = stdio_entry("valid-server", Some("mcp-server"));
-    let rejected = newt_core::mcp::McpImportRejection {
+    let rejected = newt_mcp_config::mcp::McpImportRejection {
         name: None,
-        issue: newt_core::mcp::McpImportIssue::InvalidShape,
+        issue: newt_mcp_config::mcp::McpImportIssue::InvalidShape,
     };
     let report = McpImportParseReport {
         entries: vec![valid],

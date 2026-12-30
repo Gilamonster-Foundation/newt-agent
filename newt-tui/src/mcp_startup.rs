@@ -45,7 +45,7 @@ impl StartupCause {
 fn may_prompt(entry: &McpServerEntry, has_gate: bool) -> bool {
     has_gate
         && entry.transport == TransportKind::Http
-        && newt_core::mcp::admit(entry).is_ok()
+        && newt_mcp_config::mcp::admit(entry).is_ok()
         && !has_plaintext_authorization_header(entry)
 }
 
@@ -159,14 +159,14 @@ impl Mcp {
     ) -> Vec<McpServerEntry> {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
-        let entries = newt_core::mcp::discover_with_namespace_mode(
+        let entries = newt_mcp_config::mcp::discover_with_namespace_mode(
             cfg_servers,
             mcp_toml.as_deref(),
             home.as_deref(),
             std::path::Path::new(workspace),
             sanitize,
         );
-        for warning in newt_core::mcp::missing_auth_warnings(&entries, &saved_oauth_usable) {
+        for warning in newt_mcp_config::mcp::missing_auth_warnings(&entries, &saved_oauth_usable) {
             tracing::warn!("{warning}");
         }
         entries
@@ -273,7 +273,7 @@ impl Mcp {
                     cause: StartupCause::Namespace,
                     ..
                 } => (&mut skipped, "name conflict — rename a registration"),
-                _ if entry.is_some_and(|e| newt_core::mcp::admit(e).is_err()) => (
+                _ if entry.is_some_and(|e| newt_mcp_config::mcp::admit(e).is_err()) => (
                     &mut skipped,
                     "unapproved — review the import instructions in /mcp",
                 ),
@@ -621,7 +621,7 @@ mod tests {
                     net: NetGate::Advisory,
                 },
                 1 => {
-                    entry.trust = newt_core::mcp::McpTrust::Untrusted;
+                    entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
                     McpStatus::skipped("not approved".into())
                 }
                 2 | 3 => {

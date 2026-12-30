@@ -209,7 +209,7 @@ fn badge_for(path: &Path) -> String {
 pub(crate) fn editor_command(path: &Path) -> String {
     format!(
         "${{VISUAL:-${{EDITOR:-vi}}}} {}",
-        newt_core::mcp::shell_quote_arg(&path.to_string_lossy())
+        newt_mcp_config::mcp::shell_quote_arg(&path.to_string_lossy())
     )
 }
 

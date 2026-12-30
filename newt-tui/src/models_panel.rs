@@ -382,14 +382,6 @@ impl Screen for ModelsPanel {
     fn key(&mut self, key: Key) -> Flow {
         if self.confirm.is_some() {
             return match key {
-                Key::Up | Key::Char('k') => {
-                    self.review.step(-1);
-                    Flow::Stay
-                }
-                Key::Down | Key::Char('j') => {
-                    self.review.step(1);
-                    Flow::Stay
-                }
                 Key::Esc => {
                     self.confirm = None;
                     Flow::Stay
@@ -399,6 +391,18 @@ impl Screen for ModelsPanel {
                     self.action = self.confirm.take();
                     Flow::Close(true)
                 }
+                // The review list keeps its ORIGINAL bindings — Up/Down/j/k
+                // only. Routing it through the shared helper would add
+                // Ctrl-u/Ctrl-d paging, a behavior change this refactor does
+                // not make.
+                Key::Up | Key::Char('k') => {
+                    self.review.step(-1);
+                    Flow::Stay
+                }
+                Key::Down | Key::Char('j') => {
+                    self.review.step(1);
+                    Flow::Stay
+                }
                 _ => Flow::Stay,
             };
         }
@@ -406,16 +410,13 @@ impl Screen for ModelsPanel {
         if let Some(groups) = self.groups.as_mut() {
             match key {
                 Key::Esc | Key::Char('g') => self.groups = None,
-                Key::Up | Key::Char('k') => groups.step(-1),
-                Key::Down | Key::Char('j') => groups.step(1),
-                Key::Ctrl('u') => groups.step(-(groups.page() as isize)),
-                Key::Ctrl('d') => groups.step(groups.page() as isize),
                 Key::Char('G') => groups.end(),
-                _ => {}
+                _ => {
+                    crate::panel::move_cursor(key, groups);
+                }
             }
             return Flow::Stay;
         }
-        let page = self.cursor.page() as isize;
         match key {
             Key::Char('r') => {
                 self.refresh = true;
@@ -468,24 +469,9 @@ impl Screen for ModelsPanel {
                 Flow::Close(true)
             }
             // The vi vocabulary the rest of the crate already speaks —
-            // `spill_view` and `transcript_pager` bind exactly these, so a
-            // fourth scrolling surface should not invent a fifth set.
-            Key::Up | Key::Char('k') => {
-                self.cursor.step(-1);
-                Flow::Stay
-            }
-            Key::Down | Key::Char('j') => {
-                self.cursor.step(1);
-                Flow::Stay
-            }
-            Key::Ctrl('u') => {
-                self.cursor.step(-page);
-                Flow::Stay
-            }
-            Key::Ctrl('d') => {
-                self.cursor.step(page);
-                Flow::Stay
-            }
+            // `spill_view` and `transcript_pager` bind exactly these — is
+            // mapped once by the panel-layer helper; only this panel's
+            // specials (`g` grouping, `G` end, scope/management keys) stay.
             Key::Char('g') => {
                 if let Some(report) = self.report() {
                     self.groups = Some(ListCursor::new(report.groups.len(), VISIBLE, 0));
@@ -498,7 +484,10 @@ impl Screen for ModelsPanel {
                 self.cursor.end();
                 Flow::Stay
             }
-            _ => Flow::Stay,
+            _ => {
+                crate::panel::move_cursor(key, &mut self.cursor);
+                Flow::Stay
+            }
         }
     }
 }

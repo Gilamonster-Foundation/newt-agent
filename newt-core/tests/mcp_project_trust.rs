@@ -25,8 +25,8 @@
 // a unix shell (`sh -c` + `touch`). The platform-independent trust-STAMPING logic
 // they guard is covered by pure unit tests in newt-core (config.rs / mcp.rs).
 
-use newt_core::mcp::{discover, resolve_secret_under_trust, McpTrust};
 use newt_core::Config;
+use newt_mcp_config::mcp::{discover, resolve_secret_under_trust, McpTrust};
 
 /// Saved process-global state that `Config::resolve()` reads, restored after
 /// each test so siblings (and the rest of the binary) see the original values.

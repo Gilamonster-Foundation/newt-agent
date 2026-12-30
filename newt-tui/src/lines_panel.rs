@@ -141,24 +141,6 @@ impl Screen for LinesPanel {
             // Reporting `true` would tell the shell an edit happened and put
             // "settings applied" in front of an operator who only looked.
             Key::Esc | Key::Enter => Flow::Close(false),
-            Key::Up | Key::Char('k') => {
-                self.cursor.step(-1);
-                Flow::Stay
-            }
-            Key::Down | Key::Char('j') => {
-                self.cursor.step(1);
-                Flow::Stay
-            }
-            Key::Ctrl('u') => {
-                let page = self.cursor.page() as isize;
-                self.cursor.step(-page);
-                Flow::Stay
-            }
-            Key::Ctrl('d') => {
-                let page = self.cursor.page() as isize;
-                self.cursor.step(page);
-                Flow::Stay
-            }
             Key::Char('g') => {
                 self.cursor.home();
                 Flow::Stay
@@ -167,7 +149,13 @@ impl Screen for LinesPanel {
                 self.cursor.end();
                 Flow::Stay
             }
-            _ => Flow::Stay,
+            _ => {
+                // The shared movement vocabulary, mapped once in the panel
+                // layer; this panel's only specials are the Close(false) arm
+                // above.
+                crate::panel::move_cursor(key, &mut self.cursor);
+                Flow::Stay
+            }
         }
     }
 }

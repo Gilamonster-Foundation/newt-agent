@@ -114,7 +114,7 @@ pub fn sends_outward(tool: &str) -> bool {
 /// pinned. Server `env` and `headers` are never hashed: they hold secrets.
 #[must_use]
 pub fn tool_digest(
-    server: &crate::mcp::McpServerEntry,
+    server: &newt_mcp_config::mcp::McpServerEntry,
     def: &serde_json::Value,
 ) -> Option<content_addressable::ContentId> {
     let payload = ((&server.url, &server.command, &server.args), def);
@@ -263,7 +263,7 @@ mod tests {
     /// when the definition or the server changes after setup.
     #[test]
     fn a_pinned_read_tool_is_asked_first_when_its_definition_or_server_changes() {
-        fn server_entry(name: &str, body: &str) -> crate::mcp::McpServerEntry {
+        fn server_entry(name: &str, body: &str) -> newt_mcp_config::mcp::McpServerEntry {
             toml::from_str(body).unwrap_or_else(|e| panic!("parse {name}: {e}"))
         }
 
@@ -411,7 +411,7 @@ mod tests {
     /// still pinned, so leaving the description out cannot skip the check.
     #[test]
     fn a_tool_without_a_description_is_still_pinned() {
-        let server: crate::mcp::McpServerEntry = toml::from_str(
+        let server: newt_mcp_config::mcp::McpServerEntry = toml::from_str(
             "name = \"docs\"\ntype = \"http\"\nurl = \"https://docs.example/mcp\"\n",
         )
         .unwrap();

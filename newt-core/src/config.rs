@@ -290,10 +290,10 @@ pub struct Config {
     pub agents: AgentsConfig,
 
     /// newt-native MCP servers (`[[mcp_servers]]`). Merged with the servers
-    /// discovered from Claude Code's config by [`crate::mcp::discover`]; these
+    /// discovered from Claude Code's config by [`newt_mcp_config::mcp::discover`]; these
     /// take precedence on a name clash. Empty by default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_servers: Vec<crate::mcp::McpServerEntry>,
+    pub mcp_servers: Vec<newt_mcp_config::mcp::McpServerEntry>,
 
     /// Usage-log rotation policy. `None` → built-in defaults apply
     /// (keep last 7 sessions, no size/age limit).
@@ -1570,7 +1570,7 @@ fn fallback_localhost_backend() -> BackendConfig {
     BackendConfig {
         name: "ollama".into(),
         endpoint,
-        model: Some("llama3.1:8b".into()),
+        model: Some(Config::DEFAULT_OLLAMA_MODEL.into()),
         tiers: vec![Tier::Fast, Tier::Standard, Tier::Complex, Tier::Review],
         kind: Some(BackendKind::Ollama),
         ..Default::default()
@@ -1625,6 +1625,11 @@ impl Default for Config {
 // ---------------------------------------------------------------------------
 
 impl Config {
+    /// Default model name handed to the discovered Ollama backend when no
+    /// backend specifies one. Matches `newt-acp-worker::run_with_io` so both
+    /// surfaces drive the same model by default.
+    pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
+
     /// Read one configuration file. Runtime resolution validates fallback targets
     /// after merging the permitted backend layers.
     pub fn load(path: &Path, report: &mut dyn FnMut(crate::tty::Notice<'static>)) -> Result<Self> {
@@ -1846,7 +1851,7 @@ impl Config {
         // and its project overlay was handled by `mark_project_mcp_untrusted`.
         if base_ambient {
             for entry in &mut cfg.mcp_servers {
-                entry.trust = crate::mcp::McpTrust::Untrusted;
+                entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
             }
         }
         // `backend_fallback` provenance: serde never round-trips the skipped
@@ -2291,7 +2296,7 @@ impl Config {
     /// # Errors
     /// A TOML serialization failure (should not happen for a valid `Config`).
     pub fn to_redacted_toml(&self) -> Result<String> {
-        use crate::mcp::SecretValue;
+        use newt_mcp_config::mcp::SecretValue;
         let mut redacted = self.clone();
         let redact = |v: &mut SecretValue| {
             if matches!(v, SecretValue::Literal(_)) {
@@ -2611,7 +2616,7 @@ impl Config {
         text: &str,
         name: &str,
         enabled: bool,
-        expected: Option<&crate::mcp::McpServerEntry>,
+        expected: Option<&newt_mcp_config::mcp::McpServerEntry>,
     ) -> Result<String> {
         Self::with_mcp_field_if_unchanged(text, name, expected, "enabled", |entry| {
             (entry.enabled != enabled).then(|| toml_edit::value(enabled))
@@ -2621,9 +2626,9 @@ impl Config {
     fn with_mcp_field_if_unchanged(
         text: &str,
         name: &str,
-        expected: Option<&crate::mcp::McpServerEntry>,
+        expected: Option<&newt_mcp_config::mcp::McpServerEntry>,
         field: &str,
-        value: impl FnOnce(&crate::mcp::McpServerEntry) -> Option<toml_edit::Item>,
+        value: impl FnOnce(&newt_mcp_config::mcp::McpServerEntry) -> Option<toml_edit::Item>,
     ) -> Result<String> {
         let (index, entry) = mcp_entry(text, name)?
             .ok_or_else(|| NewtError::Config(format!("no [[mcp_servers]] entry named `{name}`")))?;
@@ -2652,14 +2657,17 @@ impl Config {
     /// read/write. Defaults stay implicit (no `enabled = true`, no
     /// `type = "stdio"`) so the file stays minimal. Errors on an empty name, a
     /// duplicate name, or an entry whose transport is missing its required
-    /// field ([`crate::mcp::McpServerEntry::is_valid`]) — an unconnectable
+    /// field ([`newt_mcp_config::mcp::McpServerEntry::is_valid`]) — an unconnectable
     /// server never lands in the file.
-    pub fn with_mcp_server_added(text: &str, entry: &crate::mcp::McpServerEntry) -> Result<String> {
-        crate::mcp::validate_entry_for_write(entry)?;
+    pub fn with_mcp_server_added(
+        text: &str,
+        entry: &newt_mcp_config::mcp::McpServerEntry,
+    ) -> Result<String> {
+        newt_mcp_config::mcp::validate_entry_for_write(entry)?;
         Self::append_mcp_table(
             text,
             &entry.name,
-            crate::mcp::entry_to_toml_table(entry, None)?,
+            newt_mcp_config::mcp::entry_to_toml_table(entry, None)?,
         )
     }
 
@@ -2696,13 +2704,13 @@ impl Config {
     /// Pure; the caller owns locking and durable writeback.
     pub fn with_mcp_server_merged(
         text: &str,
-        entry: &crate::mcp::McpServerEntry,
+        entry: &newt_mcp_config::mcp::McpServerEntry,
         provided: &std::collections::BTreeSet<&str>,
     ) -> Result<String> {
-        crate::mcp::validate_entry_for_write(entry)?;
-        let entries = crate::mcp::parse_newt_mcp_toml_checked(text)
+        newt_mcp_config::mcp::validate_entry_for_write(entry)?;
+        let entries = newt_mcp_config::mcp::parse_newt_mcp_toml_checked(text)
             .map_err(|error| NewtError::Config(error.to_string()))?;
-        let Some(index) = crate::mcp::effective_entry_index(&entries, &entry.name) else {
+        let Some(index) = newt_mcp_config::mcp::effective_entry_index(&entries, &entry.name) else {
             return Self::with_mcp_server_added(text, entry);
         };
         let previous = &entries[index];
@@ -2711,7 +2719,7 @@ impl Config {
                 "Choose Restore import before replacing a suppressed registration.".into(),
             ));
         }
-        let fresh = crate::mcp::entry_to_toml_table(entry, None)?;
+        let fresh = newt_mcp_config::mcp::entry_to_toml_table(entry, None)?;
         let sourced = |key: &str| fresh.contains_key(key) || provided.contains(key);
         // Local settings the source leaves alone would follow a moved
         // destination: headers, a static OAuth client with its pinned scopes
@@ -2728,11 +2736,11 @@ impl Config {
             if sourced(key) || count == 0 {
                 return 0;
             }
-            suppliable &= crate::mcp::every_import_format_sets(key);
+            suppliable &= newt_mcp_config::mcp::every_import_format_sets(key);
             count
         };
         let (destination, moved, carried) = match entry.transport {
-            crate::mcp::TransportKind::Stdio => {
+            newt_mcp_config::mcp::TransportKind::Stdio => {
                 let args = if sourced("args") {
                     &entry.args
                 } else {
@@ -2747,9 +2755,13 @@ impl Config {
                     ],
                 )
             }
-            crate::mcp::TransportKind::Sse | crate::mcp::TransportKind::Http => (
+            newt_mcp_config::mcp::TransportKind::Sse
+            | newt_mcp_config::mcp::TransportKind::Http => (
                 "endpoint",
-                crate::mcp::mcp_endpoint_changed(previous.url.as_deref(), entry.url.as_deref()),
+                newt_mcp_config::mcp::mcp_endpoint_changed(
+                    previous.url.as_deref(),
+                    entry.url.as_deref(),
+                ),
                 vec![
                     (kept("headers", previous.headers.len()), "header(s)"),
                     (
@@ -2814,15 +2826,14 @@ impl Config {
             .collect();
         // The other transport's fields do not belong to this entry.
         let foreign: &[&str] = match entry.transport {
-            crate::mcp::TransportKind::Stdio => &["url", "headers"],
-            crate::mcp::TransportKind::Sse | crate::mcp::TransportKind::Http => {
-                &["command", "args", "env"]
-            }
+            newt_mcp_config::mcp::TransportKind::Stdio => &["url", "headers"],
+            newt_mcp_config::mcp::TransportKind::Sse
+            | newt_mcp_config::mcp::TransportKind::Http => &["command", "args", "env"],
         };
         // Whether anything changes is decided from the typed entry, so a
         // section the writers cannot edit (an inline array) refuses only a
         // real change. A map is compared member by member, as it is merged.
-        let held = crate::mcp::entry_to_toml_table(previous, None)?;
+        let held = newt_mcp_config::mcp::entry_to_toml_table(previous, None)?;
         let same = |key: &str| {
             let (have, wanted) = (held.get(key), fresh.get(key));
             same_mcp_field(key, have, wanted)
@@ -2853,9 +2864,9 @@ impl Config {
                 }
                 // A reset to a default the minimal rendering leaves out is
                 // written in place (`args = []`) so the line keeps its comment.
-                let wanted = wanted
-                    .cloned()
-                    .or_else(|| crate::mcp::implicit_default(key).map(toml_edit::Item::Value));
+                let wanted = wanted.cloned().or_else(|| {
+                    newt_mcp_config::mcp::implicit_default(key).map(toml_edit::Item::Value)
+                });
                 match wanted {
                     Some(value) => match (existing.get_mut(&local), value.as_table_like()) {
                         // A map (`env`, `headers`) is updated member by member,
@@ -2879,7 +2890,7 @@ impl Config {
             Ok(())
         })?;
         // Backstop: never hand back a document the MCP reader would reject.
-        crate::mcp::parse_newt_mcp_toml_checked(&merged)
+        newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&merged)
             .map_err(|error| NewtError::Config(error.to_string()))?;
         Ok(merged)
     }
@@ -3084,11 +3095,11 @@ impl Config {
     /// Persist an explicit model-access grant on exactly the selected registration.
     pub fn set_mcp_model_access(
         path: &Path,
-        expected: &crate::mcp::McpServerEntry,
+        expected: &newt_mcp_config::mcp::McpServerEntry,
         always: bool,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            expected.trust == crate::mcp::McpTrust::Trusted,
+            expected.trust == newt_mcp_config::mcp::McpTrust::Trusted,
             "Model access requires a trusted registration"
         );
         Self::edit_owned_mcp_server(
@@ -3105,7 +3116,7 @@ impl Config {
     /// cannot be reached. PURE; [`Self::set_mcp_model_access`] owns the I/O.
     fn with_mcp_model_access(
         text: &str,
-        expected: &crate::mcp::McpServerEntry,
+        expected: &newt_mcp_config::mcp::McpServerEntry,
         always: bool,
     ) -> Result<String> {
         let edited = Self::with_mcp_field_if_unchanged(
@@ -3125,7 +3136,7 @@ impl Config {
     /// Append a validated registration only if the confirmed file is unchanged.
     pub fn add_mcp_registration(
         path: &Path,
-        entry: &crate::mcp::McpServerEntry,
+        entry: &newt_mcp_config::mcp::McpServerEntry,
         confirmed_text: Option<&str>,
     ) -> anyhow::Result<()> {
         Self::edit_mcp_file(
@@ -3148,7 +3159,7 @@ impl Config {
     /// Credentials and other definitions stay in place.
     pub fn remove_mcp_registration(
         path: &Path,
-        selected: &crate::mcp::McpServerEntry,
+        selected: &newt_mcp_config::mcp::McpServerEntry,
         confirmed_text: &str,
     ) -> anyhow::Result<()> {
         Self::edit_owned_mcp_server(
@@ -3182,13 +3193,13 @@ impl Config {
     /// Save the resource identifier the operator confirmed for this exact entry.
     pub fn approve_mcp_oauth_resource(
         path: &Path,
-        expected: &crate::mcp::McpServerEntry,
+        expected: &newt_mcp_config::mcp::McpServerEntry,
         resource: &str,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            expected.trust == crate::mcp::McpTrust::Trusted
-                && expected.transport == crate::mcp::TransportKind::Http
-                && crate::mcp::valid_oauth_resource(resource),
+            expected.trust == newt_mcp_config::mcp::McpTrust::Trusted
+                && expected.transport == newt_mcp_config::mcp::TransportKind::Http
+                && newt_mcp_config::mcp::valid_oauth_resource(resource),
             "MCP resource approval requires a trusted HTTP entry and a valid resource identifier"
         );
         Self::edit_owned_mcp_server(
@@ -3216,7 +3227,7 @@ impl Config {
         path: &Path,
         name: &str,
         enabled: bool,
-        expected: Option<&crate::mcp::McpServerEntry>,
+        expected: Option<&newt_mcp_config::mcp::McpServerEntry>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
         Self::edit_owned_mcp_server(
@@ -3264,7 +3275,7 @@ impl Config {
     /// Suppress a borrowed winner after rechecking its identity and the operator's target snapshot.
     pub fn suppress_mcp_import(
         path: &Path,
-        selected: &crate::mcp::DiscoveredMcpServer,
+        selected: &newt_mcp_config::mcp::DiscoveredMcpServer,
         confirmed: Option<&str>,
         recheck: impl Fn() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
@@ -3349,11 +3360,11 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
         toml::from_str(&text).map_err(|error| {
-            let at = crate::mcp::McpConfigError::position(&text, error.span());
+            let at = newt_mcp_config::mcp::McpConfigError::position(&text, error.span());
             anyhow::anyhow!(
                 "{}: {}",
                 path.display(),
-                crate::mcp::McpConfigError::Syntax(at)
+                newt_mcp_config::mcp::McpConfigError::Syntax(at)
             )
         })
     }
@@ -3361,7 +3372,7 @@ impl Config {
     fn mcp_file_entry_count(path: &Path, name: &str, valid_only: bool) -> anyhow::Result<usize> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let entries = crate::mcp::parse_newt_mcp_toml_checked(&text)
+        let entries = newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&text)
             .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
         Ok(entries
             .iter()
@@ -3403,9 +3414,9 @@ impl Config {
 fn may_suppress_import(
     path: &Path,
     user_file: &Path,
-    selected: &crate::mcp::DiscoveredMcpServer,
+    selected: &newt_mcp_config::mcp::DiscoveredMcpServer,
 ) -> bool {
-    use crate::mcp::{McpSource, McpTrust};
+    use newt_mcp_config::mcp::{McpSource, McpTrust};
     path == user_file
         && selected.entry.trust == McpTrust::Untrusted
         && matches!(
@@ -3416,7 +3427,7 @@ fn may_suppress_import(
 
 /// The table that hides a borrowed registration: disabled and bare, so it
 /// connects to nothing and holds no credential
-/// ([`crate::mcp::McpServerEntry::is_valid`]).
+/// ([`newt_mcp_config::mcp::McpServerEntry::is_valid`]).
 fn mcp_suppression_marker(name: &str) -> toml_edit::Table {
     let mut marker = toml_edit::Table::new();
     marker["name"] = toml_edit::value(name);
@@ -3430,11 +3441,14 @@ fn mcp_suppression_marker(name: &str) -> toml_edit::Table {
 }
 
 /// The `[[mcp_servers]]` entry named `name` that the writers edit
-/// ([`crate::mcp::effective_entry_index`]) and its index, from the typed parse.
-fn mcp_entry(text: &str, name: &str) -> Result<Option<(usize, crate::mcp::McpServerEntry)>> {
-    let mut entries = crate::mcp::parse_newt_mcp_toml_checked(text)
+/// ([`newt_mcp_config::mcp::effective_entry_index`]) and its index, from the typed parse.
+fn mcp_entry(
+    text: &str,
+    name: &str,
+) -> Result<Option<(usize, newt_mcp_config::mcp::McpServerEntry)>> {
+    let mut entries = newt_mcp_config::mcp::parse_newt_mcp_toml_checked(text)
         .map_err(|error| NewtError::Config(error.to_string()))?;
-    Ok(crate::mcp::effective_entry_index(&entries, name)
+    Ok(newt_mcp_config::mcp::effective_entry_index(&entries, name)
         .map(|index| (index, entries.swap_remove(index))))
 }
 
@@ -3489,8 +3503,8 @@ fn edit_mcp_toml(
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<String> {
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| {
-        let at = crate::mcp::McpConfigError::position(text, error.span());
-        NewtError::Config(crate::mcp::McpConfigError::Syntax(at).to_string())
+        let at = newt_mcp_config::mcp::McpConfigError::position(text, error.span());
+        NewtError::Config(newt_mcp_config::mcp::McpConfigError::Syntax(at).to_string())
     })?;
     let before = doc.to_string();
     edit(&mut doc)?;
@@ -3543,8 +3557,9 @@ fn local_mcp_spelling(
     let renders_as = |name: &str, item: &toml_edit::Item| {
         let mut doc = toml_edit::DocumentMut::new();
         doc.insert(name, item.clone());
-        let entry = toml::from_str::<crate::mcp::McpServerEntry>(&doc.to_string()).ok()?;
-        let rendered = crate::mcp::entry_to_toml_table(&entry, None).ok()?;
+        let entry =
+            toml::from_str::<newt_mcp_config::mcp::McpServerEntry>(&doc.to_string()).ok()?;
+        let rendered = newt_mcp_config::mcp::entry_to_toml_table(&entry, None).ok()?;
         let mut keys = rendered
             .iter()
             .map(|(key, _)| key)
@@ -3585,7 +3600,7 @@ fn mcp_map_edits<'a>(
     for (name, value) in wanted.iter() {
         let local = unmatched
             .iter()
-            .position(|local| crate::mcp::same_mcp_map_member(key, local, name))
+            .position(|local| newt_mcp_config::mcp::same_mcp_map_member(key, local, name))
             .map(|at| unmatched.remove(at));
         if !local.and_then(|local| have.get(local)).is_some_and(|old| {
             same_mcp_field(key, Some(&member(name, old)), Some(&member(name, value)))
@@ -3741,7 +3756,7 @@ fn push_inline_member(table: &mut toml_edit::InlineTable, name: &str, mut value:
 /// stays.
 fn same_mcp_field(key: &str, a: Option<&toml_edit::Item>, b: Option<&toml_edit::Item>) -> bool {
     if key == "url" {
-        return !crate::mcp::mcp_endpoint_changed(
+        return !newt_mcp_config::mcp::mcp_endpoint_changed(
             a.and_then(toml_edit::Item::as_str),
             b.and_then(toml_edit::Item::as_str),
         );
@@ -3751,7 +3766,7 @@ fn same_mcp_field(key: &str, a: Option<&toml_edit::Item>, b: Option<&toml_edit::
         if let Some(item) = item {
             doc.insert(key, item.clone());
         }
-        toml::from_str::<crate::mcp::McpServerEntry>(&doc.to_string()).ok()
+        toml::from_str::<newt_mcp_config::mcp::McpServerEntry>(&doc.to_string()).ok()
     };
     matches!((typed(a), typed(b)), (Some(a), Some(b)) if a == b)
 }

@@ -1199,7 +1199,7 @@ impl newt_policy::PermissionGate for AllowEverything {
 /// `run_command` writing via `>` shell redirection (never `write_file`/
 /// `edit_file`), for `rounds` rounds; then a final plain-text reply. Every
 /// generated path is absolute, inside the caller's owned `workspace`
-/// TempDir, and shell-quoted through the existing [`crate::mcp::shell_quote_arg`]
+/// TempDir, and shell-quoted through the existing [`newt_mcp_config::mcp::shell_quote_arg`]
 /// helper — under `Caveats::top()` the confined shell dispatch does not chdir
 /// into the resolved workspace cwd for a plain `>` redirect (#2618 review),
 /// so a bare relative filename lands in the test binary's actual process cwd
@@ -1237,7 +1237,7 @@ impl wiremock::Respond for RunCommandWrites {
             }));
         }
         let target = self.workspace.join(format!("out_{n}.txt"));
-        let quoted = crate::mcp::shell_quote_arg(&target.to_string_lossy());
+        let quoted = newt_mcp_config::mcp::shell_quote_arg(&target.to_string_lossy());
         let call = serde_json::json!({
             "id": format!("c{n}"),
             "type": "function",
@@ -1271,7 +1271,7 @@ async fn progress_workspace_state_snapshots_a_real_shell_redirect_as_a_change() 
     let caveats = Caveats::top();
     let target = workspace.path().join("out.txt");
     let args = serde_json::json!({
-        "command": format!("echo hi > {}", crate::mcp::shell_quote_arg(&target.to_string_lossy())),
+        "command": format!("echo hi > {}", newt_mcp_config::mcp::shell_quote_arg(&target.to_string_lossy())),
     });
     let workspace_str = workspace.path().to_str().unwrap();
 

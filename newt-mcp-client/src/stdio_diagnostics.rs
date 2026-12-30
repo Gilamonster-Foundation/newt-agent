@@ -1,6 +1,6 @@
 //! Bounded startup diagnostics from the MCP child's separate stderr pipe.
 
-use newt_core::mcp::McpServerEntry;
+use newt_mcp_config::mcp::McpServerEntry;
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::process::ExitStatus;

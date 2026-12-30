@@ -355,7 +355,7 @@ fn relative(from_dir: &Path, target: &Path) -> PathBuf {
 fn wrapper_text(exec: &Path) -> String {
     format!(
         "#!/bin/sh\nexec \"$(dirname \"$0\")\"/{} \"$@\"\n",
-        newt_core::mcp::shell_quote_arg(&exec.to_string_lossy())
+        newt_mcp_config::mcp::shell_quote_arg(&exec.to_string_lossy())
     )
 }
 

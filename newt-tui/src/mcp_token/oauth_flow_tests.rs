@@ -190,9 +190,9 @@ async fn cancelling_after_a_valid_callback_skips_exchange_and_releases_the_job_a
     let signal = Arc::clone(&cancel);
     let (exchange, mut started) = tokio::sync::oneshot::channel();
     mcp.track_login(
-        newt_core::mcp::DiscoveredMcpServer {
+        newt_mcp_config::mcp::DiscoveredMcpServer {
             entry: crate::auth_command::test_http_entry("fixture"),
-            source: newt_core::mcp::McpSource::Configuration,
+            source: newt_mcp_config::mcp::McpSource::Configuration,
         },
         LoginProgress::default(),
         cancel,
@@ -1801,9 +1801,9 @@ fn duplicate_issuer_and_hostile_callback_error_are_rejected_safely() {
 async fn callback_error_reaches_the_picker_only_after_validation_and_allow_listing() {
     let issuer = "https://192.0.2.1";
     let entry = crate::auth_command::test_http_entry("docs");
-    let server = newt_core::mcp::DiscoveredMcpServer {
+    let server = newt_mcp_config::mcp::DiscoveredMcpServer {
         entry: entry.clone(),
-        source: newt_core::mcp::McpSource::UserMcpFile,
+        source: newt_mcp_config::mcp::McpSource::UserMcpFile,
     };
     let mut mcp = crate::mcp::Mcp::empty();
     for (code, state, expected_issuer, shown) in [
@@ -1845,7 +1845,7 @@ async fn callback_error_reaches_the_picker_only_after_validation_and_allow_listi
             newt_policy::HumanQuestionOutcome::Cancelled
         });
         let mut replacement = server.clone();
-        replacement.source = newt_core::mcp::McpSource::Configuration;
+        replacement.source = newt_mcp_config::mcp::McpSource::Configuration;
         assert!(mcp.picker_outcome(&replacement).is_none());
         assert_eq!(picker.contains("server_error"), shown, "{picker}");
         for text in [picker, error.to_string(), format!("{error:#?}")] {
@@ -3068,7 +3068,7 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
         "https://resource.example/a%22b",
         at_limit.as_str(),
     ] {
-        assert!(newt_core::mcp::valid_oauth_resource(good), "{good}");
+        assert!(newt_mcp_config::mcp::valid_oauth_resource(good), "{good}");
         // The value then passes the check a login makes of it too.
         let configured = ConfiguredOAuth {
             resource: Some(good.into()),
@@ -3106,7 +3106,7 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
         "https://resource.example/a}b",
         one_over.as_str(),
     ] {
-        assert!(!newt_core::mcp::valid_oauth_resource(bad), "{bad}");
+        assert!(!newt_mcp_config::mcp::valid_oauth_resource(bad), "{bad}");
     }
     let configured = ConfiguredOAuth {
         resource: Some("http://resource.example/mcp".into()),
@@ -3471,7 +3471,10 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
         "/a-b_c.d~e/9",
         longest.as_str(),
     ] {
-        assert!(newt_core::mcp::valid_oauth_callback_path(good), "{good}");
+        assert!(
+            newt_mcp_config::mcp::valid_oauth_callback_path(good),
+            "{good}"
+        );
     }
     let too_long = format!("/{}", "a".repeat(128));
     for bad in [
@@ -3492,7 +3495,10 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
         "http://127.0.0.1/callback",
         too_long.as_str(),
     ] {
-        assert!(!newt_core::mcp::valid_oauth_callback_path(bad), "{bad}");
+        assert!(
+            !newt_mcp_config::mcp::valid_oauth_callback_path(bad),
+            "{bad}"
+        );
     }
     let malformed = ConfiguredOAuth {
         callback_path: Some("callback".into()),
@@ -3627,7 +3633,7 @@ fn the_callback_path_note_says_what_to_try_or_what_is_pinned() {
 /// so every pin and approval (the resource of #3489 included) must survive it.
 #[test]
 fn from_entry_carries_every_oauth_pin_an_operator_sets() {
-    let entry = newt_core::mcp::parse_newt_mcp_toml(
+    let entry = newt_mcp_config::mcp::parse_newt_mcp_toml(
         r#"
 [[mcp_servers]]
 name = "gw"

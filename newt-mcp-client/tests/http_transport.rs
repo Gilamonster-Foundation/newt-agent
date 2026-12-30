@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use newt_core::mcp::{McpServerEntry, SecretValue, TransportKind};
 use newt_mcp_client::{connect_http, connect_http_with_runtime_bearer, PROTOCOL_VERSION};
+use newt_mcp_config::mcp::{McpServerEntry, SecretValue, TransportKind};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -32,7 +32,7 @@ fn http_entry(url: String, headers: BTreeMap<String, SecretValue>) -> McpServerE
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     }
 }
@@ -100,7 +100,7 @@ async fn http_json_response_lists_and_calls_tools() {
 
     let entry = http_entry(format!("{}/mcp", server.uri()), BTreeMap::new());
 
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let mut connected = connect_http_with_runtime_bearer(
         &admitted,
         &newt_policy::caveats::Caveats::top(),
@@ -145,7 +145,7 @@ async fn http_sse_response_is_parsed() {
         .await;
 
     let entry = http_entry(format!("{}/mcp", server.uri()), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let connected = connect_http(&admitted, &newt_policy::caveats::Caveats::top())
         .await
         .expect("connect_http (SSE) should succeed");
@@ -191,7 +191,7 @@ async fn server_selected_legacy_version_is_the_subsequent_http_header() {
         .await;
 
     let entry = http_entry(format!("{}/mcp", server.uri()), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let connected = connect_http(&admitted, &newt_policy::caveats::Caveats::top())
         .await
         .expect("legacy handshake revision remains compatible");
@@ -217,7 +217,7 @@ async fn http_rejects_the_pre_streamable_2024_revision() {
         .await;
 
     let entry = http_entry(format!("{}/mcp", server.uri()), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let error = match connect_http(&admitted, &newt_policy::caveats::Caveats::top()).await {
         Ok(_) => panic!("2024-11-05 predates streamable HTTP"),
         Err(error) => error,
@@ -235,7 +235,7 @@ fn configured_transport_owned_headers_are_rejected() {
         let mut headers = BTreeMap::new();
         headers.insert(header_name.to_string(), SecretValue::literal("stale"));
         let entry = http_entry("http://127.0.0.1:9/mcp".to_string(), headers);
-        let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+        let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
         let error = match newt_mcp_client::HttpTransport::connect(
             &admitted,
             &newt_policy::caveats::Caveats::top(),
@@ -258,7 +258,7 @@ async fn http_error_status_surfaces() {
         .await;
 
     let entry = http_entry(format!("{}/mcp", server.uri()), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let err = connect_http(&admitted, &newt_policy::caveats::Caveats::top())
         .await
         .err()
@@ -296,7 +296,7 @@ async fn oversized_chunked_response_is_bounded() {
     });
 
     let entry = http_entry(format!("http://{address}/mcp"), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let error = connect_http(&admitted, &newt_policy::caveats::Caveats::top())
         .await
         .err()
@@ -328,7 +328,7 @@ async fn bearer_is_not_forwarded_to_a_redirect_target() {
         .await;
 
     let entry = http_entry(format!("{}/mcp", source.uri()), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
 
     let err = match connect_http_with_runtime_bearer(
         &admitted,
@@ -355,7 +355,7 @@ fn persisted_plaintext_authorization_is_rejected_by_the_shared_transport() {
         SecretValue::literal("Bearer plaintext-secret"),
     );
     let entry = http_entry("http://127.0.0.1:9/mcp".to_string(), headers);
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry is admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry is admitted");
     let error = match newt_mcp_client::HttpTransport::connect(
         &admitted,
         &newt_policy::caveats::Caveats::top(),
@@ -384,7 +384,7 @@ fn http_connect_wires_the_egress_proxy_only_under_a_remote_host_grant() {
 
     let entry = http_entry("http://8.8.8.8/mcp".to_string(), BTreeMap::new());
     // step-1.2: the transport constructor now requires the admission witness.
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry admits");
 
     // A general remote-host grant engages the proxy.
     let granted = Caveats {
@@ -430,7 +430,7 @@ fn http_connect_never_builds_a_proxy_without_confine() {
     use newt_policy::caveats::{Caveats, Scope};
 
     let entry = http_entry("http://8.8.8.8/mcp".to_string(), BTreeMap::new());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry admits");
 
     for net in [Scope::only(["8.8.8.8".to_string()]), Scope::All] {
         let caveats = Caveats {

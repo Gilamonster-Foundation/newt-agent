@@ -6,8 +6,8 @@ use crate::list_cursor::ListCursor;
 use crate::mcp::{Confinement, McpStatus};
 use crate::mcp_manager::ActionKind;
 use crate::panel::{Flow, Key, Screen};
-use newt_core::mcp::{McpServerEntry, McpSource, TransportKind};
 use newt_mcp_client::RemoteTool;
+use newt_mcp_config::mcp::{McpServerEntry, McpSource, TransportKind};
 
 pub(crate) struct ServerView {
     pub entry: McpServerEntry,
@@ -228,7 +228,8 @@ impl McpPanel {
         let Some(tool) = server.tools.get(self.tools[self.server.at()].at()) else {
             return vec!["No advertised tools".into()];
         };
-        let prefix = newt_core::mcp::runtime_server_prefix(&server.entry.name, self.sanitize_names);
+        let prefix =
+            newt_mcp_config::mcp::runtime_server_prefix(&server.entry.name, self.sanitize_names);
         let mut lines = vec![
             format!("Name: {}", tool.name),
             format!("Full name: {prefix}__{}", tool.name),
@@ -325,7 +326,7 @@ impl McpPanel {
                         net.note()
                     ),
                     _ => {
-                        if newt_core::mcp::admit(&server.entry).is_err() {
+                        if newt_mcp_config::mcp::admit(&server.entry).is_err() {
                             "configuration not admitted".into()
                         } else {
                             "not established; reconnect checks live grants".into()
@@ -512,8 +513,8 @@ mod tests {
     use super::*;
     use crate::mcp::{Confinement, McpStatus, NetGate};
     use crate::panel::{Flow, Key, Screen};
-    use newt_core::mcp::{McpServerEntry, McpSource};
     use newt_mcp_client::RemoteTool;
+    use newt_mcp_config::mcp::{McpServerEntry, McpSource};
     use serde_json::json;
 
     fn server(name: &str) -> ServerView {
@@ -676,7 +677,7 @@ mod tests {
     #[test]
     fn management_panel_shows_the_stdio_exit_and_last_diagnostic() {
         let mut fixture = server("fixture");
-        fixture.entry.transport = newt_core::mcp::TransportKind::Stdio;
+        fixture.entry.transport = newt_mcp_config::mcp::TransportKind::Stdio;
         fixture.entry.url = None;
         fixture.status = Some(McpStatus::Skipped {
             cause: crate::mcp::StartupCause::Connection,

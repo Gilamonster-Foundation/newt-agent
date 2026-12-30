@@ -11,10 +11,11 @@
 //! - [`secrets`] — the `Secret` / `SecretRef` secret-by-reference primitives
 //!   (relocated from `newt_core::agent_identity`).
 //!
-//! Depends only on `serde` + `thiserror`: no newt-core, so `newt-mcp-client`
-//! can depend on it without a cycle. newt-core re-exports this crate's
-//! surface under `newt_core::mcp` / `newt_core::mcp_catalog` /
-//! `newt_core::mcp_probe` for existing consumers.
+//! Depends only on serde / toml / toml_edit / url / thiserror / tracing — no
+//! newt-core, so `newt-mcp-client` can depend on it without a cycle.
+//! Consumers name the modules directly (`newt_mcp_config::mcp`,
+//! `newt_mcp_config::mcp_catalog`, `newt_mcp_config::mcp_probe`); newt-core
+//! no longer re-exports this surface.
 //!
 //! Model: GPT-5.6 Sol | Harness: newt-agent | Operator: Shawn Hartsock
 

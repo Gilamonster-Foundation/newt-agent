@@ -667,8 +667,8 @@ async fn run_pre_push(
         .map_err(|(reason, _)| agent_bridle::ToolError::denied(reason))?;
     let cmd = format!(
         "git hook run pre-push -- {} {}",
-        crate::mcp::shell_quote_arg(&plan.remote),
-        crate::mcp::shell_quote_arg(&plan.url)
+        newt_mcp_config::mcp::shell_quote_arg(&plan.remote),
+        newt_mcp_config::mcp::shell_quote_arg(&plan.url)
     );
     // A repository hook is build code: use the existing Build fence, including
     // its private environment and scratch. Publication consent never grants it network.
@@ -709,8 +709,8 @@ async fn run_pre_push(
     // callback. On macOS keep the ordinary offline Build worker and give
     // native Git the approved ref line without delegating a broker socket.
     if cfg!(target_os = "macos") || plan.delete {
-        use crate::mcp::shell_quote_arg;
         use agent_bridle::ToolError;
+        use newt_mcp_config::mcp::shell_quote_arg;
         let input = if plan.delete {
             remote_delete::hook_input(plan)
         } else {
@@ -5514,7 +5514,7 @@ mod governed_push_tests {
             &planted,
             format!(
                 "#!/bin/sh\n: > {}\n",
-                crate::mcp::shell_quote_arg(&marker.to_string_lossy())
+                newt_mcp_config::mcp::shell_quote_arg(&marker.to_string_lossy())
             ),
         )
         .unwrap();
@@ -5629,7 +5629,7 @@ mod governed_push_tests {
             &planted,
             format!(
                 "#!/bin/sh\n: > {}\n",
-                crate::mcp::shell_quote_arg(&marker.to_string_lossy())
+                newt_mcp_config::mcp::shell_quote_arg(&marker.to_string_lossy())
             ),
         )
         .unwrap();
@@ -5758,7 +5758,7 @@ mod governed_push_tests {
             &helper,
             format!(
                 "#!/bin/sh\n: > {}\n",
-                crate::mcp::shell_quote_arg(&marker.to_string_lossy())
+                newt_mcp_config::mcp::shell_quote_arg(&marker.to_string_lossy())
             ),
         )
         .unwrap();
@@ -6392,7 +6392,9 @@ mod governed_push_tests {
             "chmod hint must reach operator: {notice}"
         );
         assert!(
-            notice.contains(&crate::mcp::shell_quote_arg(&loose.to_string_lossy())),
+            notice.contains(&newt_mcp_config::mcp::shell_quote_arg(
+                &loose.to_string_lossy()
+            )),
             "the quoted path must reach operator: {notice}"
         );
     }

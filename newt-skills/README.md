@@ -120,7 +120,10 @@ those mocks against actual symlink and permission behavior.
 
 ## Dependencies
 
-`serde` + `serde_yaml` (pure-Rust YAML frontmatter) and `thiserror`. No async
+`serde` + `serde_yaml` (pure-Rust YAML frontmatter) and `thiserror`. The local
+name `serde_yaml` refers to `yaml_serde` 0.10 — the same parser NewtUI uses.
+Rust callers naming `UserTool.parameters` or `SkillError::Yaml` types directly
+should use `yaml_serde::Value` or `yaml_serde::Error` respectively. No async
 runtime, no C dependencies.
 
 Part of [Newt-Agent](https://github.com/Gilamonster-Foundation/newt-agent), a

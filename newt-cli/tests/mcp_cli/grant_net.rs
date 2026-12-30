@@ -38,7 +38,7 @@ fn merge_does_not_grant_network_authority_for_a_skipped_server() {
         !sb.config_dir.join("config.toml").exists(),
         "a skipped import must not create the authoritative config"
     );
-    let servers = newt_core::mcp::parse_newt_mcp_toml(
+    let servers = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     assert_eq!(
@@ -445,7 +445,7 @@ fn grant_net_uses_one_authoritative_config_without_rewriting_other_breakout_entr
         config.tui.unwrap().permissions.net,
         vec!["review.example.test"]
     );
-    let breakout = newt_core::mcp::parse_newt_mcp_toml(
+    let breakout = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     assert_eq!(breakout[0].name, "existing");
@@ -585,7 +585,7 @@ fn force_grant_net_refuses_a_cross_file_legacy_override() {
         .stderr(predicate::str::contains("cross-file overwrite"))
         .stderr(predicate::str::contains(format!(
             "`newt --config {} mcp remove review`",
-            newt_core::mcp::shell_quote_arg(&breakout.to_string_lossy())
+            newt_mcp_config::mcp::shell_quote_arg(&breakout.to_string_lossy())
         )));
 
     assert_eq!(std::fs::read_to_string(breakout).unwrap(), breakout_text);

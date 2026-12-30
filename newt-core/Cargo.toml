@@ -126,6 +126,17 @@ async-trait.workspace = true
 # dev-only in effect, declared here because [dev-dependencies] inherits this
 # section's features (#MCP Refactor).
 newt-mcp-config = { workspace = true, features = ["test-support"] }
+# Step 9.7: the pure terminal-line primitives (width/caps/frames) live in
+# `newt-tty`; `newt_core::tty` re-exports them so existing call sites keep
+# working. Everything else in `tty` (arbiter, spinner, modal, widgets,
+# theming, raw mode) stays here as the runtime adapter layer.
+newt-tty.workspace = true
+# Step 9.7: the pure OCAP security primitives (verification types, b1
+# property set, disclosure filter, sod, guarantee/ceiling model) live in
+# `newt-ocap`; `newt_core::ocap` re-exports them so existing call sites keep
+# working. The runtime enforcement layer (live verifiers, TLS session
+# filter, broker) stays here.
+newt-ocap.workspace = true
 # Step 13.2: Diffy computes the observed delta; NewtUI owns its shared model
 # and Markdown projection. Core keeps terminal/renderer features disabled.
 diffy.workspace = true
@@ -248,12 +259,6 @@ tempfile = "3"
 # behind the default `markdown` feature. Stripped under --no-default-features
 # (the headless wyvern tier) by the passthrough shim in `agentic::markdown`.
 pulldown-cmark = { workspace = true, optional = true }
-# NON-optional: `tty::width` is the workspace's ONE display-width model and
-# `tty::fit_line` measures through it on every build, so it cannot ride on the
-# optional `markdown` feature (`docs/decisions/tty_widget_suite.md` §3.0). It is
-# a pure lookup-table crate with no transitive deps — the wyvern strip pays
-# essentially nothing for it, and gets correct CJK/emoji fitting in exchange.
-unicode-width = { workspace = true }
 # Step 25.5 (#568 follow-on): optional plain-text GFM-table-pipe alignment for
 # the headless wyvern tier. Off by default (pulls comrak + wasm-bindgen).
 markdown-table-formatter = { workspace = true, optional = true }

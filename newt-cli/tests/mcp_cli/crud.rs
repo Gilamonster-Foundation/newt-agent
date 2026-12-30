@@ -33,7 +33,7 @@ fn add_then_list_shows_the_entry_with_its_source() {
         entry
             .env
             .get("SCRYBE_LOG")
-            .and_then(newt_core::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("info")
     );
     assert_eq!(entry.request_timeout_secs, Some(120));
@@ -90,7 +90,7 @@ fn a_duplicate_add_names_the_remove_for_the_file_it_writes() {
     let remove = |path: &Path| {
         format!(
             "`newt --config {} mcp remove alpha`",
-            newt_core::mcp::shell_quote_arg(&path.to_string_lossy())
+            newt_mcp_config::mcp::shell_quote_arg(&path.to_string_lossy())
         )
     };
     let add = || {
@@ -265,7 +265,10 @@ fn remove_edits_the_file_that_owns_the_effective_server() {
     assert!(std::fs::read_to_string(config)
         .unwrap()
         .contains("main-mcp"));
-    assert!(newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(mcp).unwrap()).is_empty());
+    assert!(
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(mcp).unwrap())
+            .is_empty()
+    );
 }
 
 #[test]
@@ -295,7 +298,8 @@ fn remove_edits_a_project_owner_only_when_named() {
         .assert()
         .success();
     assert!(
-        newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&project).unwrap()).is_empty()
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&project).unwrap())
+            .is_empty()
     );
 }
 
@@ -319,7 +323,10 @@ fn remove_skips_a_same_name_entry_discovery_drops() {
     newt(&sb).args(["mcp", "remove", "docs"]).assert().success();
 
     assert_eq!(std::fs::read_to_string(&config).unwrap(), dead);
-    assert!(newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(mcp).unwrap()).is_empty());
+    assert!(
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(mcp).unwrap())
+            .is_empty()
+    );
 }
 
 #[test]

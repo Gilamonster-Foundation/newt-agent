@@ -74,6 +74,23 @@ pub(crate) fn key_from_event(code: KeyCode, ctrl: bool) -> Key {
     }
 }
 
+/// Apply the shared list-movement keys to a cursor. Returns `true` when `key`
+/// was one of them, so the caller keeps handling its own specials (`g`/`G`,
+/// `Esc`/`Enter`, …) locally. The six bindings are the vocabulary the
+/// scrolling surfaces already speak (`spill_view`, `transcript_pager`);
+/// mapping them once here keeps every panel's ladder from repeating them.
+pub(crate) fn move_cursor(key: Key, cursor: &mut crate::list_cursor::ListCursor) -> bool {
+    let page = cursor.page() as isize;
+    match key {
+        Key::Up | Key::Char('k') => cursor.step(-1),
+        Key::Down | Key::Char('j') => cursor.step(1),
+        Key::Ctrl('u') => cursor.step(-page),
+        Key::Ctrl('d') => cursor.step(page),
+        _ => return false,
+    }
+    true
+}
+
 /// A panel: something that draws itself and answers keys.
 ///
 /// The whole surface a panel must implement to be driven. Note what is
@@ -452,6 +469,29 @@ pub(crate) fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared movement keys move the cursor; anything else leaves it
+    /// alone and reports "not handled" so the caller's specials still run.
+    #[test]
+    fn move_cursor_handles_exactly_the_shared_vocabulary() {
+        let mut c = crate::list_cursor::ListCursor::new(10, 4, 0);
+        assert!(move_cursor(Key::Down, &mut c));
+        assert!(move_cursor(Key::Char('j'), &mut c));
+        assert_eq!(c.at(), 2, "one row per binding");
+        assert!(!move_cursor(Key::Char('d'), &mut c), "bare d is NOT paging");
+        assert_eq!(c.at(), 2);
+        assert!(move_cursor(Key::Ctrl('d'), &mut c));
+        assert_eq!(c.at(), 5, "one page down (page = rows - 1 = 3)");
+        assert!(move_cursor(Key::Ctrl('u'), &mut c));
+        assert_eq!(c.at(), 2, "and back up");
+        assert!(move_cursor(Key::Up, &mut c));
+        assert!(move_cursor(Key::Char('k'), &mut c));
+        assert_eq!(c.at(), 0);
+        assert!(!move_cursor(Key::Esc, &mut c), "specials are the caller's");
+        assert!(!move_cursor(Key::Char('g'), &mut c));
+        assert!(!move_cursor(Key::Char('G'), &mut c));
+        assert_eq!(c.at(), 0, "unhandled keys move nothing");
+    }
 
     /// #2573 review: with a row holder in the way, an ungrantable size keeps
     /// the panel at the rows it had — it neither closes nor takes more.

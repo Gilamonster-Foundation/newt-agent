@@ -37,9 +37,12 @@
 use crossterm::style::Color as CtColor;
 
 pub mod arbiter;
-pub mod caps;
+/// Width model, line-ownership gate and spinner frames — extracted to the
+/// `newt-tty` crate (step 9.7) and re-exported here so every
+/// `newt_core::tty::caps|width|frames::*` call site keeps working unchanged.
+pub use newt_tty::caps;
 mod first_frame;
-pub mod frames;
+pub use newt_tty::frames;
 pub mod input;
 mod modal;
 /// D2a (#1864): the terminal renderer for `crate::progress`. Present and
@@ -61,15 +64,13 @@ pub mod spinner;
 /// The one table of named colour roles, shared by every surface in the line.
 pub mod theme;
 pub mod widgets;
-pub mod width;
+pub use newt_tty::width;
 
 pub use arbiter::{
     blank_rows, place_below_cursor, prompt_stdin_active, prompt_windows_constructed,
     try_watch_stdin, Ephemeral, EphemeralRegistration, LineLease, LineWriter, OnCollision,
     Placement, PromptWindow, Region, RegionLease, Sink, Terminal, TerminalTaker, WatcherStdinGuard,
 };
-pub use caps::{enter_protocol_mode, protocol_mode, LineCaps};
-pub use frames::{format_spinner, SPINNER_FRAMES};
 pub use modal::{
     modal_prompt_controls, read_prompt_window_line, ControlReader, Echo, PromptControlReader,
     PromptLine, MODAL_CONTROL_HINT, MODAL_INPUT_GLYPH,
@@ -80,7 +81,12 @@ pub use spinner::{
     with_spinner, Spinner,
 };
 pub use widgets::{Action, Level, Notice, Question};
-pub use width::{ch_width, str_width, wrap_line};
+// Root-level re-exports of the newt-tty primitives (step 9.7), so
+// `newt_core::tty::{LineCaps, ch_width, ...}` paths keep resolving.
+pub use newt_tty::{
+    ch_width, enter_protocol_mode, format_spinner, protocol_mode, str_width, wrap_line, LineCaps,
+    SPINNER_FRAMES,
+};
 
 /// The newt logo orange as a crossterm color (matches the TUI splash).
 pub const NEWT_ORANGE_CT: CtColor = CtColor::Rgb {
@@ -169,6 +175,21 @@ pub fn fit_line(s: &str, max_cols: usize) -> FittedLine {
         fade: kept[split..].iter().collect(),
         ellipsis: "…",
     }
+}
+
+/// Run an operation that emits [`Notice`]s, collecting them and delivering
+/// each to stderr at a safe point.
+///
+/// The protocol host owns stderr even while its stdout carries JSON-RPC, so
+/// protocol/pipe mode routes diagnostics straight to the supplied stderr
+/// writer instead of claiming the terminal line.
+pub fn read_with_notices<T>(operation: impl FnOnce(&mut dyn FnMut(Notice<'static>)) -> T) -> T {
+    let mut notices = Vec::new();
+    let result = operation(&mut |notice| notices.push(notice));
+    for notice in notices {
+        let _ = notice.diagnostic(LineCaps::None, false, std::io::stderr());
+    }
+    result
 }
 
 #[cfg(test)]
