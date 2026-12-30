@@ -265,6 +265,32 @@ async fn compress_output_has_no_orphan_tool_pairs() {
     }
 }
 
+/// #3501: the same, when the provider gives its calls IDs and the results carry none.
+/// The calls used to be stripped, which left every surviving result without a call.
+#[tokio::test]
+async fn compress_keeps_calls_whose_results_have_no_ids() {
+    let mut msgs = tool_heavy("task", 8, 2_000);
+    for (i, msg) in msgs.iter_mut().enumerate() {
+        if msg["tool_calls"].is_array() {
+            msg["tool_calls"][0]["id"] = json!(format!("call_{i}"));
+        }
+    }
+    let mut state = CompressState::new();
+    let out = run(&msgs, 2_500, None, None, &mut state).await;
+    assert!(out.fired);
+    let results: Vec<usize> = (0..out.messages.len())
+        .filter(|&i| out.messages[i]["role"] == "tool")
+        .collect();
+    assert!(!results.is_empty(), "the fresh result must survive");
+    for i in results {
+        assert!(
+            out.messages[i - 1]["tool_calls"].is_array(),
+            "result {i} has no call: {:?}",
+            out.messages[i - 1]
+        );
+    }
+}
+
 /// #2424: the harness-authored approval seed ([`PLAN_APPROVAL_PREFIX`]) is a
 /// harness-owned user-role message like a nudge, so the boundary must skip
 /// it and keep protecting the operator's real ask — the parent plan prompt

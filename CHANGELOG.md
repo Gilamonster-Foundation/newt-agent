@@ -18,6 +18,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- Compaction on the Ollama backend keeps each tool call with its results.
+  Strict models rejected the next request when the calls were removed (#3501).
+
 ## [0.9.0] — 2026-12-29
 
 ### Approve one change and check the result

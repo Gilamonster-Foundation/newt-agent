@@ -1229,8 +1229,11 @@ pub(crate) async fn compress(
         (out, action)
     };
 
-    // Post-hoc safety net: never ship an orphaned tool_call/result half.
-    repair_orphaned_tool_calls(&mut assembled);
+    // Post-hoc safety net: never ship an orphaned tool_call/result half. The Responses
+    // bridge renders its calls as text, so its results have no call to lose and all stay.
+    if req.messages.iter().any(|m| m["tool_calls"].is_array()) {
+        repair_orphaned_tool_calls(&mut assembled);
+    }
 
     // Final structural fit pass: when the protected tail itself blows the
     // budget (B6's shape — one giant tool round), one-line the AGED part

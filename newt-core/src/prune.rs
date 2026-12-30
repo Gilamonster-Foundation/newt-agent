@@ -303,20 +303,19 @@ pub(crate) fn pair_calls(messages: &[Value]) -> Vec<(PairedCall, Option<usize>)>
             continue;
         }
         pending.clear();
-        if role == "assistant" {
-            for tc in msg["tool_calls"].as_array().into_iter().flatten() {
-                let id = tc["id"].as_str().unwrap_or("").to_string();
-                let name = tc["function"]["name"]
-                    .as_str()
-                    .unwrap_or("tool")
-                    .to_string();
-                let args = match &tc["function"]["arguments"] {
-                    Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
-                    v => v.clone(),
-                };
-                pending.push((id, calls.len()));
-                calls.push((PairedCall { name, args }, None));
-            }
+        // Not gated on the role: a provider message may omit it.
+        for tc in msg["tool_calls"].as_array().into_iter().flatten() {
+            let id = tc["id"].as_str().unwrap_or("").to_string();
+            let name = tc["function"]["name"]
+                .as_str()
+                .unwrap_or("tool")
+                .to_string();
+            let args = match &tc["function"]["arguments"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+                v => v.clone(),
+            };
+            pending.push((id, calls.len()));
+            calls.push((PairedCall { name, args }, None));
         }
     }
     calls
