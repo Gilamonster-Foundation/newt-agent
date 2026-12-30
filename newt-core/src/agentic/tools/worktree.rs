@@ -122,6 +122,20 @@ fn revision_oid(cwd: &Path, revision: &str, read: &crate::Scope<String>) -> Opti
     .ok()
 }
 
+/// Cwd discovery may rule out the workspace's branch, never authorize a
+/// different one. Linked checkouts share objects but have distinct HEADs.
+pub(super) fn same_checkout(workspace: &str, cwd: &str, read: &crate::Scope<String>) -> bool {
+    use crate::git_staging::{discover_git_dirs, HeldRoots};
+    if workspace == cwd {
+        return true;
+    }
+    let Ok(held) = HeldRoots::bind(read) else {
+        return false;
+    };
+    let dirs = |path: &str| discover_git_dirs(Path::new(path), &held);
+    dirs(workspace).is_ok_and(|own| dirs(cwd).is_ok_and(|actual| own == actual))
+}
+
 /// #3754. A detached task has no branch-derived metadata grant. Ask
 /// before running Git, while the normal workspace and command limits apply.
 /// A compound command, a different gitdir and a raw commit get no request.

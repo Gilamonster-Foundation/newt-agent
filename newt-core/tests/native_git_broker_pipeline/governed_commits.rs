@@ -13,6 +13,7 @@ use std::{fs, path::Path};
 pub(super) async fn run() {
     confined_task_commit().await;
     session_bound_commit().await;
+    nested_checkout_commit().await;
     linked_worktree_commit().await;
     unrelated_commit_refuses_publication().await;
     packed_branch_commit().await;
@@ -112,7 +113,9 @@ async fn session_bound_commit() {
     let grants = linked_grants(&task).for_generation(lifetime.current());
     let mut operator = super::Operator::new(false);
     operator.clock = Some(lifetime.clock());
-    let args = json!({"command":"git commit --allow-empty -m interactive"});
+    // A plain subdirectory must still use the linked checkout's branch.
+    fs::create_dir(task.join("src")).unwrap();
+    let args = json!({"command":"git commit --allow-empty -m interactive","cwd":"src"});
     command(
         &session,
         &task,
@@ -136,6 +139,35 @@ async fn session_bound_commit() {
     assert!(refusal.contains("expired session generation"), "{refusal}");
     published(&main, &task, "task", &old, "interactive");
     assert!(operator.asked.is_empty());
+}
+
+/// Ground cwd selection in real Git. The inner branch advances once and the
+/// parent stays attached, with no false request to retry a successful commit.
+async fn nested_checkout_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (parent, _) = init_worktree(&temp.path().canonicalize().unwrap());
+    real_git(&parent, &["checkout", "-qb", "parent-topic"]);
+    let outer = real_git_output(&parent, &["rev-parse", "HEAD"]);
+    let (child, sibling) = init_worktree(&parent);
+    real_git(&child, &["checkout", "-qb", "inner"]);
+    let old = real_git_output(&child, &["rev-parse", "HEAD"]);
+    let mut grants = session_caveats(&parent);
+    grants.fs_write = Scope::only([child.display().to_string()]);
+    command(
+        &WorktreeSession::default(),
+        &parent,
+        &grants,
+        json!({"command":"git commit --allow-empty -m nested","cwd":child}),
+        None,
+        ExecOutcome::Passed,
+    )
+    .await;
+    published(&sibling, &child, "inner", &old, "nested");
+    assert_eq!(real_git_output(&parent, &["rev-parse", "HEAD"]), outer);
+    assert_eq!(
+        real_git_output(&parent, &["symbolic-ref", "--short", "HEAD"]),
+        "parent-topic"
+    );
 }
 
 async fn linked_worktree_commit() {

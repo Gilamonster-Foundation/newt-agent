@@ -218,6 +218,9 @@ unusable PATH fails closed; it does not substitute another Git installation.
 The native Git broker carries the interactive session's live permission
 clock into its worker. Repository probes and hook configuration reads check
 the original grant against that clock, including after a revocation.
+When a command runs inside a nested checkout, a successful commit there
+leaves the parent branch attached. A subdirectory of the same checkout
+still uses the session's existing branch and worktree permissions.
 
 ## Stream component progress
 
