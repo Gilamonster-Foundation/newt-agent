@@ -1,13 +1,13 @@
 //! step-1.1 grounding test: the **headless planner** ([`McpToolset::connect`])
 //! must never *spawn* an untrusted MCP server. Headless has no interactive
 //! approval path, so a repo-shipped `.mcp.json` / project-overlay entry (marked
-//! [`McpTrust::Untrusted`] by `newt_core::mcp::discover`) has to be refused at
+//! [`McpTrust::Untrusted`] by `newt_mcp_config::mcp::discover`) has to be refused at
 //! the admission gate — **before** any subprocess exists.
 //!
 //! This is the real-resource tier (see `CLAUDE.md` "Testing strategy"): it
 //! spawns a real subprocess and touches a real file, so it is `#[ignore]`d out
 //! of the mocked per-PR unit run and runs on the integration lane. It **grounds**
-//! the mocked `newt_core::mcp::admit` unit test
+//! the mocked `newt_mcp_config::mcp::admit` unit test
 //! (`admit_denies_untrusted_and_disabled_admits_trusted`): the unit test proves
 //! the gate *decides* deny, this proves the wired planner *acts* on that
 //! decision by never launching the process.
@@ -27,8 +27,8 @@
 
 use std::collections::BTreeMap;
 
-use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
 use newt_mcp_client::McpToolset;
+use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
 use newt_policy::caveats::Caveats;
 
 #[tokio::test]

@@ -226,6 +226,7 @@ impl Session<'_> {
                     .ui
                     .terminal_owns_turn
                     .then_some(self.ui.open_permission_panel),
+                danger: self.permissions.permission_state.danger_table(),
                 state: &mut self.permissions.permission_state,
                 base: turn_caveats.clone(),
                 key_path: self.permissions.key_path.clone(),
@@ -235,7 +236,6 @@ impl Session<'_> {
                 config_path: self.permissions.permission_config_path.clone(),
                 preset_clamp: preset_clamp.clone(),
                 delegation: self.permissions.cap.delegation(),
-                danger: production_danger_table(),
                 color: self.ui.color,
                 verbose: self.ui.verbose,
                 authorization_prompts_enabled: self.permissions.prompt_permissions_enabled,

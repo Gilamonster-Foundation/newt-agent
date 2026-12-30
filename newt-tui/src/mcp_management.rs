@@ -12,7 +12,8 @@ pub(super) async fn connect_entry(
     protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
 ) -> anyhow::Result<ReconnectableServer> {
     anyhow::ensure!(entry.enabled, "server is disabled in configuration");
-    let admitted = newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
+    let admitted =
+        newt_mcp_config::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
     match entry.transport {
         TransportKind::Stdio => connect_stdio_with_protection(&admitted, caveats, protection)
             .await
@@ -78,7 +79,7 @@ impl Mcp {
     ) -> anyhow::Result<usize> {
         let prefix = server_prefix(&entry.name, self.sanitize_server_names);
         anyhow::ensure!(
-            newt_core::mcp::runtime_server_prefix_is_unambiguous(
+            newt_mcp_config::mcp::runtime_server_prefix_is_unambiguous(
                 &entry.name,
                 self.sanitize_server_names
             ),
@@ -180,7 +181,7 @@ impl Mcp {
             "a browser sign-in is already pending for this server"
         );
         anyhow::ensure!(entry.enabled, "server is disabled in configuration");
-        newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
+        newt_mcp_config::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
         anyhow::ensure!(
             entry.transport == TransportKind::Http,
             "OAuth requires streamable HTTP"
@@ -338,11 +339,11 @@ mod tests {
                 "name = '{name}'\ntype = 'http'\nurl = 'https://{name}.example.test/mcp'\n{extra}"
             ))
             .unwrap();
-            entry.trust = newt_core::mcp::McpTrust::Trusted;
+            entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
             entry
         };
         let mut untrusted = entry("untrusted", "");
-        untrusted.trust = newt_core::mcp::McpTrust::Untrusted;
+        untrusted.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
         let plaintext = entry("plaintext", "headers = { Authorization = 'Bearer abc' }");
         let mut sse = entry("sse", "");
         sse.transport = TransportKind::Sse;

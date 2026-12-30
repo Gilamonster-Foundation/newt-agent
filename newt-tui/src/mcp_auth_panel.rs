@@ -1,6 +1,6 @@
 use crate::mcp_auth_state::RowState;
-use newt_core::mcp::{McpConflict, McpSource};
 use newt_core::{interaction_form, interaction_surface::SurfaceInteraction};
+use newt_mcp_config::mcp::{McpConflict, McpSource};
 use newt_policy::HumanQuestionOutcome;
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
@@ -280,8 +280,8 @@ pub(crate) fn confirm_action(
 #[cfg(feature = "rich-tui")]
 pub(crate) fn registration_form(
     mut ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
-) -> anyhow::Result<Option<newt_core::mcp::McpServerEntry>> {
-    use newt_core::mcp::TransportKind;
+) -> anyhow::Result<Option<newt_mcp_config::mcp::McpServerEntry>> {
+    use newt_mcp_config::mcp::TransportKind;
     let field = |body: &str,
                  hint: &str,
                  ask: &mut dyn FnMut(&SurfaceInteraction) -> HumanQuestionOutcome| {
@@ -329,7 +329,7 @@ pub(crate) fn registration_form(
         let Some(client_id) = field("OAuth application / client ID (optional)", "Blank uses automatic client registration. Enter a registered public PKCE client ID to use it instead.", &mut ask) else { return Ok(None); };
         if !client_id.is_empty() {
             anyhow::ensure!(
-                newt_core::mcp::valid_oauth_client_id(&client_id),
+                newt_mcp_config::mcp::valid_oauth_client_id(&client_id),
                 "OAuth client ID must be nonempty visible ASCII."
             );
             entry["oauth_client_id"] = client_id.into();
@@ -423,7 +423,7 @@ mod tests {
         for (answers, transport) in [
             (
                 vec!["docs", "http", "https://example.test/mcp", ""],
-                newt_core::mcp::TransportKind::Http,
+                newt_mcp_config::mcp::TransportKind::Http,
             ),
             (
                 vec![
@@ -432,7 +432,7 @@ mod tests {
                     "example-mcp",
                     r#"["--path", "two words"]"#,
                 ],
-                newt_core::mcp::TransportKind::Stdio,
+                newt_mcp_config::mcp::TransportKind::Stdio,
             ),
         ] {
             let mut answers = answers.into_iter();
@@ -441,7 +441,7 @@ mod tests {
                 .unwrap();
             assert_eq!(entry.transport, transport);
             assert!(!entry.model_access);
-            if transport == newt_core::mcp::TransportKind::Stdio {
+            if transport == newt_mcp_config::mcp::TransportKind::Stdio {
                 assert_eq!(entry.args, ["--path", "two words"]);
             }
         }
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn mcp_suppressed_overlay_offers_restore_and_keeps_by_default() {
         let text = "[[mcp_servers]]\nname='fixture'\nenabled=false\nsuppress_import=true";
-        let entry = newt_core::mcp::parse_newt_mcp_toml(text).remove(0);
+        let entry = newt_mcp_config::mcp::parse_newt_mcp_toml(text).remove(0);
         let state = classify(&entry, None, None);
         assert_eq!(state.label(), "suppressed import");
         assert!(!state.can_login() && !state.needs_login());
@@ -618,7 +618,7 @@ mod tests {
             assert_eq!(selected, expected);
         }
     }
-    use newt_core::mcp::TransportKind;
+    use newt_mcp_config::mcp::TransportKind;
 
     fn row(name: &str, transport: TransportKind) -> (String, RowState, Option<String>) {
         let mut entry = crate::auth_command::test_http_entry(name);

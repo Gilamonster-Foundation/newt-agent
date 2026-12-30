@@ -1,6 +1,6 @@
 use crate::mcp::{has_configured_authorization_header, has_credential_reference_header, McpStatus};
 use crate::mcp_token::AuthState;
-use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Login {
@@ -270,7 +270,7 @@ mod tests {
         entry.enabled = true;
         entry.headers.insert(
             "X-API-Key".into(),
-            newt_core::mcp::SecretValue::Literal("${MCP_KEY}".into()),
+            newt_mcp_config::mcp::SecretValue::Literal("${MCP_KEY}".into()),
         );
         let row = classify(&entry, None, None);
         assert!(!row.can_login() && !row.needs_login());

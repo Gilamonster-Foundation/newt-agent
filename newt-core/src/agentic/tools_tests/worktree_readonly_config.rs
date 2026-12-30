@@ -78,7 +78,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, Caveats) {
         &helper,
         format!(
             "#!/bin/sh\nprintf invoked > {}\nexit 1\n",
-            crate::mcp::shell_quote_arg(root.join("marker").to_str().unwrap())
+            newt_mcp_config::mcp::shell_quote_arg(root.join("marker").to_str().unwrap())
         ),
     )
     .unwrap();

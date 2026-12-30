@@ -1,6 +1,6 @@
 //! Newt-Agent MCP client.
 //!
-//! Connects to the MCP servers resolved by [`newt_core::mcp`] and reads their
+//! Connects to the MCP servers resolved by [`newt_mcp_config::mcp`] and reads their
 //! tool lists. It speaks JSON-RPC 2.0 over two transports behind a [`Transport`]
 //! seam — **stdio** (spawned subprocess) and **streamable-HTTP** (`POST` with a
 //! JSON or SSE response, through the latest handshake-era MCP revision) — so
@@ -14,8 +14,8 @@
 //!
 
 use anyhow::{anyhow, Context, Result};
-use newt_core::mcp::{McpServerEntry, TransportKind};
 use newt_core::sandbox_seam::SandboxRoots;
+use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 use newt_policy::caveats::Caveats;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -722,10 +722,10 @@ fn assemble_env_grants_with(
     map.into_iter().collect()
 }
 
-/// Resolve every [`newt_core::mcp::SecretValue`] in an `env` / `headers` map to
+/// Resolve every [`newt_mcp_config::mcp::SecretValue`] in an `env` / `headers` map to
 /// its plaintext, **host-side** (in newt's own unconfined process), just before
 /// the confined spawn / HTTP connect — **under the entry's trust boundary**
-/// (#1301 security review, [`newt_core::mcp::resolve_secret_under_trust`]).
+/// (#1301 security review, [`newt_mcp_config::mcp::resolve_secret_under_trust`]).
 ///
 /// For a **trusted** (newt-owned config) entry a literal is `${...}`-interpolated
 /// and a `{ env | file | cmd }` reference is resolved through the `SecretRef`

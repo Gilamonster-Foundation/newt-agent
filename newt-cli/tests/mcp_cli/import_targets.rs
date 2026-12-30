@@ -24,7 +24,7 @@ fn claude_coverage_named_import_writes_only_the_user_copy_of_a_shared_name() {
             .count(1),
         );
     let saved = std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap();
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&saved);
+    let servers = newt_mcp_config::mcp::parse_newt_mcp_toml(&saved);
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].name, "shared");
     assert_eq!(servers[0].command.as_deref(), Some("user-command"));
@@ -56,7 +56,8 @@ fn import_writes_a_claude_json_into_the_broken_out_mcp_toml() {
     let mcp_toml = sb.config_dir.join("mcp.toml");
     assert!(mcp_toml.is_file(), "import created ~/.newt/mcp.toml");
     assert!(!sb.config_dir.join("config.toml").exists());
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp_toml).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp_toml).unwrap());
     let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, vec!["fs", "gh"]);
     assert_eq!(
@@ -66,7 +67,7 @@ fn import_writes_a_claude_json_into_the_broken_out_mcp_toml() {
             .unwrap()
             .env
             .get("ROOT")
-            .and_then(newt_core::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("${MCP_ROOT}")
     );
     // Claude's `${VAR}` environment reference is preserved verbatim (newt
@@ -75,7 +76,7 @@ fn import_writes_a_claude_json_into_the_broken_out_mcp_toml() {
     assert_eq!(
         gh.env
             .get("GH_TOKEN")
-            .and_then(newt_core::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("${MY_GH_TOKEN}")
     );
 }
@@ -131,7 +132,7 @@ fn uat_selective_claude_import_grants_only_the_exact_mcp_host() {
         servers[0]
             .headers
             .get("X-Token")
-            .and_then(newt_core::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("${REVIEW_TOKEN}")
     );
 
@@ -247,12 +248,12 @@ env_http_headers = { X-Trace = "TRACE_TOKEN" }
         review
             .headers
             .get("Authorization")
-            .and_then(newt_core::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("Bearer ${env:REVIEW_TOKEN}")
     );
     assert!(matches!(
         review.headers.get("X-Trace"),
-        Some(newt_core::mcp::SecretValue::Ref(reference))
+        Some(newt_mcp_config::mcp::SecretValue::Ref(reference))
             if reference.env.as_deref() == Some("TRACE_TOKEN")
     ));
 }
@@ -554,6 +555,7 @@ fn import_warns_but_succeeds_for_a_missing_stdio_command() {
         .stdout(predicate::str::contains("was not found"));
 
     let mcp_toml = sb.config_dir.join("mcp.toml");
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp_toml).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp_toml).unwrap());
     assert_eq!(servers[0].name, "ghost");
 }

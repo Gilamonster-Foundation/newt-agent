@@ -415,10 +415,11 @@ impl AcpServer {
         let diff = crate::diff::capture_diff(&session.workspace_path)?;
         let raw_emission = reply.content.clone();
 
-        let pricing = crate::read_with_notices(|report| newt_core::Config::resolve(report))
-            .ok()
-            .and_then(|c| c.pricing)
-            .unwrap_or_default();
+        let pricing =
+            newt_core::tty::read_with_notices(|report| newt_core::Config::resolve(report))
+                .ok()
+                .and_then(|c| c.pricing)
+                .unwrap_or_default();
         let metrics = newt_core::TurnMetrics {
             elapsed_ms,
             usage: reply.usage,
@@ -493,10 +494,11 @@ impl AcpServer {
             run.emission_shape,
         );
 
-        let pricing = crate::read_with_notices(|report| newt_core::Config::resolve(report))
-            .ok()
-            .and_then(|c| c.pricing)
-            .unwrap_or_default();
+        let pricing =
+            newt_core::tty::read_with_notices(|report| newt_core::Config::resolve(report))
+                .ok()
+                .and_then(|c| c.pricing)
+                .unwrap_or_default();
         let coder_metrics = newt_core::TurnMetrics {
             elapsed_ms,
             usage: None, // newt-coder doesn't yet propagate per-turn usage

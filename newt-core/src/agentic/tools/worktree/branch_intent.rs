@@ -10,7 +10,7 @@ pub(super) enum Intent {
 fn render(words: &[String]) -> String {
     words
         .iter()
-        .map(|word| crate::mcp::shell_quote_arg(word))
+        .map(|word| newt_mcp_config::mcp::shell_quote_arg(word))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -49,7 +49,7 @@ fn words(
     let create = |name: &str| {
         Some(Intent::Create(format!(
             "git checkout -b {}",
-            crate::mcp::shell_quote_arg(name)
+            newt_mcp_config::mcp::shell_quote_arg(name)
         )))
     };
     if verb == "branch" {

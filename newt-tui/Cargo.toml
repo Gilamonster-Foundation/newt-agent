@@ -27,6 +27,9 @@ if-addrs = { version = "0.13", optional = true }
 newt-inference.workspace = true
 newt-skills.workspace = true
 newt-mcp-client.workspace = true
+# Direct MCP config surface: the `newt_core::mcp` re-export shim is gone, so
+# the mcp_* surfaces name `newt_mcp_config::*` directly.
+newt-mcp-config.workspace = true
 anyhow.workspace = true
 # The editor scratch file for `/settings system-prompt edit` (#2938).
 tempfile.workspace = true

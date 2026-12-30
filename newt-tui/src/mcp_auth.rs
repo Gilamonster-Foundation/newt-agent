@@ -10,11 +10,11 @@ use crate::mcp_manager::{discovery, failure_message, perform, ActionKind, Contex
 use crate::mcp_token::ResourceMismatch;
 use crate::permissions::{PromptChoice, PromptPermissionGate};
 use newt_core::interaction_surface::SurfaceInteraction;
-use newt_core::mcp::{
-    DiscoveredMcpServer, McpDiscoveryReport, McpServerEntry, McpTrust, TransportKind,
-};
 use newt_core::tty::PromptWindow;
 use newt_core::Config;
+use newt_mcp_config::mcp::{
+    DiscoveredMcpServer, McpDiscoveryReport, McpServerEntry, McpTrust, TransportKind,
+};
 use std::collections::BTreeMap;
 #[cfg(feature = "rich-tui")]
 use std::path::PathBuf;
@@ -218,12 +218,12 @@ pub(crate) fn set_model_access(
 
 #[cfg(feature = "rich-tui")]
 fn source_path(
-    source: newt_core::mcp::McpSource,
+    source: newt_mcp_config::mcp::McpSource,
     name: &str,
     workspace: &str,
     shadow_of_same_name: bool,
 ) -> anyhow::Result<PathBuf> {
-    use newt_core::mcp::McpSource;
+    use newt_mcp_config::mcp::McpSource;
     let path = match source {
         McpSource::Configuration if shadow_of_same_name => Config::mcp_server_shadow_path(name)?,
         McpSource::Configuration => Config::mcp_server_owner_path(name)?,
@@ -339,7 +339,8 @@ pub(crate) fn remove_registration(
     let owner_label = owner.display().to_string().escape_debug().to_string();
     let borrowed = matches!(
         selected.source,
-        newt_core::mcp::McpSource::ClaudeUser | newt_core::mcp::McpSource::ClaudeProject
+        newt_mcp_config::mcp::McpSource::ClaudeUser
+            | newt_mcp_config::mcp::McpSource::ClaudeProject
     );
     let restore = selected.entry.suppress_import;
     let target = if borrowed {
@@ -694,7 +695,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use newt_core::mcp::McpSource;
+    use newt_mcp_config::mcp::McpSource;
 
     #[cfg(feature = "rich-tui")]
     #[test]
@@ -704,7 +705,8 @@ mod tests {
             ("", ModelAccess::Off),
             ("model_access=true", ModelAccess::Always),
         ] {
-            let entry = newt_core::mcp::parse_newt_mcp_toml(&format!("{legacy}{grant}")).remove(0);
+            let entry =
+                newt_mcp_config::mcp::parse_newt_mcp_toml(&format!("{legacy}{grant}")).remove(0);
             let mut mcp = Mcp::empty();
             mcp.track_entry(entry.clone());
             assert_eq!(model_access(&mcp, &entry), Some(expected));
@@ -721,7 +723,7 @@ mod tests {
     #[test]
     fn a_session_grant_shows_as_session_and_a_withdrawn_one_as_off() {
         let text = "[[mcp_servers]]\nname='fixture'\ncommand='fixture'\n";
-        let entry = newt_core::mcp::parse_newt_mcp_toml(text).remove(0);
+        let entry = newt_mcp_config::mcp::parse_newt_mcp_toml(text).remove(0);
         let mut mcp = Mcp::empty();
         mcp.track_entry(entry.clone());
         assert_eq!(model_access(&mcp, &entry), Some(ModelAccess::Off));

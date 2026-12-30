@@ -2,7 +2,7 @@
 //!
 //! [`Mcp`] holds the connections opened once at session start (see
 //! [`crate::run_chat`]) and reused for every tool call. It bridges the discovery
-//! ([`newt_core::mcp`]) and client ([`newt_mcp_client`]) layers into the TUI's
+//! ([`newt_mcp_config::mcp`]) and client ([`newt_mcp_client`]) layers into the TUI's
 //! agent loop: it advertises the remote tools (namespaced `server__tool`) in the
 //! tool list, and routes a namespaced call to the right server.
 //!
@@ -16,15 +16,15 @@
 //! run with whatever authority their own server has; only their egress host is
 //! net-gated, #1156.)
 
-pub(crate) use newt_core::mcp::{
-    authorization_is_reference, has_configured_authorization_header,
-    has_credential_reference_header,
-};
-use newt_core::mcp::{DiscoveredMcpServer, McpServerEntry, TransportKind};
 use newt_mcp_client::{
     connect_http_with_runtime_bearer, connect_stdio_with_protection, openai_tool_definition,
     split_namespaced, ConnectedServer as ClientConnectedServer,
 };
+pub(crate) use newt_mcp_config::mcp::{
+    authorization_is_reference, has_configured_authorization_header,
+    has_credential_reference_header,
+};
+use newt_mcp_config::mcp::{DiscoveredMcpServer, McpServerEntry, TransportKind};
 use serde_json::Value;
 
 #[path = "mcp_login_jobs.rs"]
@@ -285,7 +285,7 @@ pub(crate) struct Mcp {
 
 /// Apply or skip the hyphen→underscore normalisation for a server name.
 fn server_prefix(name: &str, sanitize: bool) -> String {
-    newt_core::mcp::runtime_server_prefix(name, sanitize)
+    newt_mcp_config::mcp::runtime_server_prefix(name, sanitize)
 }
 
 /// Best-effort `(scheme, host)` from a URL — the canonical implementation
@@ -366,7 +366,7 @@ pub fn classify_readiness(
     env_lookup: &dyn Fn(&str) -> Option<String>,
     saved_oauth_valid: &dyn Fn(&McpServerEntry) -> bool,
 ) -> McpReadiness {
-    if newt_core::mcp::admit(entry).is_err() {
+    if newt_mcp_config::mcp::admit(entry).is_err() {
         return McpReadiness::NotAdmitted;
     }
     // Classification is configuration-only: never resolve a secret here (no
@@ -442,16 +442,16 @@ pub(crate) fn saved_oauth_usable(entry: &McpServerEntry) -> bool {
 /// - everything else (plaintext bearer, `file`/`cmd` refs, unset or
 ///   whitespace-only `${VAR}`) → not a usable credential here.
 fn header_is_credential(
-    value: &newt_core::mcp::SecretValue,
+    value: &newt_mcp_config::mcp::SecretValue,
     env_lookup: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
     match value {
-        newt_core::mcp::SecretValue::Literal(s) => {
+        newt_mcp_config::mcp::SecretValue::Literal(s) => {
             let candidate = s.trim().strip_prefix("Bearer ").unwrap_or_else(|| s.trim());
             let var_name = env_var_name_from_reference(candidate);
             var_name.is_some_and(|var| env_lookup(var).is_some_and(|v| !v.trim().is_empty()))
         }
-        newt_core::mcp::SecretValue::Ref(r) => r
+        newt_mcp_config::mcp::SecretValue::Ref(r) => r
             .env
             .as_deref()
             .is_some_and(|var| env_lookup(var).is_some_and(|v| !v.trim().is_empty())),
@@ -461,7 +461,7 @@ fn header_is_credential(
 /// Extract the env var name from a value that is entirely an env reference:
 /// `${VAR}` (bare identifier) or `${env:VAR}`. Returns None for file/cmd
 /// references, unrecognized tokens, or anything with literal text around it.
-/// Mirrors `newt_core::mcp::classify_token`'s env recognition.
+/// Mirrors `newt_mcp_config::mcp::classify_token`'s env recognition.
 fn env_var_name_from_reference(s: &str) -> Option<&str> {
     let inner = s.strip_prefix("${")?.strip_suffix('}')?;
     match inner.split_once(':') {
@@ -472,7 +472,7 @@ fn env_var_name_from_reference(s: &str) -> Option<&str> {
 }
 
 /// Whether `s` is a valid bare env-var identifier for `${NAME}`:
-/// `^[A-Za-z_][A-Za-z0-9_]*$`. Same rule as `newt_core::mcp::is_env_identifier`.
+/// `^[A-Za-z_][A-Za-z0-9_]*$`. Same rule as `newt_mcp_config::mcp::is_env_identifier`.
 fn is_env_identifier(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
@@ -504,7 +504,7 @@ async fn reconnect_http(
     bearer: Option<&str>,
 ) -> anyhow::Result<ClientConnectedServer> {
     let result = async {
-        let admitted = newt_core::mcp::admit(&state.entry)
+        let admitted = newt_mcp_config::mcp::admit(&state.entry)
             .map_err(|denied| anyhow::anyhow!("MCP reconnect was no longer admitted: {denied}"))?;
         connect_http_with_runtime_bearer(
             &admitted,
@@ -593,7 +593,7 @@ fn request_net_grant(
 }
 
 async fn connect_http_entry(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     caveats: &newt_core::Caveats,
     explicit_net_hosts: &[String],
     allow_insecure_hosts: &[String],
@@ -664,7 +664,7 @@ async fn connect_http_entry(
 }
 
 async fn connect_http_with_net_prompt(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     startup: &mut (newt_core::Caveats, Vec<String>),
     allow_insecure_hosts: &[String],
     prompt: &mut Option<&mut McpNetGrantPrompt<'_>>,
@@ -1051,7 +1051,7 @@ impl Mcp {
     /// `/mcp off` and `/mcp on`.
     pub(super) fn track_entry(&mut self, entry: McpServerEntry) {
         let name = entry.name.clone();
-        let always = entry.model_access && entry.trust == newt_core::mcp::McpTrust::Trusted;
+        let always = entry.model_access && entry.trust == newt_mcp_config::mcp::McpTrust::Trusted;
         let previous = self.status_entries.insert(name.clone(), entry);
         let current = &self.status_entries[&name];
         let same = previous.as_ref().is_some_and(|previous| {
@@ -1576,9 +1576,9 @@ mod tests {
         #[cfg(feature = "rich-tui")]
         {
             mcp.record_login(
-                &newt_core::mcp::DiscoveredMcpServer {
+                &newt_mcp_config::mcp::DiscoveredMcpServer {
                     entry: entry.clone(),
-                    source: newt_core::mcp::McpSource::Configuration,
+                    source: newt_mcp_config::mcp::McpSource::Configuration,
                 },
                 "signed in".into(),
                 false,
@@ -1725,12 +1725,12 @@ mod tests {
         let mut entry = http_entry("https://uncontacted.example.test/mcp");
         let caveats = newt_core::Caveats::top();
         let mut mcp = Mcp::empty();
-        entry.trust = newt_core::mcp::McpTrust::Untrusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
         assert!(mcp
             .reconnect(&entry, &caveats, &[], &[], None)
             .await
             .is_err());
-        entry.trust = newt_core::mcp::McpTrust::Trusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
         entry.enabled = false;
         assert!(mcp
             .reconnect(&entry, &caveats, &[], &[], None)
@@ -1981,7 +1981,7 @@ mod tests {
     fn mcp_batch_skip_is_scoped_to_the_session_owner_and_registration() {
         let server = DiscoveredMcpServer {
             entry: crate::auth_command::test_http_entry("docs"),
-            source: newt_core::mcp::McpSource::UserMcpFile,
+            source: newt_mcp_config::mcp::McpSource::UserMcpFile,
         };
         let mut mcp = Mcp::empty();
         let reason = "protected resource mismatch";
@@ -1991,7 +1991,7 @@ mod tests {
         assert_eq!(Mcp::empty().batch_skip_reason(&server), None);
 
         let mut replacement = server.clone();
-        replacement.source = newt_core::mcp::McpSource::Configuration;
+        replacement.source = newt_mcp_config::mcp::McpSource::Configuration;
         assert_eq!(mcp.batch_skip_reason(&replacement), None);
         replacement = server.clone();
         replacement.entry.oauth_callback_path = Some("/callback".into());
@@ -2126,7 +2126,7 @@ mod tests {
     /// leaves an operator's `/mcp off` alone.
     #[test]
     fn only_a_grant_requiring_launch_seeds_registrations_off() {
-        use newt_core::mcp::McpTrust::{Trusted, Untrusted};
+        use newt_mcp_config::mcp::McpTrust::{Trusted, Untrusted};
         let entry = |name: &str, granted: bool, trust| McpServerEntry {
             name: name.into(),
             model_access: granted,
@@ -2165,7 +2165,7 @@ mod tests {
         for on in [true, false] {
             entry.model_access = on;
             let saved = newt_core::Config::with_mcp_server_added("", &entry).unwrap();
-            entry = newt_core::mcp::parse_newt_mcp_toml_checked(&saved)
+            entry = newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&saved)
                 .unwrap()
                 .remove(0);
             let fresh = Mcp::from_launch(
@@ -2573,7 +2573,7 @@ mod tests {
             oauth_resource: None,
             oauth_callback_port: None,
             oauth_callback_path: None,
-            trust: newt_core::mcp::McpTrust::Trusted,
+            trust: newt_mcp_config::mcp::McpTrust::Trusted,
             origin: None,
         }
     }
@@ -2641,7 +2641,7 @@ mod tests {
 
     #[test]
     fn authorization_header_requires_a_secret_reference_at_rest() {
-        use newt_core::mcp::SecretValue;
+        use newt_mcp_config::mcp::SecretValue;
 
         assert!(!authorization_is_reference(&SecretValue::literal(
             "Bearer plaintext-secret"
@@ -2670,7 +2670,7 @@ mod tests {
 
     #[test]
     fn plaintext_authorization_is_invalid_not_a_configured_credential() {
-        use newt_core::mcp::SecretValue;
+        use newt_mcp_config::mcp::SecretValue;
 
         let mut entry = http_entry("https://mcp.example.test/mcp");
         entry.headers.insert(
@@ -2691,20 +2691,20 @@ mod tests {
     #[test]
     fn untrusted_http_entry_cannot_reach_the_credential_stage() {
         let mut entry = http_entry("https://127.0.0.1:9/mcp");
-        entry.trust = newt_core::mcp::McpTrust::Untrusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
         let credential_stage_reached = std::cell::Cell::new(false);
 
         // This mirrors the first operation in `Mcp::connect`'s HTTP branch:
         // only possession of the admission witness permits execution to move
         // on to token-file reads or refresh network requests.
-        if newt_core::mcp::admit(&entry).is_ok() {
+        if newt_mcp_config::mcp::admit(&entry).is_ok() {
             credential_stage_reached.set(true);
         }
 
         assert!(!credential_stage_reached.get());
         assert!(matches!(
-            newt_core::mcp::admit(&entry).unwrap_err(),
-            newt_core::mcp::AdmissionDenied::UntrustedNotApproved { .. }
+            newt_mcp_config::mcp::admit(&entry).unwrap_err(),
+            newt_mcp_config::mcp::AdmissionDenied::UntrustedNotApproved { .. }
         ));
     }
 
@@ -2908,7 +2908,7 @@ mod tests {
         // calendar is not attempted.
         let server = |name| DiscoveredMcpServer {
             entry: crate::auth_command::test_http_entry(name),
-            source: newt_core::mcp::McpSource::Configuration,
+            source: newt_mcp_config::mcp::McpSource::Configuration,
         };
         mcp.record_login(
             &server("mail"),

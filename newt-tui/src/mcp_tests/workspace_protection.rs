@@ -40,7 +40,7 @@ async fn reconnect_preserves_the_sessions_operator_resource_protection() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let error = mcp

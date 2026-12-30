@@ -35,9 +35,9 @@ impl FailureCategory {
     pub(super) fn write_guidance(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NonFastForward { branch, remote } => {
-                let next = crate::mcp::shell_quote_arg(&format!("{branch}-2"));
-                let tracking = crate::mcp::shell_quote_arg(&format!("{remote}/{branch}"));
-                let remote = crate::mcp::shell_quote_arg(remote);
+                let next = newt_mcp_config::mcp::shell_quote_arg(&format!("{branch}-2"));
+                let tracking = newt_mcp_config::mcp::shell_quote_arg(&format!("{remote}/{branch}"));
+                let remote = newt_mcp_config::mcp::shell_quote_arg(remote);
                 write!(f, ": remote branch '{}' already exists with history not contained in the local commit; force-push is not allowed. Push to a NEW branch name: run `git checkout -b {next}` as a standalone command, then `git push {remote}` (choose another unused name if needed). If you meant to continue the existing branch, fetch {remote} and rebase onto {tracking}, resolving any conflicts, then retry. The governed push destination must match the checked-out branch.", branch.escape_default())
             }
             Self::Auth => f.write_str(": authentication or repository access failed; check credentials and permission for the approved remote, then retry."),

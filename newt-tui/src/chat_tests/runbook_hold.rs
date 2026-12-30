@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// tells the operator once, and outside DevOps nothing is held or computed.
 #[test]
 fn a_changed_read_tool_is_held_every_turn_and_noted_once() {
-    let server = |url: &str| -> newt_core::mcp::McpServerEntry {
+    let server = |url: &str| -> newt_mcp_config::mcp::McpServerEntry {
         serde_json::from_value(serde_json::json!({"name": "docs", "type": "http", "url": url}))
             .unwrap()
     };

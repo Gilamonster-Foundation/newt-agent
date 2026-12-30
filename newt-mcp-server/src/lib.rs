@@ -20,11 +20,14 @@ pub mod pyo3_module;
 
 /// Default model name handed to the discovered Ollama backend.
 ///
-/// A follow-up will read this from `Config` (see `newt_core::Config`)
-/// so an operator can override without recompiling. For now it matches
-/// the value `newt-acp-worker::run_with_io` uses, so both surfaces
-/// drive the same model by default.
-const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
+/// Mirrors [`newt_core::Config::DEFAULT_OLLAMA_MODEL`]. A compile-time
+/// constant: it is NOT configurable at runtime and never varies — a resolved
+/// [`newt_core::Config`] carries the same default and is what actually drives
+/// backend selection (see `connect_persona`); this const only seeds
+/// pre-config discovery.
+/// It matches `newt-acp-worker::run_with_io`'s default so both surfaces
+/// drive the same model before a config is loaded.
+const DEFAULT_OLLAMA_MODEL: &str = newt_core::Config::DEFAULT_OLLAMA_MODEL;
 
 pub async fn run_stdio(persona: Option<&str>) -> anyhow::Result<()> {
     run_with_io(tokio::io::stdin(), tokio::io::stdout(), persona).await
@@ -78,11 +81,11 @@ async fn connect_persona(
     let Some(name) = persona else {
         return Ok((newt_mcp_client::McpToolset::empty(), None));
     };
-    let profile = read_with_notices(|report| {
+    let profile = newt_core::tty::read_with_notices(|report| {
         newt_core::RoleProfile::load_from_dir(name, &newt_core::Config::personas_dir(), report)
     })?;
-    let cfg =
-        crate::read_with_notices(|report| newt_core::Config::resolve(report)).unwrap_or_default();
+    let cfg = newt_core::tty::read_with_notices(|report| newt_core::Config::resolve(report))
+        .unwrap_or_default();
     let workspace = std::env::current_dir().unwrap_or_default();
     // #1243 Leg 3: a spawned stdio server is confined by the ACTIVATED PERSONA's
     // authority (its `CaveatProfile`), or a read-only default when the persona
@@ -128,8 +131,8 @@ async fn connect_persona(
 /// surface `NoBackendForTier` as a clean JSON-RPC error rather than
 /// crashing the whole server (the other tools still work fine).
 async fn build_default_registry() -> anyhow::Result<Arc<BackendRegistry>> {
-    let cfg =
-        crate::read_with_notices(|report| newt_core::Config::resolve(report)).unwrap_or_default();
+    let cfg = newt_core::tty::read_with_notices(|report| newt_core::Config::resolve(report))
+        .unwrap_or_default();
     let registry = registry_from_config(&cfg)?;
     if !registry.is_empty() {
         tracing::info!(
@@ -161,18 +164,6 @@ async fn build_default_registry() -> anyhow::Result<Arc<BackendRegistry>> {
 
 fn registry_from_config(cfg: &newt_core::Config) -> anyhow::Result<BackendRegistry> {
     BackendRegistry::load_from_config(cfg)
-}
-
-/// The protocol host owns stderr even while its stdout carries JSON-RPC.
-fn read_with_notices<T>(
-    operation: impl FnOnce(&mut dyn FnMut(newt_core::tty::Notice<'static>)) -> T,
-) -> T {
-    let mut notices = Vec::new();
-    let result = operation(&mut |notice| notices.push(notice));
-    for notice in notices {
-        let _ = notice.diagnostic(newt_core::tty::LineCaps::None, false, std::io::stderr());
-    }
-    result
 }
 
 #[cfg(test)]

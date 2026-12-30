@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -43,6 +44,23 @@ def package(name, dependencies=(), publish=None):
 
 def dependency(name, req="=0.8.0", kind=None, **extra):
     return {"name": name, "req": req, "kind": kind, **extra}
+
+
+class TuiPackage(unittest.TestCase):
+    def test_embedded_files_stay_in_the_crate(self):
+        """Logos and built-in personas once compiled only in a full checkout."""
+        crate = Path(__file__).resolve().parents[1] / "newt-tui"
+        for source in ("brand.rs", "lib.rs"):
+            module = crate / "src" / source
+            includes = re.findall(
+                r'include_(?:str|bytes)!\(\s*"([^"]+)"',
+                module.read_text(encoding="utf-8"),
+            )
+            with self.subTest(module=source):
+                self.assertTrue(includes)
+                for path in includes:
+                    asset = (module.parent / path).resolve(strict=True)
+                    self.assertTrue(asset.is_relative_to(crate), path)
 
 
 class PublishOrder(unittest.TestCase):
@@ -998,3 +1016,5 @@ class CombinedMain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:58 EST | Date: 2026-12-29

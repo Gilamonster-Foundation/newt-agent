@@ -8,13 +8,13 @@ use ratatui::style::Color;
 
 /// One text row: the side profile, for a header that has no second row.
 #[cfg(all(unix, feature = "rich-tui"))]
-pub(crate) const LOGO_1: &str = include_str!("../../docs/logos/newt-ansi-1.txt");
-pub(crate) const LOGO_10: &str = include_str!("../../docs/logos/newt-ansi-10.txt");
-pub(crate) const LOGO_20: &str = include_str!("../../docs/logos/newt-ansi-20.txt");
-const LOGO_40: &str = include_str!("../../docs/logos/newt-ansi-40.txt");
-const LOGO_FULL: &str = include_str!("../../docs/logos/newt-ansi-full.txt");
-const LOGO_120: &str = include_str!("../../docs/logos/newt-ansi-120.txt");
-const LOGO_160: &str = include_str!("../../docs/logos/newt-ansi-160.txt");
+pub(crate) const LOGO_1: &str = include_str!("../assets/logos/newt-ansi-1.txt");
+pub(crate) const LOGO_10: &str = include_str!("../assets/logos/newt-ansi-10.txt");
+pub(crate) const LOGO_20: &str = include_str!("../assets/logos/newt-ansi-20.txt");
+const LOGO_40: &str = include_str!("../assets/logos/newt-ansi-40.txt");
+const LOGO_FULL: &str = include_str!("../assets/logos/newt-ansi-full.txt");
+const LOGO_120: &str = include_str!("../assets/logos/newt-ansi-120.txt");
+const LOGO_160: &str = include_str!("../assets/logos/newt-ansi-160.txt");
 
 const LOGO_10_COLS: u16 = 10;
 const LOGO_20_COLS: u16 = 20;
@@ -23,7 +23,7 @@ const LOGO_FULL_COLS: u16 = 80;
 const LOGO_120_COLS: u16 = 126;
 const LOGO_160_COLS: u16 = 166;
 
-pub(crate) const LOGO_PLAIN: &str = include_str!("../../docs/logos/newt-ascii-40.txt");
+pub(crate) const LOGO_PLAIN: &str = include_str!("../assets/logos/newt-ascii-40.txt");
 
 // ---------------------------------------------------------------------------
 // Brand seam
@@ -331,3 +331,5 @@ mod tests {
         assert!(!VERSION.is_empty());
     }
 }
+
+// Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:57 EST | Date: 2026-12-29

@@ -285,6 +285,62 @@ wire_test!(output_limit_recovery_responses, "responses");
 wire_test!(output_limit_recovery_ollama, "ollama");
 wire_test!(output_limit_recovery_anthropic, "anthropic");
 
+/// Ground the suffix detector against real HTTP and a real file. A capped
+/// promise, or an interrupted stream, must never be replayed as task progress.
+#[tokio::test]
+#[serial_test::serial(anthropic_loop_env)]
+async fn tool_narration_recovers_with_a_fresh_call_instead_of_continuing_the_loop() {
+    let _settings = default_loop_settings();
+    let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(true);
+    let _unset = EnvVar::unset("NEWT_GENERATION_REPEAT_LIMIT");
+    for wire in ["openai", "responses", "ollama", "anthropic", "stream"] {
+        let (result, requests, end, dir) = run(wire, None, None, move |attempt, _| {
+            if attempt > 1 {
+                return reply(wire, attempt, false, attempt == 2);
+            }
+            let text = generation_repetition::looping_prose();
+            if wire == "stream" {
+                let delta = serde_json::json!({"choices":[{"delta":{"content":text}}]});
+                return ResponseTemplate::new(200)
+                    .set_body_raw(format!("data: {delta}\n\n"), "text/event-stream");
+            }
+            reply_with(wire, attempt, true, false, &text, 40)
+        })
+        .await;
+        assert_completed(wire, end);
+        assert_eq!(requests.len(), 3, "{wire}");
+        let retry = history(wire, &requests[1]);
+        assert!(!retry.contains("I need to stop this"), "{wire}");
+        assert!(!retry.contains("continue exactly where"), "{wire}");
+        assert!(retry.contains("repeated"), "{wire}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("done2")).unwrap(),
+            "written"
+        );
+        assert_eq!(model_explanation(&result.0), "Finished.");
+    }
+}
+
+#[tokio::test]
+async fn tool_narration_exhaustion_is_bounded_and_keeps_the_failed_reply_short() {
+    let (result, requests, end, _) = run("openai", None, None, |i, _| {
+        reply_with(
+            "openai",
+            i,
+            true,
+            false,
+            &generation_repetition::looping_prose(),
+            40,
+        )
+    })
+    .await;
+    assert!(requests.len() <= 3);
+    assert_eq!(end, Some(crate::TurnEndReason::Failed));
+    assert!(!result.0.contains("I need to stop this"));
+    assert!(result.0.contains("repeated"));
+    assert_eq!(result.2.unwrap().output_tokens, 7 * requests.len() as u32);
+}
+
 /// G1: a capped tool batch retries with a doubled cap (bounded by the
 /// ceiling), so the same call fits instead of failing twice and halting.
 async fn raise_scenario(wire: &'static str) {

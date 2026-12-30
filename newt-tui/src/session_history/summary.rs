@@ -37,7 +37,7 @@ fn build_command(detail: &str) -> Option<String> {
     let words = args["argv"]
         .as_array()?
         .iter()
-        .map(|arg| arg.as_str().map(newt_core::mcp::shell_quote_arg))
+        .map(|arg| arg.as_str().map(newt_mcp_config::mcp::shell_quote_arg))
         .collect::<Option<Vec<_>>>()?;
     (!words.is_empty()).then(|| words.join(" "))
 }

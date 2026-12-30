@@ -45,9 +45,10 @@ fn with_mcp_enabled_toggles_and_preserves_comments() {
     // unknown name errors loudly
     assert!(Config::with_mcp_enabled(text, "nope", false).is_err());
     // entry parses with default enabled=true; explicit false honored
-    let e: crate::mcp::McpServerEntry = toml::from_str("name = \"x\"\ncommand = \"x\"\n").unwrap();
+    let e: newt_mcp_config::mcp::McpServerEntry =
+        toml::from_str("name = \"x\"\ncommand = \"x\"\n").unwrap();
     assert!(e.enabled);
-    let d: crate::mcp::McpServerEntry =
+    let d: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"x\"\ncommand = \"x\"\nenabled = false\n").unwrap();
     assert!(!d.enabled);
 }
@@ -118,7 +119,7 @@ fn mcp_writers_edit_the_entry_discovery_keeps() {
         "the live entry is already off"
     );
 
-    let source: crate::mcp::McpServerEntry = toml::from_str(
+    let source: newt_mcp_config::mcp::McpServerEntry = toml::from_str(
         "name = \"docs\"\ntype = \"http\"\nurl = \"https://mcp.example.test/mcp\"\n",
     )
     .unwrap();
@@ -133,12 +134,12 @@ fn mcp_writers_edit_the_entry_discovery_keeps() {
 #[test]
 fn with_mcp_server_merged_updates_imported_fields_and_keeps_local_fields() {
     let text = "# local MCP settings\n[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example/mcp\"\nenabled = false\nlogin_argv = [\"client\", \"login\"]\nrequest_timeout_secs = 90\n";
-    let incoming = crate::mcp::McpServerEntry {
+    let incoming = newt_mcp_config::mcp::McpServerEntry {
         name: "review".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Http,
+        transport: newt_mcp_config::mcp::TransportKind::Http,
         command: None,
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
@@ -151,7 +152,7 @@ fn with_mcp_server_merged_updates_imported_fields_and_keeps_local_fields() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Untrusted,
+        trust: newt_mcp_config::mcp::McpTrust::Untrusted,
         origin: None,
     };
 
@@ -174,7 +175,7 @@ fn with_mcp_server_merged_updates_imported_fields_and_keeps_local_fields() {
 #[test]
 fn with_mcp_server_merged_is_a_noop_when_source_fields_match() {
     let text = "[[mcp_servers]]\nname = \"review\"\ncommand = \"review-mcp\"\n";
-    let incoming: crate::mcp::McpServerEntry =
+    let incoming: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ncommand = \"review-mcp\"\n").unwrap();
     assert_eq!(
         Config::with_mcp_server_merged(text, &incoming, &Default::default()).unwrap(),
@@ -187,7 +188,7 @@ fn mcp_writers_keep_the_file_style() {
     // #3062 review (F3): a merge that changes no setting hands back the text
     // byte for byte, whatever toml_edit would re-render; a real change keeps
     // the file's missing final newline, CRLF line endings and BOM.
-    let server = |name: &str, command: &str| -> crate::mcp::McpServerEntry {
+    let server = |name: &str, command: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!("name = \"{name}\"\ncommand = \"{command}\"\n")).unwrap()
     };
     let merge = |text: &str, command: &str| {
@@ -230,7 +231,7 @@ fn a_bom_only_file_counts_as_empty() {
     // #3062 review (R1-8): Notepad saves an empty UTF-8 file as just a BOM.
     // That file has no last line missing its newline, so an added entry
     // ends with one, as it does in an empty file, and the BOM stays.
-    let entry: crate::mcp::McpServerEntry =
+    let entry: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"fs\"\ncommand = \"/bin/true\"\n").unwrap();
     let added = Config::with_mcp_server_added("\u{feff}", &entry).unwrap();
     assert_eq!(
@@ -248,14 +249,14 @@ fn mcp_writers_never_change_a_value_to_keep_crlf() {
     // its value, so restoring CRLF line endings must not rewrite it, in a new
     // value, in a merged one, or in an entry the edit did not touch.
     let args = |text: &str, name: &str| {
-        crate::mcp::parse_newt_mcp_toml_checked(text)
+        newt_mcp_config::mcp::parse_newt_mcp_toml_checked(text)
             .unwrap()
             .into_iter()
             .find(|entry| entry.name == name)
             .unwrap()
             .args
     };
-    let banner: crate::mcp::McpServerEntry =
+    let banner: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"banner\"\ncommand = \"/bin/echo\"\nargs = [\"line1\\nline2\"]\n")
             .unwrap();
     let crlf = "# servers\r\n[[mcp_servers]]\r\nname = \"fs\"\r\ncommand = \"/bin/true\"\r\nargs = [\"--banner\", \"\"\"\nline1\nline2\"\"\"]\r\n\r\n[[mcp_servers]]\r\nname = \"other\"\r\ncommand = \"/bin/true\"\r\n";
@@ -288,7 +289,7 @@ fn a_crlf_inside_a_string_value_does_not_decide_the_line_endings() {
     // file whose one string holds more raw CRLFs than the file has lines
     // keeps its LF lines on an unrelated add, and the string its CRLFs.
     let lf = "# servers\n[[mcp_servers]]\nname = \"banner\"\ncommand = \"/bin/echo\"\nargs = [\"\"\"\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\"\"\"]\n";
-    let fs: crate::mcp::McpServerEntry =
+    let fs: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"fs\"\ncommand = \"/bin/true\"\n").unwrap();
     let added = Config::with_mcp_server_added(lf, &fs).unwrap();
     assert!(added.starts_with(lf), "{added:?}");
@@ -298,14 +299,14 @@ fn a_crlf_inside_a_string_value_does_not_decide_the_line_endings() {
 #[test]
 fn with_mcp_server_merged_resets_a_changed_transport_to_default_stdio() {
     let text = "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example/mcp\"\nheaders = { Authorization = \"Bearer old\" }\n";
-    let incoming: crate::mcp::McpServerEntry =
+    let incoming: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ncommand = \"review-mcp\"\n").unwrap();
 
     let updated = Config::with_mcp_server_merged(text, &incoming, &Default::default()).unwrap();
     let parsed: Config = toml::from_str(&updated).unwrap();
     assert_eq!(
         parsed.mcp_servers[0].transport,
-        crate::mcp::TransportKind::Stdio
+        newt_mcp_config::mcp::TransportKind::Stdio
     );
     assert_eq!(parsed.mcp_servers[0].command.as_deref(), Some("review-mcp"));
     assert!(parsed.mcp_servers[0].url.is_none());
@@ -317,14 +318,14 @@ fn with_mcp_server_merged_resets_a_changed_transport_to_default_stdio() {
 #[test]
 fn with_mcp_server_merged_removes_stdio_fields_when_switching_to_http() {
     let text = "[[mcp_servers]]\nname = \"review\"\ncommand = \"old-mcp\"\nargs = [\"serve\"]\nenv = { TOKEN = \"secret\" }\n";
-    let incoming: crate::mcp::McpServerEntry =
+    let incoming: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ntype = \"http\"\nurl = \"https://new.example/mcp\"\n")
             .unwrap();
 
     let updated = Config::with_mcp_server_merged(text, &incoming, &Default::default()).unwrap();
     let parsed: Config = toml::from_str(&updated).unwrap();
     let server = &parsed.mcp_servers[0];
-    assert_eq!(server.transport, crate::mcp::TransportKind::Http);
+    assert_eq!(server.transport, newt_mcp_config::mcp::TransportKind::Http);
     assert_eq!(server.url.as_deref(), Some("https://new.example/mcp"));
     assert!(server.command.is_none());
     assert!(server.args.is_empty());
@@ -336,7 +337,7 @@ fn with_mcp_server_merged_applies_explicit_empties_and_keeps_omitted_fields() {
     // #2915 review: an explicit empty/default source value is applied; only a
     // key the source omits keeps its local value.
     let text = "[[mcp_servers]]\nname = \"review\"\ncommand = \"review-mcp\"\nargs = [\"--old-target\"]\nenv = { RUST_LOG = \"debug\" }\nenabled = false\nrequest_timeout_secs = 90\n";
-    let incoming: crate::mcp::McpServerEntry =
+    let incoming: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ncommand = \"review-mcp\"\n").unwrap();
 
     let provided = ["command", "args", "env", "enabled"].into_iter().collect();
@@ -360,7 +361,7 @@ fn with_mcp_server_merged_keeps_equal_items_and_comments() {
     // #2915 review: a same-value import is a no-op, even when the local entry
     // restates a default; a changed value keeps the comment on its line.
     let text = "[[mcp_servers]]\nname = \"review\" # identity note\ntype = \"stdio\"\ncommand = 'review-mcp' # operator note\nargs = [ \"--a\" ]\n";
-    let same: crate::mcp::McpServerEntry =
+    let same: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ncommand = \"review-mcp\"\nargs = [\"--a\"]\n").unwrap();
     let provided = ["command", "args"].into_iter().collect();
     assert_eq!(
@@ -368,7 +369,7 @@ fn with_mcp_server_merged_keeps_equal_items_and_comments() {
         text
     );
 
-    let changed: crate::mcp::McpServerEntry =
+    let changed: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"review\"\ncommand = \"review-v2\"\nargs = [\"--a\"]\n").unwrap();
     let updated = Config::with_mcp_server_merged(text, &changed, &provided).unwrap();
     assert!(
@@ -391,7 +392,7 @@ fn with_mcp_server_merged_updates_a_map_member_by_member() {
     // map's layout (a sub-table, dotted keys, a multi-line inline table) and
     // every member's comments, instead of rewriting it as one inline table.
     let merge = |text: &str, source: &str, provided: &[&'static str]| {
-        let entry: crate::mcp::McpServerEntry =
+        let entry: newt_mcp_config::mcp::McpServerEntry =
             toml::from_str(&format!("name = \"fs\"\n{source}")).unwrap();
         let provided = provided.iter().copied().collect();
         Config::with_mcp_server_merged(text, &entry, &provided).unwrap()
@@ -445,7 +446,7 @@ fn with_mcp_server_merged_keeps_each_inline_comment_on_its_member() {
     // adding a member keeps each comment on the member it follows, and a
     // one-line table keeps its spacing.
     let merge = |text: &str, env: &str| {
-        let entry: crate::mcp::McpServerEntry = toml::from_str(&format!(
+        let entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
             "name = \"fs\"\ncommand = \"fs-mcp\"\nenv = {env}\n"
         ))
         .unwrap();
@@ -496,7 +497,7 @@ fn dropping_an_inline_member_keeps_the_comment_of_a_member_that_stays() {
     // stay. In a comma-first layout the kept member's comment ends its own
     // line, before the dropped member's comma, and stays with it too.
     let merge = |text: &str, env: &str| {
-        let entry: crate::mcp::McpServerEntry = toml::from_str(&format!(
+        let entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
             "name = \"fs\"\ncommand = \"fs-mcp\"\nenv = {env}\n"
         ))
         .unwrap();
@@ -537,7 +538,7 @@ fn a_header_spelled_in_another_case_is_the_same_member() {
     // in place under the operator's spelling. A second local spelling of the
     // header the source names goes, so one value is sent.
     let merge = |text: &str, headers: &str| {
-        let entry: crate::mcp::McpServerEntry = toml::from_str(&format!(
+        let entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
             "name = \"web\"\ntype = \"http\"\nurl = \"https://mcp.example.test/mcp\"\nheaders = {headers}\n"
         ))
         .unwrap();
@@ -571,7 +572,7 @@ fn with_mcp_server_merged_refuses_to_carry_headers_to_a_moved_endpoint() {
     // #2915 review (P1): a new URL must not inherit the credential configured
     // for the old destination, and the refusal must not quote either.
     let text = "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example/mcp\"\nheaders = { Authorization = \"Bearer ${PRIVATE_MARKER}\" }\n";
-    let at = |url: &str| -> crate::mcp::McpServerEntry {
+    let at = |url: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!(
             "name = \"review\"\ntype = \"http\"\nurl = \"{url}\"\n"
         ))
@@ -606,7 +607,7 @@ fn with_mcp_server_merged_refuses_to_carry_oauth_settings_to_a_moved_endpoint() 
     // port were registered with the old endpoint's authorization server; a
     // moved endpoint must not present them to a new one.
     let text = "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\noauth_client_id = \"old-as-client\"\noauth_scopes = \"repo admin:org\"\noauth_callback_port = 8123\n";
-    let at = |url: &str, oauth: &str| -> crate::mcp::McpServerEntry {
+    let at = |url: &str, oauth: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!(
             "name = \"review\"\ntype = \"http\"\nurl = \"{url}\"\n{oauth}"
         ))
@@ -703,7 +704,7 @@ fn with_mcp_server_merged_refuses_to_carry_an_oauth_approval_to_a_moved_endpoint
         let text = format!(
             "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\n{line}\n"
         );
-        let at = |url: &str| -> crate::mcp::McpServerEntry {
+        let at = |url: &str| -> newt_mcp_config::mcp::McpServerEntry {
             toml::from_str(&format!(
                 "name = \"review\"\ntype = \"http\"\nurl = \"{url}\"\n"
             ))
@@ -741,7 +742,7 @@ fn with_mcp_server_merged_refuses_a_static_client_beside_a_pinned_callback_path(
     // `oauth.clientId`) must not leave the entry unable to sign in.
     let head = "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\n";
     let pinned = format!("{head}oauth_callback_path = \"/callback\"\n");
-    let source = |oauth: &str| -> crate::mcp::McpServerEntry {
+    let source = |oauth: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!(
             "name = \"review\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\n{oauth}"
         ))
@@ -787,7 +788,7 @@ fn a_moved_destination_refusal_offers_only_remedies_every_source_can_follow() {
     // scopes or a callback port. A refusal that keeps such a pin offers only
     // removing it, so its advice can always be followed.
     let local = "[[mcp_servers]]\nname = \"remote\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\n";
-    let moved: crate::mcp::McpServerEntry = toml::from_str(
+    let moved: newt_mcp_config::mcp::McpServerEntry = toml::from_str(
         "name = \"remote\"\ntype = \"http\"\nurl = \"https://new.example.test/mcp\"\n",
     )
     .unwrap();
@@ -825,7 +826,7 @@ fn with_mcp_server_merged_keeps_the_operators_spelling_of_one_endpoint() {
     // canonicalises the URL leaves the operator's spelling, and the login.
     let text =
         "[[mcp_servers]]\nname = \"fs\"\ntype = \"http\"\nurl = \"https://api.example.test\"\n";
-    let at = |url: &str| -> crate::mcp::McpServerEntry {
+    let at = |url: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!(
             "name = \"fs\"\ntype = \"http\"\nurl = \"{url}\"\n"
         ))
@@ -851,7 +852,7 @@ fn with_mcp_server_merged_refuses_to_carry_env_to_a_different_program() {
     // #2915: the stdio twin of the header transfer. The program is the argv,
     // so a launcher running other args counts as a different program too.
     let text = "[[mcp_servers]]\nname = \"review\"\ncommand = \"npx\"\nargs = [\"old-mcp\"]\nenv = { API_TOKEN = { env = \"PRIVATE_MARKER\" } }\n";
-    let runs = |argv: &str| -> crate::mcp::McpServerEntry {
+    let runs = |argv: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!("name = \"review\"\n{argv}\n")).unwrap()
     };
     let with = |keys: &[&'static str]| {
@@ -900,7 +901,7 @@ fn with_mcp_server_merged_refuses_to_carry_args_to_a_different_program() {
     // args. Any kept argument refuses: newt cannot tell a credential flag it
     // does not know from any other.
     let text = "[[mcp_servers]]\nname = \"review\"\ncommand = \"npx\"\nargs = [\"--api-key\", \"SYNTHETIC_SECRET_MARKER\"]\n";
-    let runs = |argv: &str| -> crate::mcp::McpServerEntry {
+    let runs = |argv: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!("name = \"review\"\n{argv}\n")).unwrap()
     };
     let with = |keys: &[&'static str]| keys.iter().copied().collect();
@@ -943,7 +944,7 @@ fn with_mcp_server_merged_keeps_comments_on_defaults_and_resets() {
     // line, and an unchanged default-valued key is untouched even when another
     // key in the same entry changes.
     let merge = |text: &str, source: &str, provided: &[&'static str]| {
-        let entry: crate::mcp::McpServerEntry =
+        let entry: newt_mcp_config::mcp::McpServerEntry =
             toml::from_str(&format!("name = \"review\"\n{source}")).unwrap();
         let provided = provided.iter().copied().collect();
         Config::with_mcp_server_merged(text, &entry, &provided).unwrap()
@@ -990,7 +991,7 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
     // #3062 review: `requestTimeoutSecs` is the same field as
     // `request_timeout_secs`. A force import must update it where the
     // operator wrote it, never add a second spelling the reader rejects.
-    let names = crate::mcp::serde_field_names::<crate::mcp::McpServerEntry>();
+    let names = newt_mcp_config::mcp::serde_field_names::<newt_mcp_config::mcp::McpServerEntry>();
     assert!(names.contains(&"requestTimeoutSecs"), "{names:?}");
     let samples = [
         "30",
@@ -1003,7 +1004,7 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
         "{ A = 'a' }",
         "{ B = 'b' }",
     ];
-    let entry = |body: &str| -> Option<crate::mcp::McpServerEntry> {
+    let entry = |body: &str| -> Option<newt_mcp_config::mcp::McpServerEntry> {
         toml::from_str(&format!("name = 'review'\ncommand = 'review-mcp'\n{body}")).ok()
     };
     let base = entry("").unwrap();
@@ -1014,7 +1015,7 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
             .iter()
             .filter_map(|value| {
                 let parsed = entry(&format!("{name} = {value}")).filter(|e| *e != base)?;
-                let rendered = crate::mcp::entry_to_toml_table(&parsed, None).ok()?;
+                let rendered = newt_mcp_config::mcp::entry_to_toml_table(&parsed, None).ok()?;
                 let mut keys = rendered
                     .iter()
                     .map(|(key, _)| key)
@@ -1033,10 +1034,10 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
             "[[mcp_servers]]\nname = 'review'\ncommand = 'review-mcp'\n{name} = {old} # note\n"
         );
         let provided = [canonical.as_str()].into_iter().collect();
-        let merge = |incoming: &crate::mcp::McpServerEntry| {
+        let merge = |incoming: &newt_mcp_config::mcp::McpServerEntry| {
             let merged = Config::with_mcp_server_merged(&text, incoming, &provided).unwrap();
             assert!(
-                crate::mcp::parse_newt_mcp_toml_checked(&merged).is_ok(),
+                newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&merged).is_ok(),
                 "{name}: {merged}"
             );
             assert!(
@@ -1057,8 +1058,8 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
     }
     assert!(aliases > 0, "no alias found among {names:?}");
 }
-fn entry_of(text: &str) -> crate::mcp::McpServerEntry {
-    crate::mcp::parse_newt_mcp_toml_checked(text)
+fn entry_of(text: &str) -> newt_mcp_config::mcp::McpServerEntry {
+    newt_mcp_config::mcp::parse_newt_mcp_toml_checked(text)
         .unwrap()
         .remove(0)
 }
@@ -1460,7 +1461,7 @@ fn mcp_server_owner_path_follows_the_project_array_strategy() {
                 .map(|entry| entry.command.clone());
             let owned = owner(name).map(|path| {
                 let text = std::fs::read_to_string(path).unwrap();
-                crate::mcp::parse_newt_mcp_toml_checked(&text)
+                newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&text)
                     .unwrap()
                     .into_iter()
                     .find(|entry| entry.name == name)
@@ -1525,17 +1526,17 @@ default_backend = \"local\" # keep me
 name = \"modulex\"
 command = \"modulex-mcp\"
 ";
-    let entry = crate::mcp::McpServerEntry {
+    let entry = newt_mcp_config::mcp::McpServerEntry {
         name: "scrybe".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Stdio,
+        transport: newt_mcp_config::mcp::TransportKind::Stdio,
         command: Some("scrybe-mcp-server".into()),
         args: vec!["stdio".into()],
         env: std::collections::BTreeMap::from([(
             "SCRYBE_LOG".to_string(),
-            crate::mcp::SecretValue::literal("info"),
+            newt_mcp_config::mcp::SecretValue::literal("info"),
         )]),
         url: None,
         headers: std::collections::BTreeMap::new(),
@@ -1546,7 +1547,7 @@ command = \"modulex-mcp\"
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let out = Config::with_mcp_server_added(text, &entry).unwrap();
@@ -1566,7 +1567,7 @@ command = \"modulex-mcp\"
         added
             .env
             .get("SCRYBE_LOG")
-            .and_then(crate::mcp::SecretValue::as_literal),
+            .and_then(newt_mcp_config::mcp::SecretValue::as_literal),
         Some("info")
     );
     assert_eq!(added.request_timeout_secs, Some(120));
@@ -1578,12 +1579,12 @@ command = \"modulex-mcp\"
 
 #[test]
 fn with_mcp_server_added_creates_section_in_empty_text() {
-    let entry = crate::mcp::McpServerEntry {
+    let entry = newt_mcp_config::mcp::McpServerEntry {
         name: "fs".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Stdio,
+        transport: newt_mcp_config::mcp::TransportKind::Stdio,
         command: Some("mcp-fs".into()),
         args: vec![],
         env: std::collections::BTreeMap::new(),
@@ -1596,7 +1597,7 @@ fn with_mcp_server_added_creates_section_in_empty_text() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let out = Config::with_mcp_server_added("", &entry).unwrap();
@@ -1608,12 +1609,12 @@ fn with_mcp_server_added_creates_section_in_empty_text() {
 
 #[test]
 fn with_mcp_server_added_writes_sse_transport_and_url() {
-    let entry = crate::mcp::McpServerEntry {
+    let entry = newt_mcp_config::mcp::McpServerEntry {
         name: "remote".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Sse,
+        transport: newt_mcp_config::mcp::TransportKind::Sse,
         command: None,
         args: vec![],
         env: std::collections::BTreeMap::new(),
@@ -1626,12 +1627,15 @@ fn with_mcp_server_added_writes_sse_transport_and_url() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let out = Config::with_mcp_server_added("", &entry).unwrap();
     let cfg: Config = toml::from_str(&out).unwrap();
-    assert_eq!(cfg.mcp_servers[0].transport, crate::mcp::TransportKind::Sse);
+    assert_eq!(
+        cfg.mcp_servers[0].transport,
+        newt_mcp_config::mcp::TransportKind::Sse
+    );
     assert_eq!(
         cfg.mcp_servers[0].url.as_deref(),
         Some("https://mcp.example/sse")
@@ -1641,12 +1645,12 @@ fn with_mcp_server_added_writes_sse_transport_and_url() {
 #[test]
 fn with_mcp_server_added_rejects_duplicates_and_invalid_entries() {
     let text = "[[mcp_servers]]\nname = \"scrybe\"\ncommand = \"scrybe-mcp-server\"\n";
-    let dup = crate::mcp::McpServerEntry {
+    let dup = newt_mcp_config::mcp::McpServerEntry {
         name: "scrybe".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Stdio,
+        transport: newt_mcp_config::mcp::TransportKind::Stdio,
         command: Some("other".into()),
         args: vec![],
         env: std::collections::BTreeMap::new(),
@@ -1659,7 +1663,7 @@ fn with_mcp_server_added_rejects_duplicates_and_invalid_entries() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let err = Config::with_mcp_server_added(text, &dup).unwrap_err();
@@ -1667,21 +1671,21 @@ fn with_mcp_server_added_rejects_duplicates_and_invalid_entries() {
 
     // A stdio entry with no command / an sse entry with no url never lands
     // in the file — it could never connect (mcp::McpServerEntry::is_valid).
-    let no_cmd = crate::mcp::McpServerEntry {
+    let no_cmd = newt_mcp_config::mcp::McpServerEntry {
         name: "ghost".into(),
         command: None,
         ..dup.clone()
     };
     assert!(Config::with_mcp_server_added("", &no_cmd).is_err());
-    let no_url = crate::mcp::McpServerEntry {
+    let no_url = newt_mcp_config::mcp::McpServerEntry {
         name: "ghost".into(),
-        transport: crate::mcp::TransportKind::Http,
+        transport: newt_mcp_config::mcp::TransportKind::Http,
         command: None,
         ..dup.clone()
     };
     assert!(Config::with_mcp_server_added("", &no_url).is_err());
     // An empty name can never be addressed again — reject it.
-    let unnamed = crate::mcp::McpServerEntry {
+    let unnamed = newt_mcp_config::mcp::McpServerEntry {
         name: "  ".into(),
         ..dup.clone()
     };
@@ -1721,7 +1725,7 @@ fn an_edit_that_changes_nothing_in_an_inline_array_section_is_no_edit() {
     let off = "mcp_servers = [ { name = \"alpha\", command = \"echo\", enabled = false } ]\n";
     assert_eq!(Config::with_mcp_enabled(on, "alpha", true).unwrap(), on);
     assert_eq!(Config::with_mcp_enabled(off, "alpha", false).unwrap(), off);
-    let source = |command: &str| -> crate::mcp::McpServerEntry {
+    let source = |command: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!("name = \"alpha\"\ncommand = \"{command}\"\n")).unwrap()
     };
     let provided = ["command"].into_iter().collect();
@@ -1748,7 +1752,7 @@ fn a_header_differing_only_in_case_is_no_edit_in_an_inline_array_section() {
     // inline-array form was refused for a change that is none. A changed
     // value is still a real change, and still refused.
     let text = "mcp_servers = [ { name = \"web\", type = \"http\", url = \"https://mcp.example.test/mcp\", headers = { authorization = \"Bearer ${SYNTHETIC_TOKEN}\" } } ]\n";
-    let source = |value: &str| -> crate::mcp::McpServerEntry {
+    let source = |value: &str| -> newt_mcp_config::mcp::McpServerEntry {
         toml::from_str(&format!(
             "name = \"web\"\ntype = \"http\"\nurl = \"https://mcp.example.test/mcp\"\nheaders = {{ Authorization = \"Bearer ${{{value}}}\" }}\n"
         ))
@@ -1787,12 +1791,12 @@ fn with_mcp_server_removed_reports_a_non_array_section_accurately() {
 
 #[test]
 fn mcp_writer_error_branches_are_loud() {
-    let entry = crate::mcp::McpServerEntry {
+    let entry = newt_mcp_config::mcp::McpServerEntry {
         name: "x".into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Stdio,
+        transport: newt_mcp_config::mcp::TransportKind::Stdio,
         command: Some("x-mcp".into()),
         args: vec![],
         env: std::collections::BTreeMap::new(),
@@ -1805,7 +1809,7 @@ fn mcp_writer_error_branches_are_loud() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     // Invalid TOML input text.
@@ -1817,7 +1821,7 @@ fn mcp_writer_error_branches_are_loud() {
     let err = Config::with_mcp_server_added("mcp_servers = 3\n", &entry).unwrap_err();
     assert!(err.to_string().contains("not an array of tables"), "{err}");
     // A timeout that does not fit TOML's i64 integers.
-    let oversized = crate::mcp::McpServerEntry {
+    let oversized = newt_mcp_config::mcp::McpServerEntry {
         login_argv: Vec::new(),
         request_timeout_secs: Some(u64::MAX),
         oauth_client_id: None,
@@ -1837,7 +1841,7 @@ fn mcp_writer_errors_name_the_position_not_the_contents() {
     // parsing, never what is there: the parser's own message quotes the
     // line, here a credential.
     let text = "[[mcp_servers]]\nname = \"x\"\ncommand = \"SYNTHETIC_SECRET_MARKER\n";
-    let entry: crate::mcp::McpServerEntry =
+    let entry: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name = \"x\"\ncommand = \"x-mcp\"\n").unwrap();
     for error in [
         Config::with_mcp_server_added(text, &entry).unwrap_err(),
@@ -1903,7 +1907,7 @@ name = "plain"
 type = "http"
 url = "https://plain.example.test/mcp"
 "#;
-    let got = crate::mcp::parse_newt_mcp_toml(text);
+    let got = newt_mcp_config::mcp::parse_newt_mcp_toml(text);
     assert_eq!(got.len(), 2);
     assert_eq!(
         got[0].oauth_resource.as_deref(),
@@ -1933,7 +1937,7 @@ name = "plain"
 type = "http"
 url = "https://plain.example.test/mcp"
 "#;
-    let got = crate::mcp::parse_newt_mcp_toml(text);
+    let got = newt_mcp_config::mcp::parse_newt_mcp_toml(text);
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].oauth_callback_path.as_deref(), Some("/callback"));
     assert_eq!(got[1].oauth_callback_path, None);
@@ -1947,7 +1951,7 @@ url = "https://plain.example.test/mcp"
 #[test]
 fn management_login_argv_round_trips_only_from_newt_configuration() {
     let text = "[[mcp_servers]]\nname = 'documents'\ncommand = 'document-server'\nlogin_argv = ['document-client', 'login', 'literal;argument']\n";
-    let native = crate::mcp::parse_newt_mcp_toml(text);
+    let native = newt_mcp_config::mcp::parse_newt_mcp_toml(text);
     let serialized = serde_json::to_value(&native[0]).unwrap();
     assert_eq!(
         serialized["login_argv"],
@@ -1959,7 +1963,7 @@ fn management_login_argv_round_trips_only_from_newt_configuration() {
         serde_json::to_value(&round_trip.mcp_servers[0]).unwrap()["login_argv"],
         serialized["login_argv"]
     );
-    let borrowed = crate::mcp::parse_claude_mcp(
+    let borrowed = newt_mcp_config::mcp::parse_claude_mcp(
         &serde_json::json!({"mcpServers": {"documents": {"command": "document-server", "login_argv": ["untrusted-login"]}}}),
     );
     let serialized = serde_json::to_value(&borrowed[0]).unwrap();
@@ -1975,7 +1979,7 @@ fn management_login_argv_round_trips_only_from_newt_configuration() {
 /// for byte; an HTTP source still decides the id it carries.
 #[test]
 fn a_codex_stdio_client_id_is_not_a_key_the_source_decides() {
-    let report = crate::mcp::parse_codex_mcp_toml_for_import(
+    let report = newt_mcp_config::mcp::parse_codex_mcp_toml_for_import(
         "[mcp_servers.fs]\ncommand = \"/bin/true\"\noauth_client_id = \"client-A\"\n\n\
          [mcp_servers.remote]\nurl = \"https://mcp.example.test/mcp\"\n\
          oauth_client_id = \"client-A\"\n",
@@ -2015,7 +2019,7 @@ fn mcp_auth_enable_checks_the_selected_entry_before_writing() {
 #[ignore = "real-resource: disposable overlay and owned configuration files"]
 #[serial_test::serial(real_fs)]
 fn mcp_overlay_suppression_and_restore_touch_only_the_native_override() {
-    use crate::mcp::{discover_report_with_namespace_mode, McpSource};
+    use newt_mcp_config::mcp::{discover_report_with_namespace_mode, McpSource};
     let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
     let dir = tempfile::tempdir().unwrap();
     let _sandbox = HomeSandbox::enter(dir.path());
@@ -2055,7 +2059,7 @@ fn mcp_overlay_suppression_and_restore_touch_only_the_native_override() {
     let marker = winner();
     assert_eq!(marker.source, McpSource::UserMcpFile);
     assert!(marker.entry.suppress_import && !marker.entry.enabled && marker.entry.is_valid());
-    assert!(crate::mcp::admit(&marker.entry).is_err());
+    assert!(newt_mcp_config::mcp::admit(&marker.entry).is_err());
     let table = toml::from_str::<toml::Table>(&marked).unwrap();
     assert_eq!(table["mcp_servers"][1].as_table().unwrap().len(), 3);
     assert!(marked.starts_with(original) && marked.contains("Restore import"));
@@ -2213,7 +2217,7 @@ fn mcp_resource_approval_writes_only_the_selected_owner() {
 
 const GATEWAY: &str = "# docs gateway\n[[mcp_servers]]\nname = \"docs\"\ncommand = \"docs-mcp\"\n";
 
-fn gateway_entry(text: &str) -> crate::mcp::McpServerEntry {
+fn gateway_entry(text: &str) -> newt_mcp_config::mcp::McpServerEntry {
     mcp_entry(text, "docs").unwrap().unwrap().1
 }
 
@@ -2254,8 +2258,8 @@ fn model_access_refuses_an_entry_that_changed_since_it_was_chosen() {
 
 #[test]
 fn model_access_is_never_written_for_a_borrowed_registration() {
-    let borrowed = crate::mcp::McpServerEntry {
-        trust: crate::mcp::McpTrust::Untrusted,
+    let borrowed = newt_mcp_config::mcp::McpServerEntry {
+        trust: newt_mcp_config::mcp::McpTrust::Untrusted,
         ..gateway_entry(GATEWAY)
     };
     // The refusal comes before the file is touched: this path cannot exist.
@@ -2314,7 +2318,7 @@ fn the_suppression_marker_is_appended_in_the_files_own_style() {
 
 #[test]
 fn only_a_borrowed_claude_winner_in_the_user_file_may_be_suppressed() {
-    use crate::mcp::{DiscoveredMcpServer, McpSource, McpTrust};
+    use newt_mcp_config::mcp::{DiscoveredMcpServer, McpSource, McpTrust};
     let user_file = Path::new("user/mcp.toml");
     // (what is different, file written, trust, source, may be suppressed)
     let cases = [
@@ -2366,7 +2370,7 @@ fn only_a_borrowed_claude_winner_in_the_user_file_may_be_suppressed() {
         .into_iter()
         .filter(|&(_, file, trust, source, expected)| {
             let selected = DiscoveredMcpServer {
-                entry: crate::mcp::McpServerEntry {
+                entry: newt_mcp_config::mcp::McpServerEntry {
                     trust,
                     ..gateway_entry(GATEWAY)
                 },
@@ -2384,7 +2388,7 @@ fn only_a_borrowed_claude_winner_in_the_user_file_may_be_suppressed() {
 
 #[test]
 fn suppressing_a_trusted_registration_is_refused_before_any_io() {
-    use crate::mcp::{DiscoveredMcpServer, McpSource};
+    use newt_mcp_config::mcp::{DiscoveredMcpServer, McpSource};
     let trusted = DiscoveredMcpServer {
         entry: gateway_entry(GATEWAY),
         source: McpSource::ClaudeUser,
@@ -2408,7 +2412,7 @@ fn suppressing_a_trusted_registration_is_refused_before_any_io() {
 fn adding_a_registration_preserves_other_settings_and_refuses_a_stale_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.toml");
-    let entry: crate::mcp::McpServerEntry =
+    let entry: newt_mcp_config::mcp::McpServerEntry =
         toml::from_str("name='example'\ntype='http'\nurl='https://example.test/mcp'\n").unwrap();
     let initial = "# retain this\nmodel = 'example'\n";
     std::fs::write(&path, initial).unwrap();
@@ -2418,7 +2422,7 @@ fn adding_a_registration_preserves_other_settings_and_refuses_a_stale_confirmati
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains(initial));
     assert_eq!(
-        crate::mcp::parse_newt_mcp_toml_checked(&saved)
+        newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&saved)
             .unwrap()
             .len(),
         1

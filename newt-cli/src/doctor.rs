@@ -236,7 +236,7 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
-    let servers = newt_core::mcp::discover(
+    let servers = newt_mcp_config::mcp::discover(
         &config.mcp_servers,
         mcp_toml.as_deref(),
         home.as_deref(),
@@ -255,10 +255,10 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     // so you can see whether each is reachable and which tools it offers.
     for s in &servers {
         match s.transport {
-            newt_core::mcp::TransportKind::Stdio => {
+            newt_mcp_config::mcp::TransportKind::Stdio => {
                 // step-1.1: admission gate — doctor does not spawn an untrusted
                 // or disabled server; it reports the refusal instead.
-                let admitted = match newt_core::mcp::admit(s) {
+                let admitted = match newt_mcp_config::mcp::admit(s) {
                     Ok(a) => a,
                     Err(denied) => {
                         println!("  · {} — not admitted: {denied}", s.name);
@@ -279,7 +279,7 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
                     Err(e) => println!("  {} [stdio] — ERROR: {e:#}", s.name),
                 }
             }
-            newt_core::mcp::TransportKind::Sse => {
+            newt_mcp_config::mcp::TransportKind::Sse => {
                 // Legacy SSE is rejected by the runtime (mcp_management.rs) —
                 // never suggest `newt auth` for it; point at streamable-HTTP.
                 println!(
@@ -288,7 +288,7 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
                     s.name
                 );
             }
-            newt_core::mcp::TransportKind::Http => {
+            newt_mcp_config::mcp::TransportKind::Http => {
                 let url = s.url.clone().unwrap_or_default();
                 let readiness =
                     classify_readiness(s, &|v| std::env::var(v).ok(), &newt_tui::saved_oauth_valid);
@@ -894,7 +894,7 @@ mod tests {
 
     #[test]
     fn mcp_readiness_classifies_http_server_configured_authenticated_and_not_admitted() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         fn entry(transport: TransportKind, header: bool) -> McpServerEntry {
@@ -911,7 +911,7 @@ mod tests {
                 headers: if header {
                     [(
                         "Authorization".into(),
-                        newt_core::mcp::SecretValue::literal("${TOKEN}"),
+                        newt_mcp_config::mcp::SecretValue::literal("${TOKEN}"),
                     )]
                     .into_iter()
                     .collect()
@@ -953,7 +953,7 @@ mod tests {
             url: Some("https://example.test/mcp".into()),
             headers: [(
                 "Authorization".into(),
-                newt_core::mcp::SecretValue::Ref(newt_core::agent_identity::SecretRef {
+                newt_mcp_config::mcp::SecretValue::Ref(newt_core::agent_identity::SecretRef {
                     env: Some("TOKEN".into()),
                     ..Default::default()
                 }),
@@ -1009,7 +1009,7 @@ mod tests {
                 url: Some("https://example.test/mcp".into()),
                 headers: [(
                     "Authorization".into(),
-                    newt_core::mcp::SecretValue::literal("Bearer deadbeef"),
+                    newt_mcp_config::mcp::SecretValue::literal("Bearer deadbeef"),
                 )]
                 .into_iter()
                 .collect(),
@@ -1055,13 +1055,13 @@ mod tests {
     // reference-versus-plaintext all agree on a single fixture.
     #[test]
     fn mcp_readiness_agrees_between_doctor_and_auth() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let header = |value| {
             [(
                 "Authorization".into(),
-                newt_core::mcp::SecretValue::literal(value),
+                newt_mcp_config::mcp::SecretValue::literal(value),
             )]
             .into_iter()
             .collect()
@@ -1069,7 +1069,7 @@ mod tests {
         let ref_header = || {
             [(
                 "Authorization".into(),
-                newt_core::mcp::SecretValue::Ref(newt_core::agent_identity::SecretRef {
+                newt_mcp_config::mcp::SecretValue::Ref(newt_core::agent_identity::SecretRef {
                     env: Some("TOKEN".into()),
                     ..Default::default()
                 }),
@@ -1142,7 +1142,7 @@ mod tests {
     // a pure output check against the read-only SSE arm.)
     #[test]
     fn mcp_readiness_sse_never_suggests_auth() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, readiness_label, McpReadiness};
 
         let entry = McpServerEntry {
@@ -1186,7 +1186,7 @@ mod tests {
     // files, no HOME change.
     #[test]
     fn mcp_readiness_counts_valid_saved_oauth_login_as_authenticated() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let resource = "https://mcp.example.test/mcp";
@@ -1234,7 +1234,7 @@ mod tests {
     // the secret (or ran the command), the count would be non-zero.
     #[test]
     fn mcp_readiness_never_resolves_a_secret_or_runs_a_command() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let executions: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
@@ -1377,7 +1377,7 @@ mod tests {
     // via the injected lookup only (no process-global env).
     #[test]
     fn mcp_readiness_whitespace_env_value_is_configured_not_authenticated() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let entry = |headers| McpServerEntry {
@@ -1427,7 +1427,7 @@ mod tests {
     // Step 1 (#2913): a `Bearer ${env:VAR}` literal whose var is set → Authenticated.
     #[test]
     fn mcp_readiness_env_var_reference_authenticates_when_set() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let entry = |headers| McpServerEntry {
@@ -1452,8 +1452,9 @@ mod tests {
             origin: None,
         };
 
-        let bearer_env =
-            |var: &str| newt_core::mcp::SecretValue::literal(format!("Bearer ${{env:{var}}}"));
+        let bearer_env = |var: &str| {
+            newt_mcp_config::mcp::SecretValue::literal(format!("Bearer ${{env:{var}}}"))
+        };
 
         assert_eq!(
             classify_readiness(
@@ -1477,7 +1478,7 @@ mod tests {
     // reference and whose var is set → Authenticated.
     #[test]
     fn mcp_readiness_bare_env_var_authenticates_when_set() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let entry = |headers| McpServerEntry {
@@ -1502,7 +1503,8 @@ mod tests {
             origin: None,
         };
 
-        let bearer_bare = |var: &str| newt_core::mcp::SecretValue::literal(format!("${{{var}}}"));
+        let bearer_bare =
+            |var: &str| newt_mcp_config::mcp::SecretValue::literal(format!("${{{var}}}"));
 
         assert_eq!(
             classify_readiness(
@@ -1526,7 +1528,7 @@ mod tests {
     // when VAR is set and non-empty; otherwise it is Configured (unresolved).
     #[test]
     fn mcp_readiness_literal_bearer_env_var_authenticates_when_var_set() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let entry = |headers| McpServerEntry {
@@ -1552,7 +1554,7 @@ mod tests {
         };
 
         let bearer_ref =
-            |var: &str| newt_core::mcp::SecretValue::literal(format!("Bearer ${{{var}}}"));
+            |var: &str| newt_mcp_config::mcp::SecretValue::literal(format!("Bearer ${{{var}}}"));
 
         // VAR unset → unresolved literal → Configured.
         assert_eq!(
@@ -1593,7 +1595,7 @@ mod tests {
     // HOME change.
     #[test]
     fn mcp_readiness_explicit_header_ignores_saved_oauth() {
-        use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+        use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
         use newt_tui::{classify_readiness, McpReadiness};
 
         let resource = "https://mcp.example.test/mcp";
@@ -1633,7 +1635,7 @@ mod tests {
                 &entry(
                     [(
                         "Authorization".into(),
-                        newt_core::mcp::SecretValue::literal("Bearer deadbeef"),
+                        newt_mcp_config::mcp::SecretValue::literal("Bearer deadbeef"),
                     )]
                     .into_iter()
                     .collect()

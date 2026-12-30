@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use clap::Args;
-use newt_core::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
-use newt_core::mcp_probe::{builtin_probe_rules, parse_probe_rules, ProbeRules};
 use newt_core::Config;
 use newt_mcp_client::{ConnectedServer, NetPosture, SandboxKind, ServerInfo};
+use newt_mcp_config::mcp::{McpServerEntry, McpTrust, SecretValue, TransportKind};
+use newt_mcp_config::mcp_probe::{builtin_probe_rules, parse_probe_rules, ProbeRules};
 use newt_policy::caveats::Caveats;
 
 #[derive(Args, Debug)]
@@ -579,7 +579,7 @@ pub async fn run(args: ProbeArgs, config_path: Option<&Path>) -> anyhow::Result<
             args.yes,
         )?;
         let text = crate::mcp_cmd::read_config_text(&path)?;
-        let updated = newt_core::mcp_catalog::with_catalog_entry(
+        let updated = newt_mcp_config::mcp_catalog::with_catalog_entry(
             &text,
             &outcome.description,
             &outcome.entry,
@@ -661,7 +661,7 @@ async fn probe_stdio(
         eprintln!("probing `{cmdline}` …");
         // step-1.1: even an explicit probe goes through the admission gate; an
         // operator-typed entry is trusted, so this admits.
-        let admitted = match newt_core::mcp::admit(&entry) {
+        let admitted = match newt_mcp_config::mcp::admit(&entry) {
             Ok(a) => a,
             Err(d) => {
                 failures.push((cmdline, format!("not admitted: {d}")));
@@ -733,7 +733,7 @@ async fn probe_url(
     };
     eprintln!("probing {url} …");
     // step-1.1: admission gate (operator-typed entry is trusted → admits).
-    let admitted = newt_core::mcp::admit(&entry)
+    let admitted = newt_mcp_config::mcp::admit(&entry)
         .map_err(|d| anyhow::anyhow!("MCP server not admitted: {d}"))?;
     match newt_mcp_client::connect_http(&admitted, &caveats).await {
         Ok(server) => Ok(outcome_from_connection(

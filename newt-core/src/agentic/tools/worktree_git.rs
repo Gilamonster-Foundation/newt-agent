@@ -97,7 +97,7 @@ pub(super) fn pin(source: &str, git: &Path, caveats: &Caveats) -> Result<String,
     if !inspection.constructs.is_empty() {
         return Err(());
     }
-    let quoted = crate::mcp::shell_quote_arg(git.to_str().ok_or(())?);
+    let quoted = newt_mcp_config::mcp::shell_quote_arg(git.to_str().ok_or(())?);
     let mut rest = source;
     let mut pinned = String::new();
     for command in inspection.commands {
@@ -123,7 +123,9 @@ pub(super) fn pin(source: &str, git: &Path, caveats: &Caveats) -> Result<String,
             pinned.push_str(&source[word.len()..]);
         } else if let Some(trim @ ("tail" | "head")) = command.program.as_deref() {
             let trim = resolve_program(caveats, trim)?;
-            pinned.push_str(&crate::mcp::shell_quote_arg(trim.to_str().ok_or(())?));
+            pinned.push_str(&newt_mcp_config::mcp::shell_quote_arg(
+                trim.to_str().ok_or(())?,
+            ));
             pinned.push_str(&command.source[word.len()..]);
         } else {
             pinned.push_str(&command.source);

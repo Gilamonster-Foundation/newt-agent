@@ -36,6 +36,12 @@ Pending-action matching keeps whole-reply similarity for paraphrases and boosts
 prototype recall only when its configured opening phrase occurs in the reply.
 This reduces false narration warnings from shared nouns in completed reports.
 
+Newt also checks for a short cycle of repeated promises to call a built-in
+tool. It can stop a Chat Completions stream early and retry within the
+existing recovery budget. The saved transcript remains available on resume.
+The broader [generation repetition limit](../docs/design/context-window-admission.md#generation-bounds-2782)
+is opt-in.
+
 Saved plans and workflow reminders guide execution; newer operator instructions
 can correct the plan or request a stop or report-only response. Recovery guidance
 allows an exact permission request when the operator has not declined it and a
@@ -53,6 +59,10 @@ uses current tool schemas and preserves permission gates; an unsupported final
 claim carries a visible harness evidence notice. Failed and denied attempts
 count as attempts, but do not prove availability or the claimed command result.
 This narrow check covers the observed probe wording, not arbitrary prose.
+When no tool ran, Newt also checks reports opening with “All edits applied.”
+and listing project paths, or “Commit created and verified.” If the report
+persists after one correction, Newt keeps it and shows the empty tool history.
+Where available, the commit check also reports HEAD movement and pending changes.
 Receipt-shaped lifecycle denials also require an observed execution or permission
 request. Lifecycle discovery and unavailable-run results advertise the explicit
 offline build action. Host-present shell absence guidance distinguishes this
@@ -209,11 +219,24 @@ are visibly substituted, and the styled view is identified as unsuitable for
 raw patch application. Text observations and spill retention keep their
 existing limits and redaction behavior.
 
+The offline pre-push worker can encounter tests that require a nested sandbox
+or a local listening port. When the hook reports a matching permission error,
+Newt stops before staging the push and explains the restriction. The operator
+can verify the cause, review the commit and push from their own terminal with
+the original hook enabled.
+
 Harness-owned Git subprocesses share `git_hardening::hardened_git`, which
 returns a fallible command builder with repository config gadgets disabled and
 the child environment scrubbed. On macOS it resolves Git from PATH before
 spawning, avoiding the fork/pre-exec path in parallel launches. Missing or
 unusable PATH fails closed; it does not substitute another Git installation.
+
+The native Git broker carries the interactive session's live permission
+clock into its worker. Repository probes and hook configuration reads check
+the original grant against that clock, including after a revocation.
+When a command runs inside a nested checkout, a successful commit there
+leaves the parent branch attached. A subdirectory of the same checkout
+still uses the session's existing branch and worktree permissions.
 
 ## Stream component progress
 

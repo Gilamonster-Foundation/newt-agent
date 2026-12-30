@@ -41,6 +41,9 @@ newt-tui.workspace = true
 newt-acp-worker.workspace = true
 newt-mcp-server.workspace = true
 newt-mcp-client.workspace = true
+# Direct MCP config surface: the `newt_core::mcp` re-export shim is gone, so
+# doctor/mcp_cmd/mcp_probe_cmd name `newt_mcp_config::*` directly.
+newt-mcp-config.workspace = true
 newt-identity.workspace = true
 newt-launch.workspace = true
 agent-frame.workspace = true

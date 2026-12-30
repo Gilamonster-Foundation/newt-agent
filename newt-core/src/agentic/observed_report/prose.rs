@@ -61,7 +61,14 @@ pub(crate) fn replay_messages(messages: &[crate::MemMessage]) -> Vec<crate::MemM
         })
         // A harness-only stop has no assistant speech. In particular, do not
         // send an empty assistant content block to providers that reject it.
-        .filter(|message| message.role != crate::Role::Assistant || !message.content.is_empty())
+        // A legacy loop stays in the transcript, outside the model's context.
+        .filter(|message| {
+            message.role != crate::Role::Assistant
+                || (!message.content.is_empty()
+                    && !crate::agentic::generation_repetition::tool_loop(
+                        message.content.as_bytes(),
+                    ))
+        })
         .collect()
 }
 

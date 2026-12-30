@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-use newt_core::mcp::DiscoveredMcpServer;
+use newt_mcp_config::mcp::DiscoveredMcpServer;
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -214,7 +214,7 @@ mod tests {
     fn server(name: &str) -> DiscoveredMcpServer {
         DiscoveredMcpServer {
             entry: crate::auth_command::test_http_entry(name),
-            source: newt_core::mcp::McpSource::UserMcpFile,
+            source: newt_mcp_config::mcp::McpSource::UserMcpFile,
         }
     }
 

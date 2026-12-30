@@ -259,7 +259,7 @@ fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Val
     let words: Option<Vec<String>> = items.filter(|items| !items.is_empty()).and_then(|items| {
         items
             .iter()
-            .map(|item| item.as_str().map(crate::mcp::shell_quote_arg))
+            .map(|item| item.as_str().map(newt_mcp_config::mcp::shell_quote_arg))
             .collect()
     });
     if let Some(words) = words {
@@ -5383,12 +5383,22 @@ async fn execute_authorized_tool(
             } else {
                 caveats.clone()
             };
-            let git_shell_caveats = dispatch_caveats_for_git_shell(cmd, commit_workspace, &invocation_caveats);
             let commit_broker_used = commit_broker.is_some();
-            let filesystem_requests = worktree::metadata_requests(
-                filesystem_requests,cmd,commit_workspace,commit_broker_used,&git_shell_caveats,
+            // A nested checkout commits under its own existing grants. Never
+            // prepare, detach or advance the surrounding workspace for it.
+            let own_checkout = !commit_requested || worktree::same_checkout(
+                commit_workspace, &run_cwd, &invocation_caveats.fs_read,
             );
-            let ref_move = commit_requested
+            let (git_shell_caveats, filesystem_requests) = if own_checkout {
+                let grants = dispatch_caveats_for_git_shell(cmd, commit_workspace, &invocation_caveats);
+                let requests = worktree::metadata_requests(
+                    filesystem_requests, cmd, commit_workspace, commit_broker_used, &grants,
+                );
+                (grants, requests)
+            } else {
+                (invocation_caveats, filesystem_requests)
+            };
+            let ref_move = (commit_requested && own_checkout)
                 .then(|| {
                     crate::git_hardening::own_branch_for_commit_ref_move(std::path::Path::new(
                         commit_workspace,

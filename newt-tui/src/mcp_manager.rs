@@ -8,8 +8,8 @@ use crate::mcp::McpStatus;
 use crate::mcp_panel::{McpPanel, ServerView};
 use crate::permissions::{PromptChoice, PromptPermissionGate};
 use newt_core::interaction_surface::SurfaceInteraction;
-use newt_core::mcp::{McpServerEntry, TransportKind};
 use newt_core::tty::PromptWindow;
+use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -46,10 +46,10 @@ pub(crate) struct Context<'a> {
 pub(crate) fn discovery(
     cfg: &newt_core::Config,
     workspace: &str,
-) -> newt_core::mcp::McpDiscoveryReport {
+) -> newt_mcp_config::mcp::McpDiscoveryReport {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let file = newt_core::Config::user_config_dir().map(|dir| dir.join("mcp.toml"));
-    newt_core::mcp::discover_report_with_namespace_mode(
+    newt_mcp_config::mcp::discover_report_with_namespace_mode(
         &cfg.mcp_servers,
         file.as_deref(),
         home.as_deref(),
@@ -62,7 +62,7 @@ pub(crate) fn discovery(
 
 #[cfg(feature = "rich-tui")]
 fn authentication(entry: &McpServerEntry) -> String {
-    if newt_core::mcp::admit(entry).is_err() {
+    if newt_mcp_config::mcp::admit(entry).is_err() {
         return "not inspected; configuration not admitted".into();
     }
     if entry.transport == TransportKind::Stdio {
@@ -89,7 +89,7 @@ fn authentication(entry: &McpServerEntry) -> String {
 }
 
 #[cfg(feature = "rich-tui")]
-fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerView> {
+fn views(mcp: &Mcp, report: &newt_mcp_config::mcp::McpDiscoveryReport) -> Vec<ServerView> {
     let mut views = report
         .servers
         .iter()

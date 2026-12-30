@@ -115,6 +115,7 @@ owned_suffixes = [".com"]
 
 [tui.permissions]
 mcp_net_prompt_default = "allow_permanent"
+session_interpreters = ["python3", "bash"]
 
 [merge]
 arrays = "append"
@@ -148,7 +149,8 @@ arrays = "append"
     assert!(cfg.dgx.is_none(), "dgx endpoints must be stripped");
     assert!(
         cfg.tui.is_none(),
-        "an untrusted project cannot select a durable permission default"
+        "an untrusted project cannot select a durable permission default, \
+         nor opt its own interpreters into session grants"
     );
     assert_eq!(
         cfg.default_backend, None,
@@ -167,14 +169,14 @@ arrays = "append"
 // --- #1301: project-origin `[[mcp_servers]]` are stamped UNTRUSTED ---
 
 /// A minimal valid stdio entry at the `#[serde(skip)]` default trust
-/// ([`crate::mcp::McpTrust::Trusted`]) — mirrors a freshly-deserialized entry.
-fn mcp_entry(name: &str) -> crate::mcp::McpServerEntry {
-    crate::mcp::McpServerEntry {
+/// ([`newt_mcp_config::mcp::McpTrust::Trusted`]) — mirrors a freshly-deserialized entry.
+fn mcp_entry(name: &str) -> newt_mcp_config::mcp::McpServerEntry {
+    newt_mcp_config::mcp::McpServerEntry {
         name: name.into(),
         enabled: true,
         model_access: false,
         suppress_import: false,
-        transport: crate::mcp::TransportKind::Stdio,
+        transport: newt_mcp_config::mcp::TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],
         env: std::collections::BTreeMap::new(),
@@ -187,7 +189,7 @@ fn mcp_entry(name: &str) -> crate::mcp::McpServerEntry {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: crate::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     }
 }
@@ -201,7 +203,7 @@ fn mark_project_mcp_untrusted_replace_marks_every_entry() {
     assert!(
         servers
             .iter()
-            .all(|e| e.trust == crate::mcp::McpTrust::Untrusted),
+            .all(|e| e.trust == newt_mcp_config::mcp::McpTrust::Untrusted),
         "replace ⇒ all project-origin ⇒ all untrusted"
     );
 }
@@ -214,11 +216,11 @@ fn mark_project_mcp_untrusted_append_marks_only_trailing_project_entries() {
     mark_project_mcp_untrusted(&mut servers, ArrayMergeStrategy::Append, Some(2));
     assert_eq!(
         servers[0].trust,
-        crate::mcp::McpTrust::Trusted,
+        newt_mcp_config::mcp::McpTrust::Trusted,
         "the trusted base entry must stay trusted"
     );
-    assert_eq!(servers[1].trust, crate::mcp::McpTrust::Untrusted);
-    assert_eq!(servers[2].trust, crate::mcp::McpTrust::Untrusted);
+    assert_eq!(servers[1].trust, newt_mcp_config::mcp::McpTrust::Untrusted);
+    assert_eq!(servers[2].trust, newt_mcp_config::mcp::McpTrust::Untrusted);
 }
 
 #[test]
@@ -227,7 +229,7 @@ fn mark_project_mcp_untrusted_none_marks_nothing() {
     // base (user config) ⇒ nothing is downgraded.
     let mut servers = vec![mcp_entry("a")];
     mark_project_mcp_untrusted(&mut servers, ArrayMergeStrategy::Replace, None);
-    assert_eq!(servers[0].trust, crate::mcp::McpTrust::Trusted);
+    assert_eq!(servers[0].trust, newt_mcp_config::mcp::McpTrust::Trusted);
 }
 
 #[test]

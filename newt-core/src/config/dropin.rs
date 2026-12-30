@@ -76,7 +76,7 @@ pub(crate) fn parse_dropin<T: serde::de::DeserializeOwned>(
     text: &str,
 ) -> std::result::Result<T, String> {
     toml::from_str(text).map_err(|error| {
-        match crate::mcp::McpConfigError::position(text, error.span()) {
+        match newt_mcp_config::mcp::McpConfigError::position(text, error.span()) {
             Some((line, column)) => format!("parse error at line {line}, column {column}"),
             None => "parse error".to_string(),
         }

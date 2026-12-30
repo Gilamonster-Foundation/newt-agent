@@ -141,7 +141,7 @@ fn a_model_list_exposes_every_row_to_the_thumb() {
 #[test]
 fn a_click_across_mcp_sources_skips_headings_without_selecting_the_next_server() {
     use crate::mcp_panel::{McpPanel, ServerView};
-    use newt_core::mcp::McpSource;
+    use newt_mcp_config::mcp::McpSource;
     let server = |name, source| ServerView {
         entry: toml::from_str(&format!(
             "name='{name}'\ntype='http'\nurl='https://example.test'"

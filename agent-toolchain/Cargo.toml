@@ -1,6 +1,6 @@
 [package]
 name = "agent-toolchain"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -21,3 +21,5 @@ serde_json = { version = "1.0", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 14:45 EST | Date: 2026-12-29
