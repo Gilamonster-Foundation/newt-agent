@@ -57,10 +57,13 @@ fn select_workspace(
 ) -> anyhow::Result<CodeWorkspace> {
     let selected = explicit.or_else(|| snapshot.default_workspace());
     let root = selected.unwrap_or(cwd);
-    // Preserve ordinary launch behavior when the operator has no profiles.
+    // Worker grants require absolute paths even without saved profiles. Keep
+    // implicit launches implicit and preserve the operator's symlink spelling.
     if snapshot.profiles().is_empty() {
         return Ok(CodeWorkspace {
-            path: selected.map(Path::to_path_buf),
+            path: selected
+                .map(|path| std::path::absolute(cwd.join(path)))
+                .transpose()?,
             has_profile: false,
         });
     }
@@ -310,15 +313,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_snapshot_retains_explicit_workspace_or_current_directory() {
+    fn empty_snapshot_resolves_explicit_worker_grants_and_preserves_implicit_launches() {
         let snapshot = VerifiedSnapshot::empty().unwrap();
-        let cwd = Path::new("/current");
-        assert!(select_workspace(None, cwd, &snapshot)
+        let base = std::env::current_dir().unwrap();
+        let cwd = base.join("launch");
+        assert!(select_workspace(None, &cwd, &snapshot)
             .unwrap()
             .path
             .is_none());
-        let explicit = select_workspace(Some(Path::new("relative")), cwd, &snapshot).unwrap();
-        assert_eq!(explicit.path, Some(PathBuf::from("relative")));
-        assert!(!explicit.has_profile);
+        for (input, expected) in [
+            (Path::new("."), cwd.clone()),
+            (Path::new("relative"), cwd.join("relative")),
+            (base.as_path(), base.clone()),
+        ] {
+            let explicit = select_workspace(Some(input), &cwd, &snapshot).unwrap();
+            assert_eq!(explicit.path, Some(expected));
+            assert!(!explicit.has_profile);
+        }
     }
 }
