@@ -20,6 +20,8 @@
 # `just check-mesh` plus `cargo test --manifest-path newt-mesh/Cargo.toml dock
 # -- --include-ignored --test-threads=1`.
 name: dock security (Linux)
+# HOOK PARITY EXCEPTION: CI-only, named in .githooks/pre-push. It needs a
+# sibling agent-mesh checkout. `just check-mesh` is the local equivalent.
 on:
   pull_request:
     paths:
@@ -36,6 +38,7 @@ on:
       - "newt-identity/src/dock/**"
       - "newt-identity/src/uplink.rs"
       - "newt-core/src/dock_registry.rs"
+      - "newt-core/src/atomic_fs.rs"
       - ".github/workflows/dock-security-linux.yml"
   workflow_dispatch: {}
 

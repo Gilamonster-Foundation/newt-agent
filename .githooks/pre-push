@@ -357,7 +357,8 @@
 #   - every workflow that provides its own non-standard checkout or
 #     toolchain and says so in its own HOOK PARITY comment: newt-web.yml /
 #     newt-web-drive.yml (excluded newt-mesh crate + browser install),
-#     mesh-integration.yml (sibling agent-mesh checkout), formal.yml /
+#     mesh-integration.yml and dock-security-{linux,macos}.yml (sibling
+#     agent-mesh checkout), formal.yml /
 #     behavior-formal.yml (Lean/JDK toolchain). behavior-registry.yml is no
 #     longer in this list: its reference check is scoped above (#3397)
 #
