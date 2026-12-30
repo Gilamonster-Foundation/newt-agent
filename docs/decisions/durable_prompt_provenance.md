@@ -130,9 +130,10 @@ assigns one of five effective dispositions:
 - `explain`: answer or explain without an execution imperative;
 - `research`: gather bounded read-only evidence before choosing a later
   disposition; and
-- `plan`: read evidence and update only the harness-owned plan ledger, without
-  workspace mutation, command execution, network access, capability grants, or
-  generic MCP tools. This disposition is inferred from a collaborative opener
+- `plan`: read evidence and update only harness-owned session memory (the plan
+  ledger and the `<state>` scratchpad), without workspace mutation, command
+  execution, network access, capability grants, or generic MCP tools. This
+  disposition is inferred from a collaborative opener
   ("let's refactor…", "we should…", "shall we…") or selected by the harness
   operating mode.
 
@@ -144,11 +145,14 @@ an LLM cannot mark a decision locked merely by asserting that it is.
 
 The harness validates the structured result and applies capability gates:
 `research` receives read-only tools, `explain` receives no mutation authority,
-`plan` receives read/recovery tools plus the plan-ledger interface, and `ask`
+`plan` receives read/recovery tools, the plan and `<state>` writers, and `ask`
 emits a bounded clarification batch and ends the turn. Only `act` enables
 workspace mutation tools and execution nudges. Research may transition to ask,
 explain, or act after its evidence budget. Clarification answers are new
 prompt receipts explicitly linked to the pending decision manifest.
+
+The `<state>` writers joined the `plan` set in #3440. Its reader was already
+there, and the head of every turn tells the model to record with the writers.
 
 ## Invariants
 
@@ -167,7 +171,8 @@ prompt receipts explicitly linked to the pending decision manifest.
    silently reparented after a follow-up prompt.
 9. Prompt text is absent from operational telemetry; IDs and digests are enough.
 10. Workspace mutation tools and act-now nudges are available only in the
-    `act` disposition; `plan` may mutate only the harness-owned plan ledger.
+    `act` disposition; `plan` may mutate only harness-owned session memory:
+    the plan ledger and the `<state>` scratchpad.
 11. Every locked blocking decision has operator, policy, or
     authorized-assumption provenance.
 
@@ -223,8 +228,8 @@ the next direct operator answer is persisted as an explicit
 requests are `act`, not automatically ambiguous. Informational requests are
 `explain`; evidence-gathering requests are `research` and receive a fixed,
 read-only catalog. `plan` is selected by harness operating mode and can update
-the plan ledger, but cannot mutate the workspace or use execution, network,
-capability-grant, or generic MCP paths.
+the plan ledger and the `<state>` scratchpad, but cannot mutate the workspace or
+use execution, network, capability-grant, or generic MCP paths.
 
 Prompt-comprehension artifacts make this enum extension explicit. Legacy
 `prompt_comprehension_manifest_v1` artifacts retain the original four-value
@@ -244,8 +249,8 @@ starts a smaller task with `/new`.
 Catalog filtering is an ergonomic surface, not the authority boundary. The
 tool dispatcher rejects non-`act` workspace mutations, exec,
 permission-grant attempts, and every generic MCP tool before aliasing, routing,
-or interactive grants can run; `plan` has one explicit exception for the
-harness-owned plan ledger. `act` is the sole disposition with
+or interactive grants can run; `plan` has one explicit exception for
+harness-owned session memory. `act` is the sole disposition with
 execution-oriented nudges; the default agent identity must not override a
 per-turn `ask`, `explain`, `research`, or `plan` gate with unconditional "act
 now" language.
@@ -281,7 +286,8 @@ Additional deterministic tests cover:
 - research using read-only tools before a validated disposition transition;
 - v1 prompt-comprehension artifacts retaining their four-value disposition
   contract; and
-- v2 plan artifacts receiving only plan-ledger mutation authority.
+- v2 plan artifacts receiving only session-memory mutation authority: the plan
+  ledger and `<state>`.
 
 Every PR runs the repository acceptance contract. Live model evaluation is an
 additional quality signal; deterministic wire/store assertions are the CI gate.

@@ -544,11 +544,12 @@ enable/disable rewrites ~/.newt/config.toml."
   /devops on         open a shared Herdr shell for coaching; /help devops lists its controls
   /mode default      return to normal chat (also /mode reset)
 
-Modes guide working style. Plan may update Newt's plan ledger but cannot mutate
-the workspace; diagnose is bounded read-only research. In Auto, the model may
-select chat, dev, admin, plan, or diagnose for a later action-shaped turn;
-protected intake still wins, and only the human can select full-auto. No mode
-grants authority or bypasses the active permission posture."
+Modes guide working style. Plan may update Newt's plan ledger and session
+state but cannot mutate the workspace; diagnose is bounded read-only
+research. In Auto, the model may select chat, dev, admin, plan, or diagnose
+for a later action-shaped turn; protected intake still wins, and only the
+human can select full-auto. No mode grants authority or bypasses the active
+permission posture."
         }
         "posture" => {
             "\

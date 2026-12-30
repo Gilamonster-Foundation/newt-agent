@@ -11,6 +11,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- A Plan turn can now record and clear session notes with `state_set` and
+  `state_clear`. The planner used to see only `state_get` even when the turn
+  instructions asked it to save a decision (#3440).
+
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 

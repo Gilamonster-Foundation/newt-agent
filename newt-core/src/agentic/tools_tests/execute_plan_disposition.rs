@@ -765,8 +765,8 @@ async fn single_step_and_plan_phase_plans_do_not_request_approval() {
     assert!(!control.exit_requested());
 }
 
-/// Plan is a read-only workspace disposition with one explicit
-/// control-plane write: the harness-owned step ledger.
+/// Plan is a read-only workspace disposition that writes only harness-owned
+/// session memory. This pins the step ledger half.
 #[tokio::test]
 async fn plan_disposition_updates_ledger_but_still_denies_workspace_mutation() {
     use crate::agentic::scheduled::{SessionStepLedger, StepLedger};

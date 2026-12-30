@@ -481,7 +481,12 @@ pub fn tool_allowed(disposition: PromptDisposition, name: &str) -> bool {
                 // state. `exit_plan_mode` removes only the model-entered
                 // self-clamp; it cannot override a human `/mode plan` or the
                 // session's underlying caveats.
-                || matches!(name, "update_plan" | "exit_plan_mode")
+                // Both state writers edit the same harness-owned scratchpad
+                // a planner reads through `state_get` (#3440).
+                || matches!(
+                    name,
+                    "update_plan" | "exit_plan_mode" | "state_set" | "state_clear"
+                )
         }
     }
 }

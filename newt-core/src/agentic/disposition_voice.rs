@@ -109,8 +109,8 @@ impl Default for DispositionVoices {
                 },
                 DispositionVoice {
                     disposition: PromptDisposition::Plan,
-                    card_action: "harness_action: read evidence and maintain the harness plan ledger only; do not mutate the workspace, execute commands, or request capability grants. The operator is asked to approve a plan when you submit it with update_plan; if it is declined or they want to talk it through, call update_plan again with the revised plan to be asked again".to_string(),
-                    denied_guidance: "Reads, the harness-owned update_plan ledger, and exit from a model-entered plan phase are available here. Editing files and running commands are not done from here. Inspect with find (sort by lines), grep, read_file and read-only git, then record the steps with update_plan and the operator is asked to approve them.".to_string(),
+                    card_action: "harness_action: read evidence and maintain only the harness plan ledger and <state>; do not mutate the workspace, execute commands, or request capability grants. The operator is asked to approve a plan when you submit it with update_plan; if it is declined or they want to talk it through, call update_plan again with the revised plan to be asked again".to_string(),
+                    denied_guidance: "Reads, the harness-owned update_plan ledger and state_set notes, and exit from a model-entered plan phase are available here. Editing files and running commands are not done from here. Inspect with find (sort by lines), grep, read_file and read-only git, then record the steps with update_plan and the operator is asked to approve them.".to_string(),
                 },
             ],
             // Short, concrete, imperative. This is read by a 9b local model,
