@@ -61,8 +61,10 @@ reports the error. An invalid file at startup stops the session.
 
 For a compact view, start with [plan-first.json](assets/plan-first.json).
 It omits the banner and puts the plan above history. Click **▶** to expand
-or **▼** to fold. **F6** opens history, **F7** opens the plan and **Esc**
-returns to the previous control.
+or **▼** to fold. **F6** opens history, **F7** opens the active plan and
+**Esc** returns to the previous control. Finishing the last step clears the
+progress panel. In history, select **Completed plan** and press **Right**
+to read the checked steps or **Left** to fold them again.
 
 If you are building a different keyboard scheme, change `focus_keys` in
 [`Session::new`](src/cockpit/session/mod.rs). For example,

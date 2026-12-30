@@ -206,6 +206,25 @@ pub(crate) fn rich_actions_case() {
     );
     assert_eq!(presenter.editor.draft(), "keep this draft");
 
+    // Ground the plan history handoff with no subsequent model output.
+    // The last check must free the draft area and publish the fold once.
+    ledger.advance();
+    presenter.draw().unwrap();
+    let completed = paint(&mut presenter);
+    assert!(completed.contains("▶ Completed plan (2/2)"), "{completed}");
+    assert!(!completed.contains("Plan 2/2") && !completed.contains("[x] Verify"));
+    assert_eq!(presenter.session.as_ref().unwrap().plan_rows(), 0);
+    assert_eq!(presenter.editor.draft(), "keep this draft");
+    assert_eq!(
+        presenter
+            .screen
+            .tail
+            .iter()
+            .filter(|r| *r == "▶ Completed plan (2/2)".as_bytes())
+            .count(),
+        1
+    );
+
     // A tall paste is inserted at the restored cursor. Resize on each
     // side of the Docked minimum without accepting or repainting it as history.
     let paste = (1..=200).map(|i| format!("line {i}\n")).collect::<String>();

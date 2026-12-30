@@ -49,8 +49,8 @@ pub(super) struct Plan {
     pub(super) pending: Option<u64>,
     pending_check: Option<String>,
     previous: Option<(u64, Vec<StepStatus>, bool)>,
-    dismissed: bool,
-    complete: bool,
+    // Only sanitized display rows cross from the live panel to the presenter.
+    pub(super) finished: Vec<(String, Vec<String>)>,
 }
 
 impl Plan {
@@ -74,14 +74,16 @@ impl Plan {
         }
         let pending = self.pending.is_some();
         let next = (mount, steps.iter().map(|s| s.1).collect(), pending);
-        let command = read.checks.current();
+        // A check starting or ending cannot republish a completed checklist.
+        let command = if steps.iter().any(|(_, status)| *status != StepStatus::Done) {
+            read.checks.current()
+        } else {
+            None
+        };
         if self.previous.as_ref() == Some(&next) && self.pending_check == command {
             return false;
         }
         self.pending_check = command;
-        if replaced {
-            self.dismissed = false;
-        }
         self.rows.clear();
         items.clear();
         let count = steps.len();
@@ -106,33 +108,26 @@ impl Plan {
             };
             self.rows.push(format!(" [{mark}] {label}"));
         }
-        if let Some(command) = &self.pending_check {
+        let complete = !pending && count > 0 && count == done;
+        if complete {
+            self.finished.push((
+                format!("Completed plan ({done}/{count})"),
+                std::mem::take(&mut self.rows),
+            ));
+        } else if let Some(command) = &self.pending_check {
             self.rows.insert(0, format!(" Pending check · {command}"));
         }
-        self.complete = count > 0 && count == done;
-        if !self.complete {
-            self.dismissed = false;
-        }
-        self.progress = (count > 0 && !self.dismissed && !pending)
-            .then(|| format!("{done} of {count} steps done"));
+        self.progress =
+            (count > 0 && !complete && !pending).then(|| format!("{done} of {count} steps done"));
         if self.progress.is_some() {
             let label = format!("Plan {done}/{count} done{active}");
             let item = Item::new(&format!("plan-{mount}"), &label, "")
-                .active(!self.complete)
+                .active(true)
                 .detail("steps", self.rows.len());
             items.push(Entry::Activity(item));
         }
         self.previous = Some(next);
-        replaced || pending
-    }
-
-    pub(super) fn dismiss(&mut self, items: &mut Vec<Entry>) -> bool {
-        if self.complete {
-            self.dismissed = true;
-            self.progress = None;
-            items.clear();
-        }
-        self.complete
+        replaced || pending || complete
     }
 }
 

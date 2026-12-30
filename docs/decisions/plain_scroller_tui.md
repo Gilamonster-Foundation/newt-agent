@@ -593,11 +593,15 @@ Only approval releases those steps to the progress panel above the draft.
 **No** and **Discuss** keep the proposal available for revision. **Abandon**
 clears the steps and their saved progress. The explanation stays in history.
 
-**F7** visits the progress panel when there is one. Its fold and
-scroll position are independent of history. A completed plan becomes one
-summary unless you kept it open. Use **Delete** there to dismiss it.
-Replacement or removal returns focus to the enclosing view. **Esc** backs
-out one level. A permission question has priority in every view.
+**F7** visits the active plan. Its fold and scroll position are independent
+of history. When the last step finishes, the panel and progress count clear
+even if you kept the plan open. The transcript gets one collapsed
+**Completed plan** entry. Use **F6** to select it, **Right** to read the
+checked steps and **Left** to fold them. Without a history archive the
+transcript shows the checklist inline. A restored completed plan takes the
+same path. Completion, replacement or removal returns focus from the plan to
+the enclosing view. **Esc** backs out one level. A permission question has
+priority in every view.
 
 History reuses the bounded, sanitized spill archive. Authored text stays
 out of `/spill` suggestions. Opening an entry cannot submit it or persist
