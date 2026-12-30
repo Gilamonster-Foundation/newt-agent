@@ -243,6 +243,43 @@ mod tests {
         assert!(names(&derive(PromptDisposition::Ask, true)).is_empty());
     }
 
+    /// #3440: the head of a turn says "record durable facts with state_set",
+    /// and a Plan turn's catalog carried `state_get` alone. A 35B planner then
+    /// called the reader 40 times on invented keys. Every turn that reaches
+    /// the model carries each tool its head names, and any turn carries the
+    /// state reader exactly when it carries the two writers.
+    #[test]
+    fn a_turn_carries_the_tools_its_head_names_and_the_state_tools_together() {
+        let store = crate::agentic::scratchpad::SessionScratchpadStore::default();
+        let head = crate::agentic::working_memory_head(Some(&store), true).expect("both hints");
+        let everything = names(&derive(PromptDisposition::Act, false));
+        let named: Vec<&str> = head
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| everything.iter().any(|n| n == word))
+            .collect();
+        assert!(named.contains(&"state_set"), "{named:?}");
+        for turn in [
+            PromptDisposition::Act,
+            PromptDisposition::Explain,
+            PromptDisposition::Research,
+            PromptDisposition::Plan,
+            PromptDisposition::Ask,
+        ] {
+            for plan_phase in [false, true] {
+                let catalog = names(&derive(turn, plan_phase));
+                let carries = |tool: &str| catalog.iter().any(|n| n == tool);
+                let at = format!("{turn:?}, plan phase {plan_phase}");
+                for writer in ["state_set", "state_clear"] {
+                    assert_eq!(carries(writer), carries("state_get"), "{at}: `{writer}`");
+                }
+                // An Ask turn ends before any model request: it has no head.
+                for tool in named.iter().filter(|_| turn != PromptDisposition::Ask) {
+                    assert!(carries(tool), "{at}: the head names `{tool}`");
+                }
+            }
+        }
+    }
+
     /// Outside a plan phase an Act catalog is unchanged by this rule.
     #[test]
     fn act_catalog_is_not_narrowed_without_a_plan_phase() {

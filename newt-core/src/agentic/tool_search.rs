@@ -284,8 +284,8 @@ mod tests {
     use crate::agentic::tools::merged_tool_definitions;
     use crate::agentic::NoMcp;
 
-    /// The full advertised catalog with every presence gate ON, so
-    /// plan / scratchpad / etc. all appear — the richest catalog to search.
+    /// Include every mode's tools, even the ones a planner must never find.
+    /// Passing `true` for mode tools enables only the Auto selector.
     fn full_catalog() -> serde_json::Value {
         let git = Some(&newt_policy::caveats::Scope::All);
         merged_tool_definitions(
@@ -298,7 +298,12 @@ mod tests {
             true,
             true,
             true,
-            true,
+            crate::agentic::operating_mode::ModeTools {
+                auto: true,
+                devops: true,
+                herdr: true,
+                herding: true,
+            },
             true,
             true,
             Default::default(),
@@ -418,6 +423,16 @@ mod tests {
                     "query {query:?} listed refused `{name}`: {out}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn plan_search_finds_all_three_session_state_tools() {
+        use super::super::PromptDisposition::Plan;
+        let catalog = full_catalog();
+        for name in ["state_get", "state_set", "state_clear"] {
+            let out = execute_tool_search_for_disposition(name, &catalog, Plan, None);
+            assert!(out.contains(&format!("- {name} —")), "{out}");
         }
     }
 

@@ -138,7 +138,8 @@ fn nothing_a_role_denies_or_does_not_list_is_in_its_catalog() {
             );
         }
         if writes_denied {
-            // Only reading tools: the repo's own predicate for "reads only".
+            // Nothing that writes the workspace: the Plan predicate, which
+            // admits reads and harness-owned session memory.
             for name in &shown {
                 assert!(
                     tool_allowed(PromptDisposition::Plan, name),

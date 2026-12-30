@@ -3816,8 +3816,8 @@ fn record_governed_file_change(
 /// mandatory-edit guidance (when the initiative level requires one) to the
 /// turn that follows, not to this ack.
 const EXIT_PLAN_MODE_REQUESTED: &str = "exit requested. Awaiting operator approval — tool calls \
-     remain clamped to Plan reads and the plan ledger until approved. If asked, continue drafting \
-     with update_plan / render_report; do not assume approval.";
+     remain clamped to Plan reads, the plan ledger and <state> until approved. If asked, continue \
+     drafting with update_plan / render_report; do not assume approval.";
 
 /// Plan-before-act: the ack appended to the first multi-step `update_plan` an
 /// acting turn sets under an initiative level that looks before it acts. The
@@ -3828,8 +3828,8 @@ const EXIT_PLAN_MODE_REQUESTED: &str = "exit requested. Awaiting operator approv
 /// turn with this plan. The model's first instinct (set the plan) is widened
 /// into the collaboration the operator asked for; nothing new to learn.
 const PLAN_APPROVAL_REQUESTED: &str = "plan recorded — awaiting operator approval before \
-     implementation. Tool calls are limited to reads and the plan ledger until approved; do not \
-     assume approval. If asked, refine the plan with update_plan.";
+     implementation. Tool calls are limited to reads, the plan ledger and <state> until approved; \
+     do not assume approval. If asked, refine the plan with update_plan.";
 
 /// The exit-approved guidance. Under an initiative level that [`requires an
 /// edit`](crate::initiative::Initiative::exit_plan_requires_edit) on plan exit
@@ -4649,7 +4649,7 @@ async fn execute_authorized_tool(
         // successful enter clamps later calls in this model tool round.
         "enter_plan_mode" => match (plan_mode_control, step_ledger) {
             (Some(control), Some(_)) => match control.set_plan_mode(true) {
-                Ok(()) => "entered PLAN MODE (read-only): subsequent tool calls are immediately limited to Plan reads and the plan ledger until you call exit_plan_mode. Read/search the relevant code, draft the ordered steps with update_plan, then exit_plan_mode to request approval — the operator decides whether execution proceeds.".to_string(),
+                Ok(()) => "entered PLAN MODE (read-only): subsequent tool calls are immediately limited to Plan reads, the plan ledger and <state> until you call exit_plan_mode. Read/search the relevant code, draft the ordered steps with update_plan, then exit_plan_mode to request approval — the operator decides whether execution proceeds.".to_string(),
                 Err(error) => format!("error: enter_plan_mode: {error}"),
             },
             _ => {
