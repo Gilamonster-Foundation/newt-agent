@@ -2190,7 +2190,8 @@ async fn just_with_justfile_one_level_up_falls_back_to_exec_not_error() {
 /// PR-F28 review, Blocker 2 (red first, real dispatch, offload on): a routed
 /// `timeout 2 …` wrapper must leave the build lane at THAT 2-second wall, not
 /// the lane's own 30-minute one — round 1 threw the model's own bound away.
-/// A scratch justfile recipe that sleeps 10s proves it: the call must die at
+/// A scratch hidden justfile grounds the build-route test in a real recipe.
+/// As with a visible justfile, the 10s sleep must be stopped at
 /// ~2s (`ExecOutcome::TimedOut`), and the note must name the 2-second wall
 /// actually applied, never "30 min".
 #[cfg(not(windows))]
@@ -2199,7 +2200,8 @@ async fn a_routed_short_timeout_wrapper_honours_its_own_wall_not_the_lane_wall()
     let _l = env_lock().await;
     let _ocap_off = EnvVar::unset("NEWT_DISABLE_OCAP");
     let ws = tempfile::TempDir::new().unwrap();
-    std::fs::write(ws.path().join("justfile"), "slow:\n\tsleep 10\n").unwrap();
+    std::fs::write(ws.path().join(".justfile"), "slow:\n\tsleep 10\n").unwrap();
+    assert!(super::justfile_findable_from(ws.path()));
     let caveats = Caveats::top();
 
     let out = execute_tool_with_offload(
@@ -2360,6 +2362,8 @@ async fn a_failing_build_piped_to_tail_still_reports_the_real_failure() {
 
 /// A requested tail is a view of the captured build, not permission to discard
 /// earlier diagnostics. Recover an omitted error through the normal spill API.
+/// Ground the timed trim route in real Cargo output, exit status and the
+/// limit used for dispatch.
 #[cfg(feature = "confine")]
 #[cfg(not(windows))]
 #[tokio::test]
@@ -2374,7 +2378,10 @@ async fn a_trimmed_build_retains_full_diagnostics_for_retrieval() {
     let spill = SessionSpillStore::new([19u8; 16]);
     let out = execute_tool_with_collaborators(
         "run_command",
-        &serde_json::json!({"command": "cargo check 2>&1 | tail -10; echo \"EXIT: $?\""}),
+        &serde_json::json!({
+            "command": "cargo check 2>&1 | tail -10; echo \"EXIT: $?\"",
+            "timeout_secs": 75,
+        }),
         &root.path().to_string_lossy(),
         false,
         20,
@@ -2393,6 +2400,7 @@ async fn a_trimmed_build_retains_full_diagnostics_for_retrieval() {
     .unwrap();
 
     assert!(out.contains("error: command exited 1"), "{out}");
+    assert!(out.contains("75s limit"), "{out}");
     assert!(out.contains("output trimmed to the last 10 lines"), "{out}");
     assert!(out.contains("UNDEFINED_VAR_20"), "{out}");
     assert!(

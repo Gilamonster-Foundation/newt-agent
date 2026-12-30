@@ -269,8 +269,11 @@ Prepared shell commands containing classified build work (for example,
 `cargo check --workspace && echo checked`) retain the 30-minute build budget.
 Version/help probes do not extend a following search. A positive per-call
 override still narrows a build shell to the requested, capped budget.
-`build_exec` and `lifecycle` with `action=build` retain their own budgets. Permission and confinement checks
-are independent of time-budget selection.
+When Newt routes a command such as `cargo test 2>&1 | tail -20` to the
+confined build tool, it applies `timeout_secs` and trims the captured
+output itself. A shorter positive `timeout N` wrapper still takes precedence.
+Direct `build_exec` and `lifecycle` calls with `action=build` retain their own
+budgets. Permission and confinement checks are independent of time-budget selection.
 
 The pure shell inspector projects one literal `timeout` wrapper using a
 [bounded GNU coreutils 9.4 grammar](https://github.com/Gilamonster-Foundation/agent-bridle/blob/main/agent-bridle-tool-shell/README.md):
