@@ -36,6 +36,64 @@ fn final_response(streaming: bool) -> ResponseTemplate {
     }
 }
 
+/// Ground the CLI axis and settings restore tests in the model actually sent
+/// over HTTP, including a second process resuming the same conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_model_beats_saved_settings_on_resume() {
+    let root = common::isolated_root();
+    let config = root.path().join(".newt");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("settings.toml"),
+        "[session]\nprovider = 'fixture'\nmodel = 'saved-model'\n",
+    )
+    .unwrap();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": MODEL}, {"id": "saved-model"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(final_response(false))
+        .mount(&server)
+        .await;
+
+    for (flags, expected) in [
+        (&[][..], "saved-model"),
+        (&["--resume", "checkpoint", "--backend-model", MODEL], MODEL),
+        (&["--backend-model", MODEL], MODEL),
+    ] {
+        let before = server.received_requests().await.unwrap().len();
+        common::newt_at(root.path())
+            .args(["--plain", "--no-splash", "--backend-name", "fixture"])
+            .args([
+                "--backend-endpoint",
+                &server.uri(),
+                "--backend-kind",
+                "openai",
+            ])
+            .args(["--backend-serving", "multiplexer"])
+            .args(flags)
+            .args(["code", "."])
+            .write_stdin(if flags.is_empty() {
+                "Answer briefly.\n/rename checkpoint\n/exit\n"
+            } else {
+                "Answer briefly.\n/exit\n"
+            })
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .success();
+        let requests = server.received_requests().await.unwrap();
+        let turn = requests[before..]
+            .iter()
+            .find(|request| request.url.path() == "/v1/chat/completions")
+            .expect("chat reached the fixture");
+        assert_eq!(turn.body_json::<Value>().unwrap()["model"], expected);
+    }
+}
+
 /// Grounds the command/settings state tests in the actual `run_chat` accepted
 /// turn: settings must affect BOTH the next system prompt and real filesystem
 /// dispatch, and `/settings posture off` must release only that clamp. Piped stdin uses

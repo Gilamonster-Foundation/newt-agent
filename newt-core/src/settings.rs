@@ -38,8 +38,8 @@
 //! # Design
 //!
 //! * **Lowest precedence on restore.** An explicit `NEWT_PROVIDER` /
-//!   `NEWT_DGX_MODEL` in the environment, or a `--loadout`'s provider/model
-//!   axis, always wins. `settings.toml` only fills an axis nothing else
+//!   `NEWT_DGX_MODEL` in the environment, a `--backend-*` flag or a `--loadout`
+//!   choice wins on its axis. `settings.toml` only fills an axis nothing else
 //!   pinned ([`Session::restore`]).
 //! * **Defensive.** A `provider` naming a `[[backends]]` entry that no longer
 //!   exists is ignored, so editing config out from under the file can never
@@ -146,9 +146,9 @@ impl Session {
     }
 
     /// Decide what to restore. `current_provider` is the value `NEWT_PROVIDER`
-    /// already holds (an explicit env var or a `--loadout`'s provider) — `None`
-    /// if unset; a pinned provider is left untouched. `model_pinned` is whether
-    /// `NEWT_DGX_MODEL` is already set. `known_backend` guards the recorded
+    /// already holds, or `None` if unset. A pinned provider is left untouched.
+    /// `model_pinned` includes explicit model choices from the environment,
+    /// `--backend-model` and `--loadout`. `known_backend` guards the recorded
     /// provider so a stale name (backend since removed from config) is dropped
     /// rather than producing a dangling pin. Pure — the caller owns the env and
     /// config lookups, keeping this fully unit-testable.
