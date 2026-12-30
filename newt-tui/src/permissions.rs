@@ -154,7 +154,7 @@ fn permission_policy(
     // #3187: a data-loss confirmation (#1191) is asked every time, so it is one-shot
     // too: a session allow would silence the next delete.
     let one_shot = req.operation_egress() || req.confirms_data_loss() || req.asks_every_call();
-    if !one_shot && (tier == danger::DangerTier::Low || req.kind == DenialKind::Build) {
+    if !one_shot && danger.session_allowable(req.kind, &req.target) {
         actions.push(OfferedAction {
             action: PromptChoice::AllowSession,
             key: "s",
@@ -163,7 +163,10 @@ fn permission_policy(
         // #2535/#2524 PR1: every durable-store kind offers permanent allow
         // now, not just net — `persist_approve` signs whichever of
         // exec/fs/net the answer names into `approve.toml`.
+        // An opted-in interpreter is session-allowable but stays High, so it
+        // is never offered a durable grant.
         if terminal
+            && tier == danger::DangerTier::Low
             && matches!(
                 req.kind,
                 DenialKind::Exec | DenialKind::FsRead | DenialKind::FsWrite | DenialKind::Net
@@ -206,6 +209,18 @@ fn permission_policy(
         (danger::DangerTier::High, Audience::Web) if req.kind == DenialKind::Build => Some(
             format!("Confined build authority: session authorization is available.\n{MODAL_CONTROL_HINT}"),
         ),
+        (danger::DangerTier::High, Audience::Terminal)
+            if danger.session_allowable(req.kind, &req.target) =>
+        {
+            Some(format!(
+                "high-danger interpreter: session allow is on because [tui.permissions] session_interpreters lists it; never permanent\n{MODAL_CONTROL_HINT}"
+            ))
+        }
+        (danger::DangerTier::High, Audience::Web) if danger.session_allowable(req.kind, &req.target) => {
+            Some(format!(
+                "High danger: session authorization is enabled by operator configuration.\n{MODAL_CONTROL_HINT}"
+            ))
+        }
         (danger::DangerTier::High, Audience::Terminal) => Some(format!(
             "This permission can be allowed for one invocation only.\n{MODAL_CONTROL_HINT}"
         )),
@@ -924,6 +939,10 @@ mod slash_prompt_tests;
 mod build_grant_tests;
 
 #[cfg(test)]
+#[path = "permissions_tests/session_interpreters.rs"]
+mod session_interpreters_tests;
+
+#[cfg(test)]
 #[path = "permissions_tests/workspace_protection.rs"]
 mod workspace_protection_tests;
 
@@ -955,6 +974,8 @@ pub(crate) struct PermissionPromptState {
     #[cfg(test)]
     notices: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
     pub(crate) prompt_default: Option<PromptChoice>,
+    /// Interpreters eligible for an explicit session grant in this chat.
+    pub(crate) session_interpreters: Vec<String>,
     /// Trusted configured terminal MCP default; None uses the shipped choice.
     pub(crate) mcp_net_prompt_default: Option<PromptChoice>,
     /// Opt-in attach-surface decision channel; `None` uses the terminal.
@@ -1102,6 +1123,12 @@ pub(crate) fn take_pending_once(
 }
 
 impl PermissionPromptState {
+    /// Keep a session's opt-in local to the gates and recalls it owns.
+    pub(crate) fn danger_table(&self) -> danger::DangerTable {
+        production_danger_table()
+            .with_session_interpreters(self.session_interpreters.iter().cloned())
+    }
+
     fn denied(&self, kind: newt_policy::DenialKind, target: &str) -> bool {
         let denied = |target: &str| {
             let key = (kind, target.to_string());
@@ -1166,24 +1193,27 @@ impl PermissionPromptState {
         danger: &'a danger::DangerTable,
         quarantine: bool,
     ) -> impl Iterator<Item = &'a (newt_policy::DenialKind, String)> {
-        self.session_grants
+        let session = self
+            .session_grants
             .iter()
-            .chain(&self.durable_grants)
-            .filter(move |(kind, target)| {
-                !self.recall_conflicts_with_denial(*kind, target)
-                    && danger.classify(*kind, target) != danger::DangerTier::High
-                    && self.protection.as_ref().is_none_or(|guard| {
-                        match guard.validate_request(*kind, target) {
-                            Ok(()) => true,
-                            Err(error) => {
-                                if quarantine {
-                                    self.reject_durable_grant(*kind, target, &error);
-                                }
-                                false
+            .filter(move |(kind, target)| danger.session_allowable(*kind, target));
+        let durable = self.durable_grants.iter().filter(move |(kind, target)| {
+            danger.classify(*kind, target) != danger::DangerTier::High
+        });
+        session.chain(durable).filter(move |(kind, target)| {
+            !self.recall_conflicts_with_denial(*kind, target)
+                && self.protection.as_ref().is_none_or(|guard| {
+                    match guard.validate_request(*kind, target) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            if quarantine {
+                                self.reject_durable_grant(*kind, target, &error);
                             }
+                            false
                         }
-                    })
-            })
+                    }
+                })
+        })
     }
 
     /// Fold this session's VERIFIED OCAP approve-store entries (#2524 item 1:
@@ -1260,7 +1290,7 @@ impl PermissionPromptState {
         };
         let mut policy = clamp(base.clone());
         self.validate_caveats(&policy)?;
-        for (kind, target) in self.recalled_grants_with(&production_danger_table(), quarantine) {
+        for (kind, target) in self.recalled_grants_with(&self.danger_table(), quarantine) {
             let candidate = clamp(newt_policy::widen_caveats(
                 &policy,
                 &[(*kind, target.clone())],
@@ -1327,7 +1357,7 @@ impl PermissionPromptState {
     }
 
     pub(crate) fn retained_net_hosts(&self) -> Vec<String> {
-        self.recalled_grants(&production_danger_table())
+        self.recalled_grants(&self.danger_table())
             .filter(|(kind, _)| *kind == newt_policy::DenialKind::Net)
             .map(|(_, target)| target.clone())
             .collect()
@@ -2890,13 +2920,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                     }
                 }
                 PromptChoice::AllowSession => {
-                    // The form omits this action for high danger; enforce it
-                    // too — except `Build` (dec1-build-grant, F30), which the
-                    // form DOES offer for session scope: it is bounded by the
-                    // calibrated `build_tool_caveats` fence, not open-ended.
-                    if self.danger.classify(req.kind, &req.target) == danger::DangerTier::High
-                        && req.kind != newt_policy::DenialKind::Build
-                    {
+                    // Enforce the same scope as the form for every client.
+                    if !self.danger.session_allowable(req.kind, &req.target) {
                         return Err(PermissionRefusal::new(
                             Some(req),
                             "session-allow-refused-high-danger",

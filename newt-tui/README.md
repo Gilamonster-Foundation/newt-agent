@@ -629,6 +629,14 @@ Previews require a literal script path and a readable UTF-8 file up to 256 KiB.
 Newt checks the snapshot again after approval and binds a deferred one-time
 retry to the reviewed content.
 
+Interpreter approval defaults to one invocation. To offer **Session allow**
+for a named interpreter, set `session_interpreters = ["python3"]` under
+`[tui.permissions]` in trusted user configuration. This also matches
+`python3.13`. The setting grants nothing by itself. A session approval
+can run arbitrary code through the approved executable for the rest of
+that session. The high-danger warning stays visible and the grant cannot
+be saved as permanent. An untrusted project cannot enable this option.
+
 Newt can also ask to run a read-only Git inventory loop such as
 `for d in */; do git -C "$d" worktree list --porcelain; done`. The prompt
 shows the command and working directory. **Allow once** is the first choice

@@ -115,6 +115,7 @@ owned_suffixes = [".com"]
 
 [tui.permissions]
 mcp_net_prompt_default = "allow_permanent"
+session_interpreters = ["python3", "bash"]
 
 [merge]
 arrays = "append"
@@ -148,7 +149,8 @@ arrays = "append"
     assert!(cfg.dgx.is_none(), "dgx endpoints must be stripped");
     assert!(
         cfg.tui.is_none(),
-        "an untrusted project cannot select a durable permission default"
+        "an untrusted project cannot select a durable permission default, \
+         nor opt its own interpreters into session grants"
     );
     assert_eq!(
         cfg.default_backend, None,
