@@ -544,32 +544,49 @@ if [ -z "$SCOPE" ]; then
     exit 0
 fi
 
+# A system python3 can precede a compatible versioned interpreter on the
+# offline build PATH. Only consider python3.N names and check the modules
+# required by this gate. Keep the selection for the remaining TOML checks.
+toml_python=(python3)
+select_versioned_python() {
+    local candidate
+    while IFS= read -r candidate; do
+        [[ $candidate =~ ^python3\.[0-9]+$ ]] || continue
+        if "$candidate" -c "$1" >/dev/null 2>&1; then
+            toml_python=("$candidate")
+            return 0
+        fi
+    done < <(compgen -c python3. | LC_ALL=C sort -ru)
+    return 1
+}
+
 # Fixture/non-release workspaces have no release workflow. In this repository,
 # manifest and gate changes must pass the same publish check as release CI.
 if [ -f .github/workflows/release.yml ] && printf '%s\n' "$_changed" | grep -Eq '(^|/)Cargo\.toml$|^\.github/workflows/(release|ci)\.yml$|^scripts/(check|test)_publish_order\.py$|^\.githooks/pre-push$'; then
     echo "[pre-push] checking release matrix coverage and dependency order..."
-    publish_python=(python3)
     if ! python3 -c 'import tomllib, yaml' 2>/dev/null; then
         # The governed build exports CARGO_NET_OFFLINE. Reuse available packages
         # and interpreters there, and ignore unrelated parent project settings.
-        publish_python=(uv run --quiet --no-project --python '>=3.11' --with pyyaml)
+        toml_python=(uv run --quiet --no-project --python '>=3.11' --with pyyaml)
         if [ "${CARGO_NET_OFFLINE:-}" = true ]; then
-            publish_python+=(--offline --no-config)
-            if ! command -v uv >/dev/null 2>&1 || ! "${publish_python[@]}" python -c 'import tomllib, yaml'; then
-                echo "[pre-push] Offline release checks need Python 3.11+ with PyYAML on the build PATH." >&2
-                echo "[pre-push] Admit a self-contained toolchain with newt toolchain admit <toolchain-dir>, verify its bin/python3 imports tomllib and yaml, then restart the session." >&2
-                exit 1
-            fi
+            toml_python+=(--offline --no-config)
         elif ! command -v uv >/dev/null 2>&1; then
             echo "[pre-push] Release checks require Python 3.11+ with PyYAML, or uv on PATH." >&2
             exit 1
         fi
-        publish_python+=(python)
+        toml_python+=(python)
+        if [ "${CARGO_NET_OFFLINE:-}" = true ] &&
+            ! "${toml_python[@]}" -c 'import tomllib, yaml' 2>/dev/null &&
+            ! select_versioned_python 'import tomllib, yaml'; then
+            echo "[pre-push] Offline release checks need Python 3.11+ with PyYAML on the build PATH." >&2
+            echo "[pre-push] Admit a self-contained toolchain with newt toolchain admit <toolchain-dir>, verify its bin/python3 imports tomllib and yaml, then restart the session." >&2
+            exit 1
+        fi
     fi
-    "${publish_python[@]}" scripts/test_publish_order.py
+    "${toml_python[@]}" scripts/test_publish_order.py
     (
         set -o pipefail
-        cargo metadata --no-deps --format-version 1 | "${publish_python[@]}" scripts/check_publish_order.py -
+        cargo metadata --no-deps --format-version 1 | "${toml_python[@]}" scripts/check_publish_order.py -
     )
 fi
 
@@ -583,7 +600,12 @@ just docs-check
 # Skipped in fixture workspaces that carry no registry.
 if [ -f spec/lint-behavior-map.py ] && printf '%s\n' "$_changed" | grep -Eq '\.rs$|^spec/behavior-map\.toml$'; then
     echo "[pre-push] running python3 spec/lint-behavior-map.py..."
-    python3 spec/lint-behavior-map.py
+    if [ "${CARGO_NET_OFFLINE:-}" = true ] && [ "${toml_python[0]}" = python3 ] &&
+        ! python3 -c 'import tomllib' 2>/dev/null && ! select_versioned_python 'import tomllib'; then
+        echo "[pre-push] Offline registry checks need Python 3.11+ with tomllib on the build PATH." >&2
+        exit 1
+    fi
+    "${toml_python[@]}" spec/lint-behavior-map.py
 fi
 
 echo "[pre-push] running cargo fmt --all -- --check..."

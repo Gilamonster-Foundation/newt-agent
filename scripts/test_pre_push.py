@@ -244,13 +244,36 @@ class PrePushTests(unittest.TestCase):
                 self.assertNotIn("newt toolchain admit", result.stderr)
                 self.assertEqual(calls, [], "release refusal must precede expensive build gates")
 
+    def test_offline_publish_check_can_use_a_versioned_python_on_a_cold_cache(self):
+        """Ground fallback selection in the real matrix checker and hook.
+        A usable local Python must reject a missing crate and let a complete
+        matrix reach every subsequent gate without a download."""
+        base, local, workflow = self.release_matrix_omission()
+        self.env["CARGO_NET_OFFLINE"] = "true"
+        setup = (
+            'python3() { [ "$2" = "import tomllib, yaml" ] && return 1; command python3 "$@"; }\n'
+            'uv() { return 1; }\n'
+            'compgen() { printf "%s\\n" python3.14-config python3.14; }\n'
+            'python3.14() { command python3 "$@"; }\n'
+            "export -f python3 uv compgen python3.14"
+        )
+        result, calls = self.hook(local, base, setup)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("crate-c' is publishable but missing", result.stdout)
+        self.assertEqual(calls, [])
+        local = self.commit(".github/workflows/release.yml", workflow.replace("crate-b]", "crate-b, crate-c]"))
+        result, calls = self.hook(local, base, setup)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, CODE_GATE)
+
     def test_offline_publish_check_names_missing_runtime_on_cold_cache(self):
         base, local, _ = self.release_matrix_omission()
         self.env["CARGO_NET_OFFLINE"] = "true"
         setup = (
             'python3() { [ "$2" = "import tomllib, yaml" ] && return 1; command python3 "$@"; }\n'
             'uv() { printf "%s\\n" "$*" >> "$PRE_PUSH_TEST_LOG.uv"; return 1; }\n'
-            "export -f python3 uv"
+            'compgen() { printf "%s\\n" python3.14-config; }\n'
+            "export -f python3 uv compgen"
         )
         result, calls = self.hook(local, base, setup)
         self.assertNotEqual(result.returncode, 0)
@@ -436,6 +459,23 @@ class PrePushTests(unittest.TestCase):
         result, calls = self.hook(self.git("rev-parse", "HEAD"), base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("running python3 spec/lint-behavior-map.py", result.stdout)
+
+    def test_offline_registry_uses_a_local_python_with_tomllib(self):
+        """A Rust-only push still runs the real registry linter when the
+        default interpreter is too old, without needing the YAML package."""
+        base = self.registry_fixture()
+        local = self.commit("src/a.rs", "pub fn thing() { let _ = 1; }\n")
+        self.env["CARGO_NET_OFFLINE"] = "true"
+        setup = (
+            'python3() { case "$*" in *tomllib*|*lint-behavior-map.py*) return 1;; esac; command python3 "$@"; }\n'
+            'compgen() { echo python3.14; }\n'
+            'python3.14() { case "$*" in *yaml*) return 1;; esac; command python3 "$@"; }\n'
+            "export -f python3 compgen python3.14"
+        )
+        result, calls = self.hook(local, base, setup)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 contracts OK", result.stdout)
+        self.assertEqual(calls, CODE_GATE)
 
     def test_uncommitted_repair_cannot_greenlight_the_pushed_commit(self):
         """#3464: the hook accepted a bad commit because its repair existed only in the checkout."""
