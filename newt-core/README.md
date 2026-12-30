@@ -36,6 +36,12 @@ Pending-action matching keeps whole-reply similarity for paraphrases and boosts
 prototype recall only when its configured opening phrase occurs in the reply.
 This reduces false narration warnings from shared nouns in completed reports.
 
+Newt also checks for a short cycle of repeated promises to call a built-in
+tool. It can stop a Chat Completions stream early and retry within the
+existing recovery budget. The saved transcript remains available on resume.
+The broader [generation repetition limit](../docs/design/context-window-admission.md#generation-bounds-2782)
+is opt-in.
+
 Saved plans and workflow reminders guide execution; newer operator instructions
 can correct the plan or request a stop or report-only response. Recovery guidance
 allows an exact permission request when the operator has not declined it and a

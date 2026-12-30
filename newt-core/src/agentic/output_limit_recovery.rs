@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 const NOTE: &str = "[loop-guidance] [harness] your last reply was cut off at the output limit; nothing ran. Make the change in smaller steps: use write_file with copy_from for large moves, or several edit_file calls.";
 const CONTINUE: &str = "[loop-guidance] [harness] your last reply was cut off at the output limit; continue exactly where it stopped, without repeating what you already wrote.";
+const REPEATED: &str = "[loop-guidance] [harness] Your last reply repeated a promise to call a tool. No call from that reply ran. Follow the current request. If an action is still needed and authorized, send one complete tool call. Otherwise give the result or the blocker.";
 
 /// Ephemeral turn-local allowance; successful tool rounds renew it. Recovery
 /// requests do not consume the separate tool-round allowance.
@@ -23,6 +24,30 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    /// A stream stopped early and a capped reply share one recovery budget.
+    /// Continuing a loop verbatim would seed the next generation with it.
+    pub fn retry_narration(
+        &mut self,
+        messages: &mut Vec<Value>,
+        harness: Option<&super::smart_harness::SmartHarness>,
+    ) -> anyhow::Result<bool> {
+        if self.consecutive >= 2 {
+            return Ok(false);
+        }
+        self.prefix.clear();
+        messages.retain(|m| !(m["role"] == "user" && m["content"] == REPEATED));
+        super::smart_harness::push_tool_message(
+            messages,
+            json!({"role":"user", "content":REPEATED}),
+            harness,
+            true,
+            "output_limit_recovery",
+        )?;
+        self.consecutive += 1;
+        self.skipped_rounds += 1;
+        Ok(true)
+    }
+
     /// Decide whether a capped reply is repaired in-turn. `partial` is its
     /// visible prose, `base` the cap the wire would send without recovery
     /// (`None` when it sends none) and `ceiling` the most it may send.
@@ -39,6 +64,9 @@ impl Recovery {
         // continue, and #2824 keeps that stop for the operator.
         if self.consecutive >= 2 || (!has_tool && partial.is_empty()) {
             return Ok(false);
+        }
+        if !has_tool && super::generation_repetition::tool_loop(partial.as_bytes()) {
+            return self.retry_narration(messages, harness);
         }
         let raised = self.allowance(base).and_then(|cap| next_cap(cap, ceiling));
         // #2907 P2 1: the recomputed headroom bounds the cap actually SENT,

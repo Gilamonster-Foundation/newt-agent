@@ -111,6 +111,9 @@ pub(super) fn output_limit_notice(
     text: String,
     usage: Option<crate::TokenUsage>,
 ) -> super::FinalReply {
+    if super::generation_repetition::tool_loop(text.as_bytes()) {
+        return super::FinalReply::harness(Stopped::ToolNarration.to_string());
+    }
     let count = usage.map_or_else(
         || "token usage unavailable".to_string(),
         |usage| format!("{} generated tokens", usage.output_tokens),
@@ -123,18 +126,17 @@ pub(super) fn output_limit_notice(
 #[derive(Clone, Copy)]
 struct Deadline(tokio::time::Instant);
 
-#[derive(Debug)]
-pub(super) struct Stopped(String);
-impl std::fmt::Display for Stopped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Stopped {
+    #[error("{0}")]
+    Limit(String),
+    #[error("Stopped repeated tool narration. No calls from this reply ran.")]
+    ToolNarration,
 }
-impl std::error::Error for Stopped {}
 
 fn stopped(reason: &str, bytes: usize, class: ErrorClass) -> anyhow::Error {
     let message = format!("model generation stopped: {reason}; received {bytes} response bytes");
-    anyhow::Error::new(Stopped(message.clone())).context(DispatchError::new(class, message))
+    anyhow::Error::new(Stopped::Limit(message.clone())).context(DispatchError::new(class, message))
 }
 
 /// Start the clock at the actual send, including headers, not after first output.
@@ -222,6 +224,10 @@ async fn read_bounded(
     });
     match tokio::time::timeout_at(deadline.0, read).await {
         Ok(Ok(error)) => Ok(error),
+        Ok(Err(error)) if error.is::<Stopped>() => {
+            let message = error.to_string();
+            Err(error.context(DispatchError::new(ErrorClass::Model, message)))
+        }
         Ok(Err(_)) => Err(stopped(
             "repeated generation loop detected",
             bytes.len(),

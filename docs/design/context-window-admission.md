@@ -215,7 +215,7 @@ also have independent output and total-duration limits:
 - `NEWT_GENERATION_REPEAT_LIMIT` is **off by default**. Set an integer of at
   least 2 (for example, 8) to opt in to stopping a Chat SSE stream whose text
   suffix repeats a 64–256-byte block that many times. Unset, invalid, 0 and 1
-  settings leave detection disabled.
+  settings leave this general heuristic disabled.
   Content and reasoning deltas count; SSE scaffolding and tool arguments do not.
   This heuristic can stop intentionally repetitive output; enable it only when
   that tradeoff is acceptable. The output cap and total deadline remain the hard
@@ -230,7 +230,7 @@ See the [OpenAI token-counting guide](https://developers.openai.com/api/docs/gui
 and [llama.cpp server schema](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-schema.cpp),
 where both Chat field names alias `n_predict`.
 
-A duration/repetition stop drops the response and fails that attempt without
+A deadline or explicit repetition limit drops the response and fails that attempt without
 an automatic transport retry. Received bytes remain in the existing observation;
 reported usage is retained. The notice gives the reported output-token count
 when present, otherwise says the count is unavailable rather than treating bytes
@@ -251,8 +251,22 @@ two consecutive recoveries are allowed; a completed tool round with a successful
 result renews that allowance. Recovery requests preserve the tool-round budget, retain accumulated
 usage, and still pass ordinary cancellation and request-admission checks.
 
-After the allowance is exhausted, or for a prose-only truncation or a
-tools-disabled summary, Newt retains visible partial prose and reported usage
+For ordinary truncated prose, Newt asks for a continuation and joins the
+pieces. One exception is a repeating promise to call a tool. With the
+general heuristic off, Newt watches visible Chat Completions text for eight
+identical 64–256 byte blocks containing a standalone promise to call a
+built-in tool. A code fence or the start of a native tool call disables
+this early stop for the stream. Separate reasoning fields and tool
+arguments are excluded.
+
+An interrupted stream or a capped reply with that pattern gets a fresh
+request within the same two-retry allowance. The request omits the loop.
+A complete reply with the same pattern and no tool call uses the bounded
+empty-answer recovery. On resume, the model skips affected assistant
+messages. The stored transcript stays intact.
+
+After the allowance is exhausted or for a tools-disabled summary, Newt
+reports the stop and keeps reported usage. It keeps ordinary partial prose
 with an explicit harness truncation notice. The primary turn is marked failed,
 not completed. Endpoint reasoning-continuation declarations and the legacy
 `overflow_retry` preference do not override this bound. The operator may then

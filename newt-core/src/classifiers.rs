@@ -212,14 +212,17 @@ impl NudgeClassifier {
         }
     }
 
-    /// Match only a whole non-answer; never apply narration similarity here.
+    /// Match a whole non-answer or a cyclic tool promise, never fuzzy similarity.
     pub(crate) fn empty_reply_nudge(&self, text: &str) -> Option<&str> {
         static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"\p{P}+$").expect("valid trailing punctuation regex")
         });
         let normalize = |s: &str| PUNCTUATION.replace(s.trim(), "").trim_end().to_lowercase();
-        let text = normalize(text);
         let class = self.cfg.classes.get("empty_reply")?;
+        if crate::agentic::generation_repetition::tool_loop(text.as_bytes()) {
+            return Some(&class.nudge);
+        }
+        let text = normalize(text);
         (!text.is_empty() && class.matchers.iter().any(|p| normalize(p) == text))
             .then_some(class.nudge.as_str())
     }
