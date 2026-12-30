@@ -1650,6 +1650,8 @@ async fn run_chat_turn(
         // turn (that is `cancel`, checked immediately above).
         if drain_steering_into(steering, &mut messages, color) > 0 {
             workflow_runtime.note_operator_steering();
+            // The operator may have changed files the harness did not see change.
+            repeat_calls.release_search_memos();
         }
         if round > 0 {
             // Brief separator between rounds so user can follow the flow.
@@ -3882,8 +3884,8 @@ fn first_line(s: &str) -> String {
 /// Keyed by `(name, canonical args)`, it short-circuits selected exact repeats
 /// with steering instead of re-executing them. The classifier sees every call
 /// outcome, but most successes deliberately stay repeatable; only failures,
-/// success-shaped no-results, successful `web_fetch`, and successful read-only
-/// shell probes are memoized. Failure counts remain available for end-of-run
+/// success-shaped no-results, successful `web_fetch`, successful directory
+/// searches and successful read-only shell probes are memoized. Failure counts remain available for end-of-run
 /// diagnosis, but failures with different arguments do not establish that a
 /// whole tool is unavailable. A successful workspace repair releases failure
 /// memos so the same command can check the corrected state.
@@ -3909,6 +3911,18 @@ enum RepeatMemo {
     /// Procedural content is still in context. Reuse succeeds cheaply; unlike
     /// persistent outcome evidence, compaction/workspace changes release it.
     SkillRead,
+    /// #3677: a successful `grep` or `find`, which can walk a whole workspace.
+    /// The result is still in context, so an exact repeat is answered without
+    /// a second walk. Released by anything that may have changed what the
+    /// search would find or may read: a call that may write (even a failed
+    /// one), a grant, a different root or read scope, operator steering, and
+    /// compaction.
+    SearchObserved {
+        /// The search stopped at its result cap.
+        capped: bool,
+        workspace: String,
+        fs_read: newt_policy::caveats::Scope<String>,
+    },
     /// #2555/#2637: a successful, argument-bare `read_file` (no explicit
     /// `offset`/`limit`) — the shape that loops when a weak model re-pages
     /// the same file. Per the harness-design doctrine this NEVER refuses the
@@ -4131,7 +4145,9 @@ impl RepeatCallGuard {
             // memo silently (content unchanged) or drops it and lets a real
             // read run (content changed / freshness unprovable) — this arm is
             // unreachable in practice, kept only so the match stays exhaustive.
-            RepeatMemo::ReadRange { .. } | RepeatMemo::SkillRead => return None,
+            RepeatMemo::ReadRange { .. }
+            | RepeatMemo::SkillRead
+            | RepeatMemo::SearchObserved { .. } => return None,
         };
         // disclosure-gate-live-path (#5): the steer is a SYNTHETIC model-ingress
         // message re-injected as a `{"role":"tool"}` turn, bypassing the
@@ -4302,6 +4318,27 @@ impl RepeatCallGuard {
                 .unwrap_or("");
             return Some(format!("Skill `{skill}` is loaded in the current context."));
         }
+        if let Some(RepeatMemo::SearchObserved {
+            capped,
+            workspace,
+            fs_read,
+        }) = self.repeat_memos.get(&Self::key(name, args))
+        {
+            if workspace == read_scope.workspace && *fs_read == read_scope.caveats.fs_read {
+                let next = if *capped {
+                    " It stopped at its result limit, so matches elsewhere were not shown. \
+                     Search again with a narrower `path` or a more specific pattern."
+                } else {
+                    " Change the arguments to search for something else."
+                };
+                return Some(format!(
+                    "Not searched again: this exact `{name}` call already ran and no change \
+                     has been seen since. Use its earlier result.{next}"
+                ));
+            }
+            self.repeat_memos.remove(&Self::key(name, args));
+            return None;
+        }
         let path = Self::bare_read_file_path(name, args)?;
         let key = Self::key(name, args);
         let Some(RepeatMemo::ReadRange {
@@ -4330,12 +4367,16 @@ impl RepeatCallGuard {
         result: &str,
         execution: Option<crate::ExecOutcome>,
         // #2637 review P1: no longer used to mint the `ReadRange` content id
-        // (that now hashes `result` directly — see `classify_repeat_memo`),
-        // kept so every call site still threads the confinement scope it
-        // would need if a future memo kind requires it.
-        _read_scope: ReadScope<'_>,
+        // (that now hashes `result` directly — see `classify_repeat_memo`).
+        // A search memo keeps the root and read scope it ran under.
+        read_scope: ReadScope<'_>,
     ) {
-        if tools::permission_grant_succeeded(name, args, ok, result, execution) {
+        let granted = tools::permission_grant_succeeded(name, args, ok, result, execution);
+        // A failed command can still have written, so `ok` does not matter here.
+        if granted || may_change_workspace(name, args) {
+            self.release_search_memos();
+        }
+        if granted {
             self.repeat_memos.retain(|_, memo| {
                 !matches!(
                     memo,
@@ -4371,9 +4412,38 @@ impl RepeatCallGuard {
         if !ok {
             *self.fails_by_tool.entry(name.to_string()).or_default() += 1;
         }
-        if let Some(memo) = Self::classify_repeat_memo(name, args, ok, result, execution) {
+        // Searching one file is cheap, and it may be a log another process is
+        // still writing, so only a directory walk is remembered.
+        let one_file = || {
+            args["path"].as_str().is_some_and(|path| {
+                std::path::Path::new(read_scope.workspace)
+                    .join(path)
+                    .is_file()
+            })
+        };
+        if ok && matches!(dispatched_tool_name(name), Some("grep" | "find")) && !one_file() {
+            // Both tools end a capped result with a bracketed or `…` notice.
+            // Hit lines start with a path.
+            let capped = result.lines().rev().take(2).any(|line| {
+                line.starts_with("[stopped at ") || line.starts_with("… (truncated at ")
+            });
+            self.repeat_memos.insert(
+                Self::key(name, args),
+                RepeatMemo::SearchObserved {
+                    capped,
+                    workspace: read_scope.workspace.to_string(),
+                    fs_read: read_scope.caveats.fs_read.clone(),
+                },
+            );
+        } else if let Some(memo) = Self::classify_repeat_memo(name, args, ok, result, execution) {
             self.repeat_memos.insert(Self::key(name, args), memo);
         }
+    }
+
+    /// #3677: the next identical search walks again.
+    fn release_search_memos(&mut self) {
+        self.repeat_memos
+            .retain(|_, memo| !matches!(memo, RepeatMemo::SearchObserved { .. }));
     }
 
     /// Total failed tool executions this run (across all tools) — a signal that
@@ -4389,6 +4459,7 @@ impl RepeatCallGuard {
     /// loop) — never on a rejected/no-op compaction attempt, which changed
     /// nothing the model could have already seen.
     fn release_read_memos(&mut self) {
+        self.release_search_memos();
         self.repeat_memos.retain(|_, memo| {
             !matches!(memo, RepeatMemo::ReadRange { .. } | RepeatMemo::SkillRead)
         });
@@ -7042,6 +7113,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         // turn (that is `cancel`, checked immediately above).
         if drain_steering_into(steering, &mut messages, color) > 0 {
             workflow_runtime.note_operator_steering();
+            // The operator may have changed files the harness did not see change.
+            repeat_calls.release_search_memos();
         }
         if round > 0 && color {
             execute!(
@@ -10196,6 +10269,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         // turn (that is `cancel`, checked immediately above).
         if drain_steering_into(steering, &mut messages, color) > 0 {
             workflow_runtime.note_operator_steering();
+            // The operator may have changed files the harness did not see change.
+            repeat_calls.release_search_memos();
         }
         if round > 0 && color {
             execute!(
@@ -13080,6 +13155,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         // turn (that is `cancel`, checked immediately above).
         if drain_steering_into(steering, &mut input, color) > 0 {
             workflow_runtime.note_operator_steering();
+            // The operator may have changed files the harness did not see change.
+            repeat_calls.release_search_memos();
         }
         // The drain precedes the gate: steering delivered now resets the brake.
         // U4b: the brake's gate runs EVERY round (see the chat arms).

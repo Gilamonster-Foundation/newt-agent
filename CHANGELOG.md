@@ -18,6 +18,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- An identical `grep` or `find` over a directory no longer walks it again while
+  nothing has changed. The model is pointed at the earlier result (#3677).
+
 ## [0.9.0] — 2026-12-29
 
 ### Approve one change and check the result
