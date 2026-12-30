@@ -85,6 +85,7 @@ fn show_server(server: &NewtDockService) {
     println!("  Paste a reachable address into Add agent on Android or use /dock client <address> in Newt.");
     println!("  In a second shell on this host, run `newt dock approve --pubkey <client-key> --label <name>`.");
     println!("  Compare all six words. Add --scope mirror-inject to allow prompts. /dock stop ends sharing.");
+    println!("  An approval stays valid for this machine's later shares until `newt dock revoke`.");
 }
 
 fn show_transcript(transcript: &DockTranscript, all: bool) {
@@ -124,6 +125,7 @@ impl Session<'_> {
 
     pub(super) fn stop_dock(&mut self) {
         if let Some(active) = self.tools.dock.take() {
+            let shared = matches!(active.link, Link::Server(_));
             let closed = match active.link {
                 Link::Server(server) => self.env.rt.block_on(server.close()),
                 Link::Client { bus, .. } => self.env.rt.block_on(bus.close()),
@@ -134,7 +136,33 @@ impl Session<'_> {
                     escaped_line(&error.to_string())
                 );
             }
+            if shared {
+                self.drop_shared_prompts(&active.conversation);
+            }
             crate::event_receipt::dock_switched("stop");
+        }
+    }
+
+    /// Whether this terminal is sharing the active conversation right now.
+    pub(super) fn shares_active_session(&self) -> bool {
+        self.tools.dock.as_ref().is_some_and(|dock| {
+            matches!(dock.link, Link::Server(_))
+                && dock.conversation == self.history.active_conversation_id
+        })
+    }
+
+    fn drop_shared_prompts(&self, conversation: &str) {
+        let Some(store) = self.history.conversation_store.as_ref() else {
+            return;
+        };
+        match store.reject_shared_prompts(conversation) {
+            Ok(0) => {}
+            Ok(n) => println!("Agent Mesh dropped {n} queued remote prompt(s)"),
+            // They still cannot run: `read_prompt` checks the share again.
+            Err(error) => println!(
+                "Agent Mesh could not clear queued prompts: {}",
+                escaped_line(&error.to_string())
+            ),
         }
     }
 
@@ -161,6 +189,8 @@ impl Session<'_> {
             .as_ref()
             .map(|p| p.name.as_str());
         store.ensure_claimed(id, "Shared session", persona)?;
+        // A share that ended in a crash never ran `stop_dock`.
+        self.drop_shared_prompts(id);
         let wake = self.tools.mcp.login_waker();
         let server = self.env.rt.block_on(NewtDockService::bind_session(
             &user,

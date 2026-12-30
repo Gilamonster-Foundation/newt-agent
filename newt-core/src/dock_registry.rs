@@ -38,6 +38,19 @@ pub fn exposure_disabled(root: &Path) -> bool {
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// Whether the peer `agent_fp` may send prompts to this machine right now: the
+/// exposure switch is on and its signed approval in `root`, re-read from disk,
+/// permits it.
+#[must_use]
+pub fn may_inject(root: &Path, agent_fp: &str) -> bool {
+    let (registry, _) =
+        load_docks_with_identity(&root.join("config.toml"), &root.join("identity.pem"));
+    !exposure_disabled(root)
+        && registry
+            .approved(agent_fp)
+            .is_some_and(|record| record.scope.allows_inject())
+}
+
 /// Return true only for an actual change, so the journal records a completed
 /// operation. Creating the marker never overwrites an existing file.
 ///

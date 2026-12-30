@@ -1,6 +1,21 @@
 //! Session status and diagnostics.
 use super::*;
 
+/// Flip the machine-wide dock switch. Disabling ends this terminal's own dock
+/// first, whatever happens to the marker: an operator who asked to disconnect
+/// must not stay connected because a file could not be written.
+fn switch_docking(
+    root: Option<&std::path::Path>,
+    disable: bool,
+    stop: impl FnOnce(),
+) -> std::io::Result<bool> {
+    if disable {
+        stop();
+    }
+    let root = root.ok_or_else(|| std::io::Error::other("no config directory"))?;
+    newt_core::dock_registry::set_exposure_disabled(root, disable)
+}
+
 impl Session<'_> {
     pub(super) fn diagnostics(&mut self, command: Command<'_>) -> CommandResult {
         if command.body == "doctor" {
@@ -137,26 +152,20 @@ impl Session<'_> {
         if command.body == "dock" || command.body.starts_with("dock ") {
             let sub = command.body.strip_prefix("dock").unwrap_or("").trim();
             let cfg_dir = newt_core::Config::user_config_dir();
-            use newt_core::dock_registry::{exposure_disabled, set_exposure_disabled};
+            use newt_core::dock_registry::exposure_disabled;
             match sub {
                 "disable" | "off" | "enable" | "on" => {
                     let disable = matches!(sub, "disable" | "off");
-                    let Some(root) = cfg_dir.as_deref() else {
-                        print_newt(
-                            "no config directory for docking",
-                            self.ui.color,
-                            self.ui.verbose,
-                        );
-                        return Ok(Some(Step::Prompt));
-                    };
-                    let notice = match set_exposure_disabled(root, disable) {
+                    let switched = switch_docking(cfg_dir.as_deref(), disable, || {
+                        #[cfg(feature = "mesh")]
+                        self.stop_dock();
+                    });
+                    let notice = match switched {
                         Ok(changed) => {
                             if changed {
                                 crate::event_receipt::dock_switched(sub);
                             }
                             if disable {
-                                #[cfg(feature = "mesh")]
-                                self.stop_dock();
                                 "remote docking DISABLED for this machine until `/dock enable`"
                             } else {
                                 "remote docking re-enabled for approved peers"
@@ -321,3 +330,25 @@ impl Session<'_> {
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+
+#[cfg(test)]
+mod tests {
+    use super::switch_docking;
+
+    /// Review of #3928: a failed marker write left the share running.
+    #[test]
+    fn disabling_stops_the_dock_even_when_the_marker_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        for root in [None, Some(missing.as_path())] {
+            let mut stopped = false;
+            assert!(switch_docking(root, true, || stopped = true).is_err());
+            assert!(stopped, "{root:?}");
+        }
+        let mut stopped = false;
+        assert!(switch_docking(Some(dir.path()), true, || stopped = true).unwrap());
+        assert!(stopped);
+        let enable = switch_docking(Some(dir.path()), false, || panic!("enable stops nothing"));
+        assert!(enable.unwrap());
+    }
+}

@@ -24,6 +24,8 @@ on:
   pull_request:
     paths:
       - "newt-mesh/**"
+      - "newt-identity/src/dock/**"
+      - "newt-identity/src/uplink.rs"
       - "newt-core/src/dock_registry.rs"
       - "newt-core/src/atomic_fs.rs"
       - ".github/workflows/dock-security-linux.yml"
@@ -31,6 +33,8 @@ on:
     branches: [main, "release/**"]
     paths:
       - "newt-mesh/**"
+      - "newt-identity/src/dock/**"
+      - "newt-identity/src/uplink.rs"
       - "newt-core/src/dock_registry.rs"
       - ".github/workflows/dock-security-linux.yml"
   workflow_dispatch: {}

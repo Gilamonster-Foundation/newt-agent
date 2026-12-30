@@ -202,6 +202,8 @@ pub fn dock_instance(state_dir: &Path) -> std::io::Result<String> {
 
 const DOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_LIMIT: usize = 30;
+/// The longest prompt a peer may queue.
+const PROMPT_LIMIT_BYTES: usize = 64 * 1024;
 
 /// A dock request from a hub to a peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +414,7 @@ pub fn hub_standing(state_dir: &Path, hub_fp: &str) -> HubStanding {
 /// Synchronous (SQLite); the async handler runs it on a blocking thread.
 fn handle_scoped(
     state_dir: &Path,
+    caller_agent_fp: &str,
     authz: Authz,
     req: DockRequest,
     session: Option<&str>,
@@ -511,10 +514,22 @@ fn handle_scoped(
                 Err(_) => DockReply::NotFound,
             },
         },
+        DockRequest::Inject { text, .. } if text.len() > PROMPT_LIMIT_BYTES => refused(&format!(
+            "the prompt is longer than {PROMPT_LIMIT_BYTES} bytes"
+        )),
         DockRequest::Inject { conv, text } => match resolve_ws(state_dir, &conv) {
             None => DockReply::NotFound,
             Some(ws) => {
-                match open(Path::new(&ws)).and_then(|s| s.inject_prompt(&conv, &text, None)) {
+                let sender = newt_core::DockSender {
+                    share: session.is_some(),
+                    agent_fp: authz.map(|_| caller_agent_fp.to_string()),
+                };
+                match open(Path::new(&ws)).and_then(|s| s.inject_dock_prompt(&conv, &text, &sender))
+                {
+                    Ok(newt_core::InjectOutcome::Full) => refused(&format!(
+                        "{} remote prompts already wait in this session",
+                        newt_core::DOCK_PENDING_LIMIT
+                    )),
                     Ok(_) => DockReply::Injected,
                     Err(e) => DockReply::Error(e.to_string()),
                 }
@@ -555,6 +570,7 @@ pub(crate) async fn serve_dock(
         let reply = match request {
             Ok(req) => handle_scoped(
                 &state_dir,
+                &caller_agent_fp,
                 authz,
                 req,
                 share.as_ref().map(|s| s.id.as_str()),
@@ -1185,7 +1201,7 @@ mod tests {
     const MI: Authz = Some(DockScope::MirrorInject);
 
     fn handle_dock(state_dir: &Path, authz: Authz, request: DockRequest) -> DockReply {
-        handle_scoped(state_dir, authz, request, None)
+        handle_scoped(state_dir, "caller", authz, request, None)
     }
 
     #[test]
@@ -1394,7 +1410,7 @@ mod tests {
         store.claim(&shared).unwrap();
         let other = store.create("Private", None).unwrap();
         store.append_turn(&other, "not shared", "secret").unwrap();
-        let handle = |request| handle_scoped(dir.path(), MI, request, Some(&shared));
+        let handle = |request| handle_scoped(dir.path(), "caller", MI, request, Some(&shared));
         let DockReply::Sessions(list) = handle(DockRequest::ListSessions) else {
             panic!("expected the selected session");
         };
@@ -1518,6 +1534,78 @@ mod tests {
             store.take_injected_prompt(&conv).unwrap().is_none(),
             "the refused inject must never reach the inbox"
         );
+    }
+
+    /// Review of #3928: the shared session's whole authorization path without a
+    /// bus, so it runs on every PR. The live test below grounds the transport.
+    #[tokio::test]
+    async fn a_shared_session_authorizes_every_request_against_its_own_registry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let user = UserKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = newt_core::ConversationStore::new(root, root, 100).unwrap();
+        let conv = store.create("Shared", None).unwrap();
+        store.claim(&conv).unwrap();
+        let key = [0x44u8; 32];
+        let fp = newt_core::dock_registry::agent_fingerprint_of_pubkey(&key);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let share = Arc::new(SessionShare {
+            id: conv.clone(),
+            wake: Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        });
+        let ask = |request| {
+            let weak = Some(Arc::downgrade(&share));
+            serve_dock(root.to_path_buf(), fp.clone(), Ok(request), weak)
+        };
+        let send = |text: String| {
+            ask(DockRequest::Inject {
+                conv: conv.clone(),
+                text,
+            })
+        };
+        let refused = |reply| matches!(DockError::unexpected(reply), DockError::Refused(_));
+
+        assert!(refused(ask(DockRequest::ListSessions).await), "unapproved");
+        approve_caller(&user, root, &key, DockScope::Mirror);
+        assert!(matches!(
+            ask(DockRequest::ListSessions).await,
+            DockReply::Sessions(_)
+        ));
+        assert!(refused(send("no".into()).await), "read only");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+
+        approve_caller(&user, root, &key, DockScope::MirrorInject);
+        assert!(refused(send("x".repeat(PROMPT_LIMIT_BYTES + 1)).await));
+        for _ in 0..newt_core::DOCK_PENDING_LIMIT {
+            assert!(matches!(send("go".into()).await, DockReply::Injected));
+        }
+        assert!(refused(send("one too many".into()).await), "capped");
+        assert_eq!(wakes.load(Ordering::SeqCst), newt_core::DOCK_PENDING_LIMIT);
+        let queued = store.take_injected_prompt(&conv).unwrap().unwrap();
+        assert_eq!(
+            queued.dock,
+            Some(newt_core::DockSender {
+                share: true,
+                agent_fp: Some(fp.clone()),
+            })
+        );
+
+        newt_core::dock_registry::revoke_dock_with_identity(
+            &root.join("config.toml"),
+            &root.join("identity.pem"),
+            &fp,
+        )
+        .unwrap();
+        assert!(refused(ask(DockRequest::ListSessions).await), "revoked");
+        approve_caller(&user, root, &key, DockScope::MirrorInject);
+        let ended = Some(Arc::downgrade(&share));
+        drop(share);
+        let reply = serve_dock(root.to_path_buf(), fp, Ok(DockRequest::ListSessions), ended);
+        assert!(matches!(reply.await, DockReply::NotFound), "share ended");
     }
 
     #[test]
