@@ -30,7 +30,7 @@ use std::sync::Arc;
 /// Spawn the default ACP worker over stdio.
 ///
 /// Discovers a local Ollama endpoint (per `LocalOllamaBackend::discover`)
-/// using the default model `llama3.1:8b` and runs the server until stdin
+/// using [`newt_core::Config::DEFAULT_OLLAMA_MODEL`] and runs the server until stdin
 /// closes.
 ///
 /// Identity is resolved from the default operator key path
@@ -265,8 +265,8 @@ async fn resolve_backend() -> anyhow::Result<Arc<dyn newt_inference::InferenceBa
     match resolved_backend {
         ResolvedBackend::Ready(backend) => Ok(backend),
         ResolvedBackend::DiscoverLocalOllama => {
-            let default_model =
-                std::env::var("NEWT_DEFAULT_MODEL").unwrap_or_else(|_| "llama3.1:8b".to_string());
+            let default_model = std::env::var("NEWT_DEFAULT_MODEL")
+                .unwrap_or_else(|_| newt_core::Config::DEFAULT_OLLAMA_MODEL.to_string());
             tracing::info!(
                 model = %default_model,
                 "worker: no configured backend selected — falling back to local Ollama discovery"
