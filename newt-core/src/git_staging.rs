@@ -1732,13 +1732,7 @@ mod tests {
         ctx_from(&scope(roots))
     }
 
-    /// `tempfile::tempdir()` honours the umask (0775 under umask 002); a
-    /// trust-checked fixture needs an owner-only directory.
-    pub(super) fn tempdir() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        dir
-    }
+    pub(super) use crate::test_guard::owner_only_tempdir as tempdir;
 
     fn chmod(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -1808,6 +1802,24 @@ mod tests {
     #[test]
     fn trust_check_positive_control_outside_write_roots_and_owner_only() {
         let dir = tempdir();
+        let target = owned_file(dir.path(), "git", 0o700);
+        assert_eq!(trust_check(&target, &ctx(&["/some/other/root"])), Ok(()));
+    }
+
+    /// #3695: with a group-writable `$TMPDIR`, every fixture below it was
+    /// refused and 56 tests failed on a host whose umask is 002.
+    #[test]
+    fn a_group_writable_tmpdir_does_not_reach_the_fixtures() {
+        let shared = tempdir();
+        chmod(shared.path(), 0o775);
+        let _lock = crate::process_env::lock();
+        let saved = std::env::var("TMPDIR").ok();
+        crate::process_env::set_var("TMPDIR", &shared.path().to_string_lossy());
+        let dir = tempdir();
+        match saved {
+            Some(saved) => crate::process_env::set_var("TMPDIR", &saved),
+            None => crate::process_env::remove_var("TMPDIR"),
+        }
         let target = owned_file(dir.path(), "git", 0o700);
         assert_eq!(trust_check(&target, &ctx(&["/some/other/root"])), Ok(()));
     }
@@ -2858,13 +2870,7 @@ mod real_process_tests {
         Scope::only(roots.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
-    /// `tempfile::tempdir()` honours the umask (0775 under umask 002); a
-    /// trust-checked fixture needs an owner-only directory.
-    fn tempdir() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        dir
-    }
+    use crate::test_guard::owner_only_tempdir as tempdir;
 
     /// Sets HOME/PATH for one test (lock held) and restores them on drop.
     struct TestEnv {

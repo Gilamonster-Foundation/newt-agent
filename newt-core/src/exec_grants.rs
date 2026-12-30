@@ -450,8 +450,7 @@ mod tests {
     /// but writable/relative lookup must never become a kernel exec grant.
     #[test]
     fn basename_grants_pin_only_trusted_dispatch_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let temp = crate::test_guard::owner_only_tempdir();
         let bin = temp.path().join("bin");
         let workspace = temp.path().join("workspace");
         std::fs::create_dir(&bin).unwrap();
