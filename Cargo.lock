@@ -4662,6 +4662,7 @@ dependencies = [
  "newt-inference",
  "newt-launch",
  "newt-mcp-client",
+ "newt-mcp-config",
  "newt-mcp-server",
  "newt-policy",
  "newt-router",
@@ -4788,9 +4789,11 @@ dependencies = [
  "newt-harness",
  "newt-interaction",
  "newt-mcp-config",
+ "newt-ocap",
  "newt-policy",
  "newt-router",
  "newt-skills",
+ "newt-tty",
  "newt-tuner",
  "newtui",
  "num-cmp",
@@ -5065,6 +5068,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "newt-ocap"
+version = "0.9.0"
+dependencies = [
+ "base64 0.22.1",
+]
+
+[[package]]
 name = "newt-policy"
 version = "0.9.0"
 dependencies = [
@@ -5143,6 +5153,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "newt-tty"
+version = "0.9.0"
+dependencies = [
+ "unicode-width 0.2.0",
+]
+
+[[package]]
 name = "newt-tui"
 version = "0.9.0"
 dependencies = [
@@ -5164,6 +5181,7 @@ dependencies = [
  "newt-inference",
  "newt-interaction",
  "newt-mcp-client",
+ "newt-mcp-config",
  "newt-policy",
  "newt-router",
  "newt-skills",

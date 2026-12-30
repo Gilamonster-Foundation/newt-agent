@@ -168,7 +168,7 @@ fn take_directory_lock(path: &Path) -> std::io::Result<std::fs::File> {
 fn storage_trust_message(hints: &[TrustHint]) -> String {
     let paths = hints
         .iter()
-        .map(|hint| newt_core::mcp::shell_quote_arg(&hint.path.to_string_lossy()))
+        .map(|hint| newt_mcp_config::mcp::shell_quote_arg(&hint.path.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ");
     format!(

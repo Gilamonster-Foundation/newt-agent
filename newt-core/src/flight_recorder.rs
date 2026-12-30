@@ -67,7 +67,7 @@ pub enum McpConnectOutcome {
 /// typed HTTP status the connection error carried, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConnectRecord {
-    pub transport: crate::mcp::TransportKind,
+    pub transport: newt_mcp_config::mcp::TransportKind,
     pub outcome: McpConnectOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn mcp_connect_outcomes_round_trip_and_are_never_policy_gaps_3037() {
         let rejected = McpConnectRecord {
-            transport: crate::mcp::TransportKind::Http,
+            transport: newt_mcp_config::mcp::TransportKind::Http,
             outcome: McpConnectOutcome::Rejected,
             http_status: Some(401),
         };

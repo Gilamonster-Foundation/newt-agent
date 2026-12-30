@@ -259,11 +259,11 @@ fn a_refreshable_expired_login_is_an_auth_path_and_a_rejected_one_is_not_3038() 
     assert_eq!(spent, AuthState::NeedsFlow);
 
     let entry = |name: &str| {
-        let mut entry: newt_core::mcp::McpServerEntry = toml::from_str(&format!(
+        let mut entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
             "name = '{name}'\ntype = 'http'\nurl = '{resource}'\n"
         ))
         .unwrap();
-        entry.trust = newt_core::mcp::McpTrust::Trusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
         entry
     };
     let states = [
@@ -275,7 +275,7 @@ fn a_refreshable_expired_login_is_an_auth_path_and_a_rejected_one_is_not_3038() 
         ("none", AuthState::Unregistered),
     ];
     let entries: Vec<_> = states.iter().map(|(name, _)| entry(name)).collect();
-    let warnings = newt_core::mcp::missing_auth_warnings(&entries, &|entry| {
+    let warnings = newt_mcp_config::mcp::missing_auth_warnings(&entries, &|entry| {
         states
             .iter()
             .any(|(name, state)| *name == entry.name && state.usable_without_login())
@@ -1174,11 +1174,11 @@ async fn rejected_bearer_is_selected_by_a_fresh_cli_reader_3028() {
 
     // Fresh process: no Mcp state, only the token directory.
     assert_eq!(state_of(temp.path(), name, &resource), AuthState::NeedsFlow);
-    let mut entry: newt_core::mcp::McpServerEntry = toml::from_str(&format!(
+    let mut entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
         "name = '{name}'\ntype = 'http'\nurl = '{resource}'\n"
     ))
     .unwrap();
-    entry.trust = newt_core::mcp::McpTrust::Trusted;
+    entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
     let targets = crate::auth_command::login_all_targets(&[entry], &|_| None, &|entry| {
         state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()) == AuthState::Valid
     });
@@ -1312,11 +1312,11 @@ async fn a_refreshed_bearer_refused_again_is_selected_by_a_fresh_reader_3028() {
     assert!(result.is_err(), "no second retry");
 
     assert_eq!(state_of(temp.path(), name, &resource), AuthState::NeedsFlow);
-    let mut entry: newt_core::mcp::McpServerEntry = toml::from_str(&format!(
+    let mut entry: newt_mcp_config::mcp::McpServerEntry = toml::from_str(&format!(
         "name = '{name}'\ntype = 'http'\nurl = '{resource}'\n"
     ))
     .unwrap();
-    entry.trust = newt_core::mcp::McpTrust::Trusted;
+    entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
     let targets = crate::auth_command::login_all_targets(&[entry], &|_| None, &|entry| {
         state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()) == AuthState::Valid
     });

@@ -64,12 +64,9 @@ fn refuse(reason: &'static str) -> FailClosed {
 fn verify_registered(value: &SecretString) -> Result<(), FailClosed> {
     require(verify_disclosure_gate())?;
     let registered = SESSION_DISCLOSURE.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|filter| {
-            filter
-                .secrets
-                .iter()
-                .any(|secret| secret == value.expose_secret())
-        })
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|filter| filter.has_secret(value.expose_secret()))
     });
     if !registered {
         return Err(FailClosed {

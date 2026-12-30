@@ -86,6 +86,7 @@ pub mod interaction_surface;
 // `crate::markup::spans`, not merely a lint. The wyvern tier falls back to
 // `markup::plain`, which stays unconditional for exactly this reason.
 pub mod ambient_shell;
+pub mod approve;
 #[cfg(feature = "markdown")]
 pub mod interaction_view;
 pub mod kit;
@@ -95,16 +96,6 @@ pub mod lifecycle;
 /// Generic agent lifecycle events — the seam integrations subscribe to.
 pub mod loop_watch;
 pub mod markup;
-pub mod session_generation;
-/// MCP config surface — moved to the `newt-mcp-config` crate; re-exported
-/// here so existing `newt_core::mcp::*` consumers keep compiling. The three
-/// modules are re-exported individually (not the crate alias) because
-/// `newt-mcp-config`'s lib.rs glob-re-exports `mcp::*`, which would collide
-/// with a crate-level `pub use newt_mcp_config as mcp;`.
-pub use newt_mcp_config::mcp;
-pub use newt_mcp_config::mcp_catalog;
-pub use newt_mcp_config::mcp_probe;
-pub mod approve;
 pub mod memory;
 pub mod meter;
 pub mod metrics;
@@ -150,6 +141,7 @@ pub mod psyche_import;
 pub mod reasoning;
 mod redact;
 pub mod runbook_setup;
+pub mod session_generation;
 pub use redact::redact_secrets;
 pub mod project_caveats;
 pub mod responses_wire;

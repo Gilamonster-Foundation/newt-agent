@@ -39,14 +39,14 @@ impl LoginGrants {
 /// credential-reference header of any name (those own their auth) and no
 /// usable saved OAuth login.
 pub(crate) fn login_all_targets(
-    entries: &[newt_core::mcp::McpServerEntry],
+    entries: &[newt_mcp_config::mcp::McpServerEntry],
     env_lookup: &dyn Fn(&str) -> Option<String>,
-    saved_oauth_valid: &dyn Fn(&newt_core::mcp::McpServerEntry) -> bool,
-) -> Vec<newt_core::mcp::McpServerEntry> {
+    saved_oauth_valid: &dyn Fn(&newt_mcp_config::mcp::McpServerEntry) -> bool,
+) -> Vec<newt_mcp_config::mcp::McpServerEntry> {
     entries
         .iter()
         .filter(|entry| {
-            entry.transport == newt_core::mcp::TransportKind::Http
+            entry.transport == newt_mcp_config::mcp::TransportKind::Http
                 && entry.url.is_some()
                 && !mcp::has_configured_authorization_header(entry)
                 && !mcp::has_credential_reference_header(entry)
@@ -62,8 +62,8 @@ pub(crate) fn login_all_targets(
 /// logins that already finished stay saved. An error when any login failed or
 /// the run stopped, so `newt auth --all` exits non-zero.
 pub(crate) fn login_all(
-    targets: &[newt_core::mcp::McpServerEntry],
-    mut login: impl FnMut(&newt_core::mcp::McpServerEntry) -> Result<(), String>,
+    targets: &[newt_mcp_config::mcp::McpServerEntry],
+    mut login: impl FnMut(&newt_mcp_config::mcp::McpServerEntry) -> Result<(), String>,
     stop: &dyn Fn() -> bool,
     out: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
@@ -186,13 +186,13 @@ pub(crate) fn login_batch<T>(
 /// Saving the credential and using it are separate outcomes (#2914).
 /// Connect to this registration alone and drop the catalog after checking it.
 async fn finish_login(
-    entry: &newt_core::mcp::McpServerEntry,
+    entry: &newt_mcp_config::mcp::McpServerEntry,
     grants: &LoginGrants,
     login: impl std::future::Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
     login.await?;
     anyhow::ensure!(
-        entry.transport == newt_core::mcp::TransportKind::Http,
+        entry.transport == newt_mcp_config::mcp::TransportKind::Http,
         "OAuth requires an HTTP registration"
     );
     let count = Mcp::empty()
@@ -208,12 +208,12 @@ async fn finish_login(
 
 /// The single-server OAuth login `newt auth <server>` runs; `--all` loops it.
 fn login_one(
-    entry: &newt_core::mcp::McpServerEntry,
+    entry: &newt_mcp_config::mcp::McpServerEntry,
     grants: &LoginGrants,
     show_url: bool,
 ) -> anyhow::Result<()> {
     let name = entry.name.as_str();
-    newt_core::mcp::admit(entry).map_err(|denied| {
+    newt_mcp_config::mcp::admit(entry).map_err(|denied| {
         anyhow::anyhow!(
             "Server `{name}` is not admitted for authentication: {denied}. Import/approve it before running OAuth."
         )
@@ -257,9 +257,9 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
     let resolved = crate::migration_notices::read(|report| newt_core::Config::resolve(report))
         .map_err(|error| anyhow::anyhow!("failed to resolve Newt configuration: {error}"))?;
     let grants = LoginGrants::from_config(&resolved, &workspace);
-    let cfg_servers: Vec<newt_core::mcp::McpServerEntry> = resolved.mcp_servers;
+    let cfg_servers: Vec<newt_mcp_config::mcp::McpServerEntry> = resolved.mcp_servers;
     let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
-    let entries = newt_core::mcp::discover(
+    let entries = newt_mcp_config::mcp::discover(
         &cfg_servers,
         mcp_toml.as_deref(),
         home.as_deref(),
@@ -267,9 +267,9 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
     );
 
     // Collect HTTP-transport servers (the only ones that use OAuth).
-    let http_servers: Vec<newt_core::mcp::McpServerEntry> = entries
+    let http_servers: Vec<newt_mcp_config::mcp::McpServerEntry> = entries
         .into_iter()
-        .filter(|e| e.transport == newt_core::mcp::TransportKind::Http)
+        .filter(|e| e.transport == newt_mcp_config::mcp::TransportKind::Http)
         .filter(|e| e.url.is_some())
         .collect();
 
@@ -299,7 +299,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
                     &crate::mcp::saved_oauth_valid,
                 ) {
                     McpReadiness::NotAdmitted => {
-                        let denied = newt_core::mcp::admit(entry)
+                        let denied = newt_mcp_config::mcp::admit(entry)
                             .expect_err("classified NotAdmitted implies admission denied");
                         println!("  !  {:<30}  not admitted: {denied}", entry.name);
                         continue;
@@ -354,13 +354,13 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
 
 /// An admitted HTTP server entry with no credential, for tests of the login paths.
 #[cfg(test)]
-pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
-    newt_core::mcp::McpServerEntry {
+pub(crate) fn test_http_entry(name: &str) -> newt_mcp_config::mcp::McpServerEntry {
+    newt_mcp_config::mcp::McpServerEntry {
         enabled: true,
         model_access: false,
         suppress_import: false,
         name: name.into(),
-        transport: newt_core::mcp::TransportKind::Http,
+        transport: newt_mcp_config::mcp::TransportKind::Http,
         command: None,
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
@@ -373,7 +373,7 @@ pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     }
 }
@@ -510,12 +510,12 @@ mod tests {
         let mut env_header = http("env-header");
         env_header.headers.insert(
             "Authorization".into(),
-            newt_core::mcp::SecretValue::Literal("Bearer ${TOKEN}".into()),
+            newt_mcp_config::mcp::SecretValue::Literal("Bearer ${TOKEN}".into()),
         );
         let mut disabled = http("disabled");
         disabled.enabled = false;
         let mut stdio = http("stdio");
-        stdio.transport = newt_core::mcp::TransportKind::Stdio;
+        stdio.transport = newt_mcp_config::mcp::TransportKind::Stdio;
         stdio.url = None;
         let entries = vec![
             http("needs-a"),
@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn login_all_skips_servers_with_any_credential_reference_header_3028() {
         use newt_core::agent_identity::SecretRef;
-        use newt_core::mcp::SecretValue;
+        use newt_mcp_config::mcp::SecretValue;
         let with_header = |name: &str, header: &str, value: SecretValue| {
             let mut entry = http(name);
             entry.headers.insert(header.into(), value);
@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn login_one_refuses_a_project_entry_that_names_an_oauth_approval_3489() {
         let mut entry = http("project");
-        entry.trust = newt_core::mcp::McpTrust::Untrusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
         entry.oauth_resource = Some("https://resource.example.test/mcp".into());
         entry.oauth_callback_path = Some("/callback".into());
         let policy =
@@ -711,8 +711,8 @@ mod tests {
         );
         // Control: the same entry from newt's own configuration passes the
         // gate, so the refusal above is the trust marker and nothing else.
-        entry.trust = newt_core::mcp::McpTrust::Trusted;
-        assert!(newt_core::mcp::admit(&entry).is_ok());
+        entry.trust = newt_mcp_config::mcp::McpTrust::Trusted;
+        assert!(newt_mcp_config::mcp::admit(&entry).is_ok());
     }
 }
 

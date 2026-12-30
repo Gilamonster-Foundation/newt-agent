@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine;
 
 fn b64(s: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(s.as_bytes())

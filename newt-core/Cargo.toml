@@ -126,6 +126,17 @@ async-trait.workspace = true
 # dev-only in effect, declared here because [dev-dependencies] inherits this
 # section's features (#MCP Refactor).
 newt-mcp-config = { workspace = true, features = ["test-support"] }
+# Step 9.7: the pure terminal-line primitives (width/caps/frames) live in
+# `newt-tty`; `newt_core::tty` re-exports them so existing call sites keep
+# working. Everything else in `tty` (arbiter, spinner, modal, widgets,
+# theming, raw mode) stays here as the runtime adapter layer.
+newt-tty.workspace = true
+# Step 9.7: the pure OCAP security primitives (verification types, b1
+# property set, disclosure filter, sod, guarantee/ceiling model) live in
+# `newt-ocap`; `newt_core::ocap` re-exports them so existing call sites keep
+# working. The runtime enforcement layer (live verifiers, TLS session
+# filter, broker) stays here.
+newt-ocap.workspace = true
 # Step 13.2: Diffy computes the observed delta; NewtUI owns its shared model
 # and Markdown projection. Core keeps terminal/renderer features disabled.
 diffy.workspace = true

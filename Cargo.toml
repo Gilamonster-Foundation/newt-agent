@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "newt-core",
+    "newt-tty",
+    "newt-ocap",
     "newt-policy",
     "newt-router",
     "newt-data",
@@ -45,6 +47,8 @@ members = [
 # (newt-flock/tests/default_build.rs asserts the split).
 default-members = [
     "newt-core",
+    "newt-tty",
+    "newt-ocap",
     "newt-policy",
     "newt-router",
     "newt-data",
@@ -428,6 +432,8 @@ agent-mesh-protocol = "0.7"
 
 # Internal crates — pinned with = for lock-step publishing
 newt-core         = { path = "newt-core",         version = "=0.9.0" }
+newt-tty          = { path = "newt-tty",          version = "=0.9.0" }
+newt-ocap         = { path = "newt-ocap",         version = "=0.9.0" }
 newt-policy       = { path = "newt-policy",       version = "=0.9.0" }
 newt-router       = { path = "newt-router",       version = "=0.9.0" }
 newt-data         = { path = "newt-data",         version = "=0.9.0" }

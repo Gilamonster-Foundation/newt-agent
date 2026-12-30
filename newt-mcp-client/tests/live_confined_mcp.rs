@@ -15,7 +15,7 @@
 //! ```
 //! Optional: `NEWT_UAT_MCP_ARGS="stdio"` (space-split), `NEWT_UAT_MCP_NAME=scrybe`.
 
-use newt_core::mcp::{McpServerEntry, TransportKind};
+use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 use newt_policy::caveats::Caveats;
 use std::collections::BTreeMap;
 
@@ -44,7 +44,7 @@ fn entry_from_env() -> Option<McpServerEntry> {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     })
 }
@@ -65,7 +65,7 @@ async fn confined_stdio_server_connects_lists_and_calls() {
     let caveats = Caveats::top();
 
     // step-1.1: connect through the admission gate (the test entry is trusted).
-    let admitted = newt_core::mcp::admit(&entry).expect("test entry is trusted → admitted");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("test entry is trusted → admitted");
     let mut connected = newt_mcp_client::connect_stdio(&admitted, &caveats)
         .await
         .expect("confined connect_stdio should spawn + initialize + list tools");

@@ -103,7 +103,7 @@ impl TrustHint {
         format!(
             "Fix: chmod {} {}  (current mode {:04o})",
             self.chmod_arg,
-            crate::mcp::shell_quote_arg(&self.path.to_string_lossy()),
+            newt_mcp_config::mcp::shell_quote_arg(&self.path.to_string_lossy()),
             self.mode
         )
     }

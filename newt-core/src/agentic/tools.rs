@@ -259,7 +259,7 @@ fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Val
     let words: Option<Vec<String>> = items.filter(|items| !items.is_empty()).and_then(|items| {
         items
             .iter()
-            .map(|item| item.as_str().map(crate::mcp::shell_quote_arg))
+            .map(|item| item.as_str().map(newt_mcp_config::mcp::shell_quote_arg))
             .collect()
     });
     if let Some(words) = words {

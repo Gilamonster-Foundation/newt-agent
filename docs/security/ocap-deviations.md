@@ -743,7 +743,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   network dial without an approval decision made *outside* the repository. An MCP server entry
   discovered from an untrusted origin (a cloned repo's `.mcp.json`, `~/.claude.json`, or a
   walked-up project `.newt/config.toml`, all stamped `McpTrust::Untrusted` by
-  `newt_core::mcp::discover`), or any entry with `enabled = false`, is refused **before** any
+  `newt_mcp_config::mcp::discover`), or any entry with `enabled = false`, is refused **before** any
   transport is constructed — never spawned, never dialled.
 - **Practical caveat (now):** there is no interactive "approve this untrusted server" path yet, so
   an untrusted MCP entry is *always* refused (fail-closed) rather than promotable to admitted. The
@@ -751,7 +751,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   `~/.newt/mcp.toml` the operator controls outside any cloned repo. This is the conservative end of
   the invariant (invariant #9: unsupported enforcement fails closed for untrusted origins), not a
   gap.
-- **Mechanism:** one gate, `newt_core::mcp::admit(&McpServerEntry) -> Result<AdmittedServer<'_>,
+- **Mechanism:** one gate, `newt_mcp_config::mcp::admit(&McpServerEntry) -> Result<AdmittedServer<'_>,
   AdmissionDenied>`, decides `enabled && Trusted` at a single site and returns a witness
   (`AdmittedServer`, private field — unconstructable except by a successful `admit`). The four
   public transport entry points — `newt_mcp_client::{connect_stdio, connect_http}` and both

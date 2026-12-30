@@ -16,7 +16,7 @@
 //!
 //! `list` is the *merged discovery view* — newt's own `[[mcp_servers]]` plus
 //! the Claude Code overlays (`~/.claude.json`, `./.mcp.json`) that
-//! [`newt_core::mcp::discover`] folds in at session start — with each row
+//! [`newt_mcp_config::mcp::discover`] folds in at session start — with each row
 //! attributed to its source. Unlike `discover`, an entry that can never
 //! connect (a stdio server with no `command`) is *shown* and flagged, not
 //! silently dropped: this is the management surface where you'd fix it.
@@ -31,11 +31,13 @@ use anyhow::{anyhow, bail, Context};
 use clap::Subcommand;
 use newt_core::atomic_fs::{LockGuard, ResolvedPath};
 use newt_core::config::{ArrayMergeStrategy, ResolvedConfig};
-use newt_core::mcp::{McpImportParseReport, McpServerEntry, McpTrust, SecretValue, TransportKind};
-use newt_core::mcp_catalog::{
+use newt_core::Config;
+use newt_mcp_config::mcp::{
+    McpImportParseReport, McpServerEntry, McpTrust, SecretValue, TransportKind,
+};
+use newt_mcp_config::mcp_catalog::{
     builtin_catalog, merge_catalog_layers, parse_catalog, McpCatalogEntry,
 };
-use newt_core::Config;
 use newt_tui::{classify_readiness, McpReadiness};
 
 const CLAUDE_IMPORT_COVERAGE: &str = "Claude import reads top-level mcpServers from ~/.claude.json \
@@ -317,7 +319,7 @@ pub(crate) fn print_next_steps(
             &newt_tui::saved_oauth_valid,
         ) {
             McpReadiness::NotAdmitted => {
-                let denied = newt_core::mcp::admit(entry)
+                let denied = newt_mcp_config::mcp::admit(entry)
                     .expect_err("classified NotAdmitted implies admission denied");
                 // Only an HTTP server has a credential to obtain afterwards.
                 let then = if matches!(entry.transport, TransportKind::Http) {
@@ -327,7 +329,7 @@ pub(crate) fn print_next_steps(
                 };
                 // A disabled server is turned back on; importing it again
                 // keeps a local `enabled = false` (#2915).
-                let fix = if denied == newt_core::mcp::AdmissionDenied::Disabled {
+                let fix = if denied == newt_mcp_config::mcp::AdmissionDenied::Disabled {
                     format!("enable it with `/mcp enable {}`", entry.name)
                 } else {
                     "import/approve it".to_string()
@@ -521,8 +523,8 @@ pub(crate) fn add_to_config(
     let text = read_config_text(destination.as_path())?;
     // The default `newt mcp remove` edits the owner, which may be another
     // file, so name the command for this one, and the copy newt uses (#2915).
-    let held = newt_core::mcp::parse_newt_mcp_toml_checked(&text).unwrap_or_default();
-    if let Some(index) = newt_core::mcp::effective_entry_index(&held, &entry.name) {
+    let held = newt_mcp_config::mcp::parse_newt_mcp_toml_checked(&text).unwrap_or_default();
+    if let Some(index) = newt_mcp_config::mcp::effective_entry_index(&held, &entry.name) {
         let (name, here) = (&entry.name, path.display());
         let remove = remove_from(&path, name);
         let owner = Config::mcp_server_owner_path(name)
@@ -580,8 +582,8 @@ fn write_back(destination: &ResolvedPath, text: &str) -> anyhow::Result<()> {
 fn remove_from(path: &Path, name: &str) -> String {
     format!(
         "`newt --config {} mcp remove {}`",
-        newt_core::mcp::shell_quote_arg(&path.to_string_lossy()),
-        newt_core::mcp::shell_quote_arg(name)
+        newt_mcp_config::mcp::shell_quote_arg(&path.to_string_lossy()),
+        newt_mcp_config::mcp::shell_quote_arg(name)
     )
 }
 
@@ -619,7 +621,7 @@ fn cross_file_refusal(
         (
             format!(
                 "Re-run it alone with --name {} and without --grant-net",
-                newt_core::mcp::shell_quote_arg(name)
+                newt_mcp_config::mcp::shell_quote_arg(name)
             ),
             " Keep --grant-net for the others, each imported by --name.",
         )
@@ -785,7 +787,7 @@ struct McpRow {
 }
 
 /// Fold the three sources into the deduped view, mirroring
-/// [`newt_core::mcp::discover`]'s precedence (newt > Claude user > Claude
+/// [`newt_mcp_config::mcp::discover`]'s precedence (newt > Claude user > Claude
 /// project). Like discover, only VALID entries claim a name — a later valid
 /// duplicate is shadowed, but an invalid entry never shadows the entry the
 /// session will actually connect. Invalid entries are always shown, flagged.
@@ -898,7 +900,7 @@ fn load_claude_json(path: &Path) -> Vec<McpServerEntry> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .map(|value| newt_core::mcp::parse_claude_mcp(&value))
+        .map(|value| newt_mcp_config::mcp::parse_claude_mcp(&value))
         .unwrap_or_default()
 }
 
@@ -912,7 +914,7 @@ fn load_newt_mcp_toml(path: &Path) -> anyhow::Result<Vec<McpServerEntry>> {
 }
 
 fn parse_mcp_config(text: &str, path: &Path) -> anyhow::Result<Vec<McpServerEntry>> {
-    newt_core::mcp::parse_newt_mcp_toml_checked(text)
+    newt_mcp_config::mcp::parse_newt_mcp_toml_checked(text)
         .map_err(|error| anyhow!("{}: {error}", path.display()))
 }
 
@@ -1062,11 +1064,11 @@ fn parse_import_entries(
             serde_json::from_str(text).map_err(|_| anyhow!("source is not valid Claude JSON"))?;
         Ok((
             ImportFormat::ClaudeJson,
-            newt_core::mcp::parse_claude_mcp_for_import(&value),
+            newt_mcp_config::mcp::parse_claude_mcp_for_import(&value),
         ))
     };
     let parse_codex = || -> anyhow::Result<_> {
-        newt_core::mcp::parse_codex_mcp_toml_for_import(text)
+        newt_mcp_config::mcp::parse_codex_mcp_toml_for_import(text)
             .map(|report| (ImportFormat::CodexToml, report))
             .map_err(|_| anyhow!("source is not valid Codex TOML"))
     };
@@ -1131,7 +1133,7 @@ fn select_import_entries(
         );
     }
     if !all {
-        let sel = newt_core::mcp::shell_quote_arg(selector);
+        let sel = newt_mcp_config::mcp::shell_quote_arg(selector);
         let mut msg = format!("choose a server to import; found in {}:", source.display());
         for entry in report.entries {
             msg.push_str(&format!("\n  newt mcp import {sel} --name {}", entry.name));
@@ -1151,7 +1153,7 @@ fn select_import_entries(
 /// Keep them one portable path component: no separators, traversal aliases,
 /// controls, or Windows-reserved punctuation.
 fn validate_import_server_name(name: &str) -> anyhow::Result<()> {
-    if !newt_core::mcp::is_portable_import_name(name) {
+    if !newt_mcp_config::mcp::is_portable_import_name(name) {
         bail!(
             "MCP server name is not a portable single-component identifier; rename it before importing"
         );
@@ -1171,7 +1173,7 @@ fn diagnostic_server_name(name: &str) -> &str {
 /// must be unique under that effective spelling or two connected servers can
 /// advertise the same tool name and first-match routing picks the wrong one.
 fn effective_server_namespace(name: &str, sanitize: bool) -> String {
-    newt_core::mcp::runtime_server_prefix(name, sanitize)
+    newt_mcp_config::mcp::runtime_server_prefix(name, sanitize)
 }
 
 fn reject_namespace_collisions<'a>(
@@ -1320,7 +1322,7 @@ fn validate_imported_secret_locations(entry: &McpServerEntry) -> anyhow::Result<
         );
     }
     if let Some(url) = entry.url.as_deref() {
-        newt_core::mcp::canonical_mcp_http_url(url).map_err(|issue| {
+        newt_mcp_config::mcp::canonical_mcp_http_url(url).map_err(|issue| {
             anyhow!(
                 "{issue}; move credentials to environment-backed headers and use a credential-free http(s) URL before importing"
             )
@@ -1333,7 +1335,7 @@ fn validate_imported_secret_locations(entry: &McpServerEntry) -> anyhow::Result<
     let redacted_text = audit
         .to_redacted_toml()
         .context("redacting imported MCP configuration")?;
-    let redacted = newt_core::mcp::parse_newt_mcp_toml(&redacted_text)
+    let redacted = newt_mcp_config::mcp::parse_newt_mcp_toml(&redacted_text)
         .into_iter()
         .find(|candidate| candidate.name == entry.name)
         .ok_or_else(|| anyhow!("redacted MCP configuration omitted the selected server"))?;
@@ -1382,7 +1384,7 @@ fn canonicalize_import_http_url(entry: &mut McpServerEntry) -> anyhow::Result<Op
         .url
         .as_deref()
         .ok_or_else(|| anyhow!("MCP server `{}` has no HTTP URL", entry.name))?;
-    let canonical = newt_core::mcp::canonical_mcp_http_url(raw).map_err(|issue| {
+    let canonical = newt_mcp_config::mcp::canonical_mcp_http_url(raw).map_err(|issue| {
         anyhow!(
             "MCP server `{}` has {issue}; move credentials to environment-backed headers because only credential-free http(s) URLs can be imported",
             entry.name
@@ -1436,7 +1438,7 @@ fn removed_local_settings(previous: &McpServerEntry, saved: &McpServerEntry) -> 
                 .filter(|name| {
                     !after
                         .keys()
-                        .any(|kept| newt_core::mcp::same_mcp_map_member(field, name, kept))
+                        .any(|kept| newt_mcp_config::mcp::same_mcp_map_member(field, name, kept))
                 })
                 .map(|name| format!("{kind} {name}")),
         );
@@ -1471,7 +1473,7 @@ fn http_host(entry: &McpServerEntry) -> anyhow::Result<Option<String>> {
         .url
         .as_deref()
         .ok_or_else(|| anyhow!("MCP server `{}` has no HTTP URL", entry.name))?;
-    let canonical = newt_core::mcp::canonical_mcp_http_url(raw)
+    let canonical = newt_mcp_config::mcp::canonical_mcp_http_url(raw)
         .map_err(|issue| anyhow!("MCP server `{}` has {issue}", entry.name))?;
     Ok(Some(canonical.host))
 }
@@ -1643,7 +1645,7 @@ fn borrowed_runtime_server_names() -> anyhow::Result<std::collections::BTreeSet<
     let home = crate::home_dir();
     let workspace = std::env::current_dir().context("cannot resolve the current directory")?;
     Ok(
-        newt_core::mcp::discover(&[], None, home.as_deref(), &workspace)
+        newt_mcp_config::mcp::discover(&[], None, home.as_deref(), &workspace)
             .into_iter()
             .map(|entry| entry.name)
             .collect(),
@@ -1864,7 +1866,7 @@ fn cmd_import(request: ImportRequest<'_>, out: &mut dyn Write) -> anyhow::Result
         writeln!(out, "Read {}. {CLAUDE_IMPORT_COVERAGE}", source.display())?;
         BTreeMap::new()
     } else {
-        newt_core::mcp::codex_mcp_omitted_field_counts(&text)
+        newt_mcp_config::mcp::codex_mcp_omitted_field_counts(&text)
     };
     if parsed.entries.is_empty() && parsed.rejected.is_empty() {
         bail!("no MCP server entries found in {}", source.display());
@@ -1987,7 +1989,8 @@ fn cmd_import(request: ImportRequest<'_>, out: &mut dyn Write) -> anyhow::Result
     let existing_entries = parse_mcp_config(&doc, &target)?;
     // Where a file holds one name twice, the entry discovery keeps (#2915).
     let effective = |entries: &[McpServerEntry], name: &str| {
-        newt_core::mcp::effective_entry_index(entries, name).map(|index| entries[index].clone())
+        newt_mcp_config::mcp::effective_entry_index(entries, name)
+            .map(|index| entries[index].clone())
     };
     let existing: std::collections::BTreeSet<String> = existing_entries
         .iter()
@@ -2186,7 +2189,7 @@ fn cmd_import(request: ImportRequest<'_>, out: &mut dyn Write) -> anyhow::Result
                         effective(&existing_entries, &entry.name).and_then(|existing| existing.url);
                     if previous_url.is_some()
                         && entry.url.is_some()
-                        && newt_core::mcp::mcp_endpoint_changed(
+                        && newt_mcp_config::mcp::mcp_endpoint_changed(
                             previous_url.as_deref(),
                             entry.url.as_deref(),
                         )

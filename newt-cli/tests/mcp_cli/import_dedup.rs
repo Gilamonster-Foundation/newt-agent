@@ -27,7 +27,7 @@ fn import_dedup_errors_on_clash_unless_force_or_merge() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
-    let servers = newt_core::mcp::parse_newt_mcp_toml(
+    let servers = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     let fs = servers.iter().find(|entry| entry.name == "fs").unwrap();
@@ -51,7 +51,7 @@ fn import_dedup_errors_on_clash_unless_force_or_merge() {
         .stdout(predicate::str::contains(
             "Results: 1 added, 0 replaced, 0 unchanged, 1 skipped.",
         ));
-    let servers = newt_core::mcp::parse_newt_mcp_toml(
+    let servers = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     assert_eq!(servers[0].command.as_deref(), None, "merge kept existing");
@@ -71,7 +71,7 @@ fn import_dedup_errors_on_clash_unless_force_or_merge() {
         .stdout(predicate::str::contains(
             "Results: 0 added, 1 replaced, 1 unchanged, 0 skipped.",
         ));
-    let servers = newt_core::mcp::parse_newt_mcp_toml(
+    let servers = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     let fs = servers.iter().find(|entry| entry.name == "fs").unwrap();
@@ -195,7 +195,7 @@ fn merge_import_skips_a_name_a_higher_precedence_file_defines() {
             "Results: 1 added, 0 replaced, 0 unchanged, 1 skipped.",
         ));
     assert_eq!(std::fs::read_to_string(&config).unwrap(), config_text);
-    let imported = newt_core::mcp::parse_newt_mcp_toml(
+    let imported = newt_mcp_config::mcp::parse_newt_mcp_toml(
         &std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap(),
     );
     assert_eq!(
@@ -587,7 +587,7 @@ fn force_import_updates_the_owner_in_place_beside_a_shadowed_copy() {
             .stdout(predicate::str::contains("1 replaced"))
             .stdout(predicate::str::contains(format!(
                 "`newt --config {} mcp remove alpha`",
-                newt_core::mcp::shell_quote_arg(&mcp.to_string_lossy())
+                newt_mcp_config::mcp::shell_quote_arg(&mcp.to_string_lossy())
             )));
         let updated = std::fs::read_to_string(&config).unwrap();
         assert!(
@@ -741,7 +741,8 @@ fn force_import_applies_an_explicit_empty_source_value() {
         "Results: 0 added, 1 replaced, 0 unchanged, 0 skipped.",
     ));
 
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
     assert!(servers[0].args.is_empty(), "explicit empty args applied");
     assert_eq!(
         servers[0].request_timeout_secs,
@@ -881,10 +882,11 @@ fn force_import_refuses_to_carry_headers_to_a_changed_endpoint() {
     )
     .success()
     .stdout(predicate::str::contains("Endpoint changed for fs"));
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
     assert_eq!(
         servers[0].headers.get("Authorization"),
-        Some(&newt_core::mcp::SecretValue::literal(
+        Some(&newt_mcp_config::mcp::SecretValue::literal(
             "Bearer ${NEW_FAKE_TOKEN}"
         ))
     );
@@ -946,7 +948,8 @@ fn force_import_refuses_to_carry_oauth_settings_to_a_changed_endpoint() {
         "fs: removed oauth_scopes, oauth_callback_port",
     ))
     .stdout(predicate::str::contains("Endpoint changed for fs"));
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
     assert_eq!(servers[0].oauth_client_id.as_deref(), Some("new-client"));
     assert_eq!(
         (
@@ -1011,7 +1014,8 @@ fn force_import_refuses_to_carry_env_to_a_different_program() {
         r#"{ "mcpServers": { "fs": { "command": "npx", "args": ["new-mcp"], "env": {} } } }"#,
     )
     .success();
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
     assert_eq!(servers[0].args, ["new-mcp"]);
     assert!(servers[0].env.is_empty());
 }
@@ -1042,7 +1046,8 @@ fn force_import_refuses_to_carry_args_to_a_different_program() {
         r#"{ "mcpServers": { "fs": { "command": "other-vendor-mcp", "args": ["--serve"] } } }"#,
     )
     .success();
-    let servers = newt_core::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
+    let servers =
+        newt_mcp_config::mcp::parse_newt_mcp_toml(&std::fs::read_to_string(&mcp).unwrap());
     assert_eq!(servers[0].args, ["--serve"]);
 }
 

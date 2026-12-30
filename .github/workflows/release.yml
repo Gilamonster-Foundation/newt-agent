@@ -539,10 +539,12 @@ jobs:
           - newt-interaction
           - newt-launch
           - newt-mcp-config
+          - newt-ocap
           - newt-policy
           - newt-refactor-evidence
           - newt-router
           - newt-skills
+          - newt-tty
           - newt-tuner
           - plugins-protocol
           - newt-harness

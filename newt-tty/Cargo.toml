@@ -1,0 +1,24 @@
+[package]
+name = "newt-tty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Newt-Agent terminal primitives: line-ownership caps, width measurement, and spinner frames, extracted from newt-core."
+keywords = ["newt", "agent", "tty", "terminal"]
+categories = ["api-bindings", "text-processing"]
+
+[lib]
+name = "newt_tty"
+path = "src/lib.rs"
+
+[dependencies]
+unicode-width.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

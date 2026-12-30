@@ -66,7 +66,7 @@ impl McpTools for NoMcp {
 
 // ── MCP call-time leash (`mcp-under-leash`) ─────────────────────────────────
 //
-// Admission (`newt_core::mcp::admit` → `AdmittedServer`) decides WHICH servers
+// Admission (`newt_mcp_config::mcp::admit` → `AdmittedServer`) decides WHICH servers
 // may connect. This is the CALL-time counterpart: every individual tool call is
 // mediated before it reaches the wire. The [`LeasedMcpCall`] witness (private
 // field, minted only by [`leash_mcp_call`]) is REQUIRED by [`McpTools::call`],

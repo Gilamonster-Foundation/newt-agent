@@ -198,7 +198,7 @@ pub(crate) fn merge_project_overlay(
 }
 
 /// Stamp the MCP servers that originated from the walked-up project-local
-/// `.newt/config.toml` as [`crate::mcp::McpTrust::Untrusted`] — the #1301 trust
+/// `.newt/config.toml` as [`newt_mcp_config::mcp::McpTrust::Untrusted`] — the #1301 trust
 /// boundary for a cloned repo's ambient config.
 ///
 /// By the time [`Config::resolve`] has a typed `Config`, the project entries are
@@ -216,7 +216,7 @@ pub(crate) fn merge_project_overlay(
 /// Only ever downgrades (Trusted → Untrusted); it never elevates, so a genuine
 /// user-config entry can never be mislabeled trusted by this path.
 pub(super) fn mark_project_mcp_untrusted(
-    servers: &mut [crate::mcp::McpServerEntry],
+    servers: &mut [newt_mcp_config::mcp::McpServerEntry],
     strategy: ArrayMergeStrategy,
     project_mcp_count: Option<usize>,
 ) {
@@ -230,7 +230,7 @@ pub(super) fn mark_project_mcp_untrusted(
         ArrayMergeStrategy::Append => servers.len().saturating_sub(count),
     };
     for entry in &mut servers[start..] {
-        entry.trust = crate::mcp::McpTrust::Untrusted;
+        entry.trust = newt_mcp_config::mcp::McpTrust::Untrusted;
     }
 }
 
