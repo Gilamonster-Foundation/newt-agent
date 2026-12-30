@@ -160,6 +160,27 @@ async fn degenerate_reply_recovers_on_every_wire_without_echoing_rejected_answer
 }
 
 #[tokio::test]
+async fn tool_narration_with_a_normal_stop_cannot_be_accepted_as_completed() {
+    let text = generation_repetition::looping_prose();
+    for wire in WIRES {
+        let (reply, end, requests) = run(
+            wire,
+            vec![response(wire, &text, false), response(wire, ANSWER, false)],
+            &msgs(),
+            8,
+            false,
+        )
+        .await;
+        assert_eq!(requests.len(), 2, "{wire}");
+        assert!(!body_json(&requests[1])
+            .to_string()
+            .contains("I need to stop this"));
+        assert_eq!(crate::agentic::model_explanation(&reply), ANSWER, "{wire}");
+        assert_eq!(end, Some(crate::TurnEndReason::Completed), "{wire}");
+    }
+}
+
+#[tokio::test]
 async fn degenerate_reply_exhaustion_is_bounded_and_never_accepted() {
     for wire in WIRES {
         for cap in [1, 8] {

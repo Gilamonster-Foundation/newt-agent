@@ -433,6 +433,10 @@ cargo install --git https://github.com/Gilamonster-Foundation/newt-agent --tag v
 
 ### Fixed
 
+- When a model gets stuck repeating a promise to call a tool, Newt can
+  interrupt the stream and retry without replaying the loop. Resuming an
+  affected conversation keeps the original transcript and leaves the
+  looping reply out of the model's context.
 - Markdown tables in chat word-wrap cells that do not fit, instead of cutting
   them off with `…`.
 - `just clean` no longer needs the sccache cache. It runs `cargo clean` without the

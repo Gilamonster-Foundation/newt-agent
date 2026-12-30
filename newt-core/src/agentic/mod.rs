@@ -67,7 +67,7 @@ pub(crate) mod cw_overflow;
 mod display;
 mod generation_bounds;
 mod generation_policy;
-mod generation_repetition;
+pub(crate) mod generation_repetition;
 mod live_output;
 pub mod live_progress;
 mod output_budget;
@@ -7520,6 +7520,20 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     break (j, round_est_raw);
                 }
                 Err(e) => {
+                    if matches!(
+                        e.downcast_ref::<generation_bounds::Stopped>(),
+                        Some(generation_bounds::Stopped::ToolNarration)
+                    ) && !is_cancelled(cancel)
+                        && output_recovery.retry_narration(&mut messages, smart_harness)?
+                    {
+                        accumulated_usage =
+                            merge_round_usage(accumulated_usage, observability::reported_usage(&e));
+                        print_harness_notice(
+                            "Stopped repeated tool narration. Retrying without it.",
+                            color,
+                        );
+                        continue 'round_loop;
+                    }
                     // No-tools recovery: a model that rejects the `tools` field
                     // (deepseek-r1) 400s even on "hello". Drop tools, notice once,
                     // and re-dispatch the same round — self-limiting (the rebuilt
