@@ -29,10 +29,20 @@
 /// - litellm / OpenAI-compatible proxies (issue #223): the numbered form, whose
 ///   limits [`parse_context_window_error`] extracts.
 /// - vLLM 0.19: the numbered maximum-context-length validation form.
-const OVERFLOW_PHRASES: [&str; 3] = [
+/// - llama.cpp `exceed_context_size_error` (#3658): [`LLAMACPP_NUMBERED`].
+const OVERFLOW_PHRASES: [&str; 5] = [
     "Context size has been exceeded",
     "prompt is too long:",
     "This model's maximum context length is",
+    LLAMACPP_NUMBERED[0],
+    LLAMACPP_NUMBERED[1],
+];
+
+/// llama.cpp's two numbered refusals. Both read `(N tokens) <phrase> (M tokens)`
+/// with the prompt before the phrase and the window after it.
+const LLAMACPP_NUMBERED: [&str; 2] = [
+    "exceeds the available context size",
+    "is larger than the max context size",
 ];
 
 /// A sane floor for a derived cap — never compress toward less than this many
@@ -55,7 +65,8 @@ pub fn is_context_overflow(msg: &str) -> bool {
 ///
 /// LiteLLM reports `prompt is too long: N tokens > M maximum`; vLLM reports
 /// `This model's maximum context length is M` followed by either `your prompt
-/// contains N` or `your request has N input tokens`. The error body is often
+/// contains N` or `your request has N input tokens`. llama.cpp reports
+/// `(N tokens)`, a [`LLAMACPP_NUMBERED`] phrase, `(M tokens)`. The error body is often
 /// wrapped in transport text/JSON, so stable phrases are scanned rather than
 /// assuming a response envelope. Numberless llama.cpp overflow remains the
 /// responsibility of [`core_recover_overflow`].
@@ -66,6 +77,14 @@ pub fn parse_context_window_error(msg: &str) -> Option<(u64, u64)> {
         let (_, after_gt) = after.split_once('>')?;
         let max = first_number(after_gt)?;
         return Some((prompt, max));
+    }
+    if let Some((before, after)) = LLAMACPP_NUMBERED
+        .iter()
+        .find_map(|phrase| msg.split_once(phrase))
+    {
+        // The status code also precedes the phrase, so read the last `(N`.
+        let prompt = first_number(before.rsplit_once('(')?.1)?;
+        return Some((prompt, first_number(after)?));
     }
 
     let (_, after) = msg.split_once("This model's maximum context length is")?;
@@ -224,6 +243,22 @@ mod tests {
             Some((33_000, 32_768))
         );
         assert_eq!(parse_context_window_error("invalid api key"), None);
+    }
+
+    /// #3658: both numbered llama.cpp `exceed_context_size_error` messages, in
+    /// the envelope whose own status numbers must not be read as the prompt.
+    #[test]
+    fn detects_and_parses_both_llamacpp_numbered_forms() {
+        for message in [
+            "request (134352 tokens) exceeds the available context size (131072 tokens), try increasing it",
+            "input (134352 tokens) is larger than the max context size (131072 tokens). skipping",
+        ] {
+            let msg = format!(
+                r#"inference endpoint 400 Bad Request: {{"error":{{"code":400,"message":"{message}","type":"exceed_context_size_error","n_prompt_tokens":134352,"n_ctx":131072}}}}"#
+            );
+            assert!(is_context_overflow(&msg), "{msg}");
+            assert_eq!(parse_context_window_error(&msg), Some((134_352, 131_072)));
+        }
     }
 
     #[test]
