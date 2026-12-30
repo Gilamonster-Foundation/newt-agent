@@ -18,6 +18,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- The parse check after an edit no longer reports a valid attribute, such as
+  `#[cfg]` on a struct-pattern field, as a syntax error (#3701).
+
 ## [0.9.0] — 2026-12-29
 
 ### Approve one change and check the result
