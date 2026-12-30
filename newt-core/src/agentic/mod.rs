@@ -3141,6 +3141,34 @@ async fn run_chat_turn(
                     overflow_retries += 1;
                     continue 'round_loop;
                 }
+                // #3652: an empty reply is not a final answer while the plan
+                // has steps left. Same nudge and cap as a non-empty one.
+                if action_nudges
+                    && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+                    && workflow_runtime.has_next_round(
+                        round,
+                        current_tool_round_limit,
+                        workflow_grace_rounds,
+                    )
+                {
+                    if let Some(nudge) =
+                        pending_plan_completion_nudge(step_ledger, false, None, &exposure)
+                    {
+                        if debug {
+                            print_debug(
+                                "empty reply with an unfinished plan — nudging before giving up",
+                                color,
+                            );
+                        }
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)
+                        }));
+                        pending_plan_nudges += 1;
+                        accumulated_usage = merged;
+                        continue 'round_loop;
+                    }
+                }
                 // Phase 20 §2.2: persistent empties past the retry budget
                 // at ≥85% of the safe window are silent-overflow evidence
                 // — reported at the exit, with the merged prompt figure,
@@ -8307,8 +8335,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 unverified_exec_blocker_nudges += 1;
                 continue 'round_loop;
             }
-            if !content.is_empty()
-                && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+            // An empty reply is nudged too (#3652): it is not a final answer.
+            if pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
                 && workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
@@ -8331,7 +8359,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             color,
                         );
                     }
-                    messages.push(serde_json::json!({ "role": "assistant", "content": content }));
+                    if !content.is_empty() {
+                        messages
+                            .push(serde_json::json!({ "role": "assistant", "content": content }));
+                    }
                     messages.push(serde_json::json!({
                         "role": "user",
                         "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)
@@ -11379,8 +11410,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 unverified_exec_blocker_nudges += 1;
                 continue 'round_loop;
             }
-            if !content.is_empty()
-                && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+            // An empty reply is nudged too (#3652): it is not a final answer.
+            if pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
                 && workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
@@ -11403,7 +11434,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                             color,
                         );
                     }
-                    messages.push(serde_json::json!({ "role": "assistant", "content": content }));
+                    if !content.is_empty() {
+                        messages
+                            .push(serde_json::json!({ "role": "assistant", "content": content }));
+                    }
                     messages.push(serde_json::json!({
                         "role": "user",
                         "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)
