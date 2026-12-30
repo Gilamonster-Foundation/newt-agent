@@ -239,6 +239,13 @@ bare-name system grants still resolve through the sandbox's trusted system
 directories. These grants do not add filesystem or network access, resolve
 arbitrary programs from ambient PATH, or make interpreter approval permanent.
 
+On Unix, type `/venv` to list virtual environments under the workspace.
+`/venv use .venv` selects the environment for this session and requests
+execution of every executable directly in its `bin` directory. Choose
+only an environment you trust. Existing denials and workspace protections
+still apply. `/venv off` removes the selection and its grants. The original
+launch environment and any independent grants remain in effect.
+
 ### One-shot native filesystem grants
 
 For a native command that needs filesystem access, declare the exact absolute
