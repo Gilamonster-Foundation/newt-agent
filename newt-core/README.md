@@ -209,6 +209,12 @@ are visibly substituted, and the styled view is identified as unsuitable for
 raw patch application. Text observations and spill retention keep their
 existing limits and redaction behavior.
 
+The offline pre-push worker can encounter tests that require a nested sandbox
+or a local listening port. When the hook reports a matching permission error,
+Newt stops before staging the push and explains the restriction. The operator
+can verify the cause, review the commit and push from their own terminal with
+the original hook enabled.
+
 Harness-owned Git subprocesses share `git_hardening::hardened_git`, which
 returns a fallible command builder with repository config gadgets disabled and
 the child environment scrubbed. On macOS it resolves Git from PATH before
