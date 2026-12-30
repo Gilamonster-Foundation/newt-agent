@@ -18,6 +18,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- A command addressed to another pane, host or person is no longer a required
+  check for this workspace (#3577).
+
 ## [0.9.0] — 2026-12-29
 
 ### Approve one change and check the result

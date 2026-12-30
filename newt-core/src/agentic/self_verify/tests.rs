@@ -108,6 +108,43 @@ fn detects_an_instruction_verify_command() {
     );
 }
 
+/// #3577 live runs: the operator addressed the command to another pane, and the gate
+/// made it a required check in the session's own workspace.
+#[test]
+fn a_command_addressed_elsewhere_is_not_a_check_here() {
+    for elsewhere in [
+        "In that shell, run `cat hello.txt` and tell me what it prints.",
+        "Now run `ls -la` in scratch-shell",
+        "Run `cargo test` in the other pane.",
+        "run `make check` on the build host",
+        "Run `uptime` in Bob's terminal.",
+        "Ask the reviewer to run `cargo test`.",
+        "I'll run `cargo test` when you are done.",
+    ] {
+        assert_eq!(detect_checks(&[], elsewhere), vec![], "{elsewhere}");
+    }
+}
+
+#[test]
+fn a_command_for_this_workspace_stays_a_check() {
+    for (here, command) in [
+        ("Run `make test` in your shell.", "make test"),
+        ("run `make test` in a terminal", "make test"),
+        ("Run `make test` in this session.", "make test"),
+        ("Run `pytest` in the tests directory.", "pytest"),
+        ("Fix the server, then run `pytest` on it.", "pytest"),
+        ("Tell me what `pytest` prints when you run it.", "pytest"),
+        ("Tell me the cause. Run `pytest` to verify.", "pytest"),
+        (
+            "In scratch-shell run `ls -la`. Then run `pytest` to verify.",
+            "pytest",
+        ),
+    ] {
+        let checks = detect_checks(&[], here);
+        assert_eq!(checks, vec![named_check(command)], "{here}");
+    }
+}
+
 #[test]
 fn no_checks_when_nothing_verifiable() {
     assert!(detect_checks(&entries(&["notes.txt", "data.csv"]), "Write a poem.").is_empty());
@@ -510,8 +547,7 @@ fn a_handed_check_is_satisfied_by_running_it() {
 /// write that does not run, a read) are not attempts.
 #[test]
 fn a_herdr_panes_execute_of_the_check_satisfies_the_gate_like_a_run_command() {
-    let checks = detect_checks(&[], "run `ls -la` in scratch-shell");
-    assert_eq!(checks.len(), 1, "the instruction names one check");
+    let checks = vec![named_check("ls -la")];
     let call = |args: serde_json::Value| {
         vec![serde_json::json!({
             "role": "assistant",

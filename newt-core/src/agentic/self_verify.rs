@@ -413,34 +413,105 @@ fn member_check() -> Option<VerifyCheck> {
         .map(|cmd| named_check(cmd.trim()))
 }
 
+/// Words that mark a backticked command on the same line as one to run.
+const VERIFY_CUES: &[&str] = &["run ", "verify", "you can run", "to check", "to test"];
+
+/// Nouns for a place a command can run. `in scratch-shell` names one by suffix.
+const PLACES: &[&str] = &[
+    "pane", "shell", "terminal", "window", "tab", "session", "host", "machine", "server", "box",
+    "laptop",
+];
+
+/// Words that keep a place local: `in this shell`, `in your terminal`, `in a shell`.
+const LOCAL_WORDS: &[&str] = &["this", "your", "the", "a", "an", "new", "current", "same"];
+
+/// Openings that hand the command to a person or another agent.
+const DELEGATIONS: &[&str] = &["ask ", "tell ", "have ", "let ", "i will run", "i'll run"];
+
+/// Whether `sentence` sends its command to another pane, host or person, so it is not a
+/// check for this workspace (#3577). A place counts when a word other than
+/// [`LOCAL_WORDS`] picks it out: `in that shell`, `on the build host`, `in scratch-shell`.
+fn addressed_elsewhere(sentence: &str) -> bool {
+    // The command's own words never address it, and it separates the words around it.
+    let prose: String = sentence
+        .split('`')
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" , ")
+        .to_ascii_lowercase()
+        .replace(',', " , ");
+    let words: Vec<&str> = prose
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != ','))
+        .collect();
+    let elsewhere = (0..words.len()).any(|i| {
+        if !matches!(words[i], "in" | "on" | "inside" | "into") {
+            return false;
+        }
+        // The place ends the noun phrase, so look at the next four words.
+        let phrase = words[i + 1..].iter().take(4).take_while(|w| **w != ",");
+        let mut named = false;
+        for word in phrase {
+            if PLACES.contains(word) {
+                return named;
+            }
+            if PLACES.iter().any(|place| {
+                word.strip_suffix(place)
+                    .is_some_and(|w| w.ends_with(['-', '_']))
+            }) {
+                return true;
+            }
+            named |= !LOCAL_WORDS.contains(word);
+        }
+        false
+    });
+    elsewhere
+        || DELEGATIONS.iter().any(|d| {
+            let opening = prose.trim_start().trim_start_matches("please ");
+            opening
+                .strip_prefix(d)
+                .is_some_and(|who| !who.starts_with("me ") && opening.contains("run"))
+        })
+}
+
 /// Pull a verify/run command the instruction spells out in backticks near a
 /// verify cue ("run", "verify", "check", "test"). Conservative: only the first
-/// backticked token-command on such a line, and only if it looks runnable.
+/// backticked token-command on such a line, and only if it looks runnable. A
+/// sentence that addresses its command elsewhere is skipped.
 fn instruction_verify_command(instruction: &str) -> Option<String> {
     for line in instruction.lines() {
-        let ll = line.to_ascii_lowercase();
-        let cues = ll.contains("run ")
-            || ll.contains("verify")
-            || ll.contains("you can run")
-            || ll.contains("to check")
-            || ll.contains("to test");
-        if !cues {
-            continue;
-        }
-        if let Some(start) = line.find('`') {
-            if let Some(rel) = line[start + 1..].find('`') {
-                let cmd = line[start + 1..start + 1 + rel].trim();
-                // Must look like a command: has a letter, no spaces-only, not a
-                // bare path/identifier we can't detect being run.
-                if cmd.len() >= 3
-                    && cmd.contains(char::is_alphabetic)
-                    && cmd.split_whitespace().next().is_some_and(|w| {
-                        w.chars().all(|c| c.is_alphanumeric() || "._-/".contains(c))
-                    })
-                {
-                    return Some(cmd.to_string());
-                }
+        let mut rest = line;
+        loop {
+            let ll = rest.to_ascii_lowercase();
+            if !VERIFY_CUES.iter().any(|cue| ll.contains(cue)) {
+                break;
             }
+            let Some(start) = rest.find('`') else { break };
+            let Some(len) = rest[start + 1..].find('`') else {
+                break;
+            };
+            let close = start + 1 + len;
+            let from = rest[..start].rfind(". ").map_or(0, |i| i + 2);
+            let to = rest[close..]
+                .find(". ")
+                .map_or(rest.len(), |i| close + i + 2);
+            if addressed_elsewhere(&rest[from..to]) {
+                rest = &rest[to..];
+                continue;
+            }
+            let cmd = rest[start + 1..close].trim();
+            // Must look like a command: has a letter, no spaces-only, not a
+            // bare path/identifier we can't detect being run.
+            if cmd.len() >= 3
+                && cmd.contains(char::is_alphabetic)
+                && cmd
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.chars().all(|c| c.is_alphanumeric() || "._-/".contains(c)))
+            {
+                return Some(cmd.to_string());
+            }
+            break;
         }
     }
     None
