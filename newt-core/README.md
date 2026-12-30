@@ -32,8 +32,8 @@ Each threshold accepts `0` to disable it. Operator steering restarts both
 counters; context summarization does not. A stop ends the turn as `no_progress`
 with a harness-written notice and leaves existing workspace changes in place.
 
-Pending-action matching keeps whole-reply similarity for paraphrases and boosts
-prototype recall only when its configured opening phrase occurs in the reply.
+Pending-action and plan-update matching score paraphrases against the whole
+reply. A configured example gets a boost only if its opening phrase appears.
 This reduces false narration warnings from shared nouns in completed reports.
 
 Newt also checks for a short cycle of repeated promises to call a built-in
