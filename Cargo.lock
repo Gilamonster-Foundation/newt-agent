@@ -5853,7 +5853,8 @@ dependencies = [
 [[package]]
 name = "precedence-ladder"
 version = "0.1.0"
-source = "git+https://github.com/Gilamonster-Foundation/precedence-ladder?rev=88bac8a98283edf41274681dc5c20657c5d034d3#88bac8a98283edf41274681dc5c20657c5d034d3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3bdbc073dd86bf04c93ca71f14421250c3a88a131ac31fc94f5500fcc07d07f"
 dependencies = [
  "serde",
  "toml 0.9.12+spec-1.1.0",
