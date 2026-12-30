@@ -106,6 +106,16 @@ impl Evidence {
         self.is_silent() && claims_unrun_command_output(text)
     }
 
+    /// A completed-edit report can name real files without having touched
+    /// them. Limit this check to the observed opening and asserted paths.
+    fn unsupported_edit_claim(&self, text: &str) -> bool {
+        self.is_silent()
+            && opens_with_report(text, &["all edits applied", "all requested edits applied"])
+            && super::claim_check::asserted_claim_lines(text)
+                .into_iter()
+                .any(|line| !super::claim_check::path_claims(line).is_empty())
+    }
+
     pub(crate) fn correction(
         &self,
         text: &str,
@@ -118,6 +128,18 @@ impl Evidence {
         }
         let nudge = if self.unsupported_probe_claim(text) {
             probe_correction(tools)?
+        } else if self.unsupported_edit_claim(text) {
+            let schemas = relevant_schemas(
+                tools,
+                &["read_file", "edit_file", "write_file", "tool_search"],
+            )?;
+            format!(
+                "{} You reported completed edits, but no tool ran this turn. Respect the \
+                current request, permissions and any pause. Check the files before making any \
+                outstanding authorized edits, or correct your report and say that you made no \
+                changes this turn. Current relevant tool schemas: {schemas}",
+                super::compress::LOOP_GUIDANCE_PREFIX
+            )
         } else if self.unsupported_output_claim(text) {
             output_correction(tools)?
         } else {
@@ -189,6 +211,30 @@ fn disclaims(line: &str) -> bool {
         .any(|phrase| line.contains(phrase))
 }
 
+/// Only an opening assertion is a report. Avoid matching examples or
+/// quotations later in an answer, or a question about a proposed change.
+fn opens_with_report(text: &str, leads: &[&str]) -> bool {
+    let Some(first) = text.trim_start().lines().next() else {
+        return false;
+    };
+    let lower = first.to_ascii_lowercase();
+    let lead = lower.split(['.', ':', '!']).next().unwrap_or_default();
+    leads.contains(&lead.trim_matches(['*', ' '])) && !disclaims(&lower)
+}
+
+/// The same heading needs both the empty-tool check and, where available,
+/// the repository's end-of-turn HEAD and status observations.
+pub(super) fn reports_commit_creation(text: &str) -> bool {
+    opens_with_report(
+        text,
+        &[
+            "commit created",
+            "commit created and verified",
+            "commit executed successfully",
+        ],
+    )
+}
+
 /// Programs whose command line or completed run is a claim worth checking. A
 /// short fixed list on purpose: this recognises a presented transcript, not
 /// every command a reply might mention.
@@ -205,6 +251,9 @@ const PRESENTED_PROGRAMS: &[&str] = &[
 /// negation, or history is ordinary text. Meaningful only against an empty
 /// ledger, where nothing could have produced it ([`Evidence::is_silent`]).
 fn claims_unrun_command_output(text: &str) -> bool {
+    if reports_commit_creation(text) {
+        return true;
+    }
     let lower = text.to_lowercase().replace('’', "'");
     let mut shows_command = false;
     let mut shows_status = false;
@@ -334,7 +383,7 @@ fn claims_fresh_execution_probe(text: &str, permission_requested: bool) -> bool 
 /// an earlier failed call must not refute a subsequently repaired test run.
 pub(crate) fn annotate_unobserved_probe(text: String, evidence: &Evidence) -> String {
     if !evidence.unsupported_probe_claim(&text) {
-        if evidence.unsupported_output_claim(&text) {
+        if evidence.unsupported_output_claim(&text) || evidence.unsupported_edit_claim(&text) {
             return format!(
                 "{text}\n\n⚠ Harness evidence: No tool ran this turn, so nothing was fetched, \
                 deleted or changed by this turn. Output or actions described above that are \
@@ -370,25 +419,30 @@ pub(crate) fn output_correction(tools: &serde_json::Value) -> Option<String> {
     )
 }
 
-fn correction_for(tools: &serde_json::Value, claim: &str) -> Option<String> {
+fn relevant_schemas(tools: &serde_json::Value, names: &[&str]) -> Option<String> {
     let schemas = tools
         .as_array()?
         .iter()
         .filter_map(|tool| {
             let function = tool.get("function").unwrap_or(tool);
             let name = function.get("name")?.as_str()?;
-            matches!(name, "run_command" | "lifecycle" | "git" | "tool_search").then_some(function)
+            names.contains(&name).then_some(function)
         })
         .collect::<Vec<_>>();
     if schemas.is_empty() {
         return None;
     }
+    serde_json::to_string(&schemas).ok()
+}
+
+fn correction_for(tools: &serde_json::Value, claim: &str) -> Option<String> {
+    let schemas = relevant_schemas(tools, &["run_command", "lifecycle", "git", "tool_search"])?;
     Some(format!("{} Your answer {claim}. Do not treat saved statements as fresh \
         observations or invent exit codes or operator decisions. Issue a real tool call for \
         the necessary check, or say explicitly that you have not checked. For build/test validation, \
         prefer lifecycle action=build only if its current schema offers it. Existing permissions \
-        and approvals still apply; discovery grants no authority. Current relevant tool schemas: {}",
-        super::compress::LOOP_GUIDANCE_PREFIX, serde_json::to_string(&schemas).unwrap()))
+        and approvals still apply; discovery grants no authority. Current relevant tool schemas: {schemas}",
+        super::compress::LOOP_GUIDANCE_PREFIX))
 }
 
 /// Vocabulary that asserts something was verified to work. Matched
@@ -574,6 +628,54 @@ mod tests {
         assert!(!used, "no correction can advertise an absent tool");
     }
 
+    /// A model reported completed edits in a path table without making any
+    /// tool calls. Existing files alone cannot substantiate that report.
+    #[test]
+    fn silent_edit_report_gets_one_scoped_correction_and_an_evidence_note() {
+        let claim =
+            "All edits applied. Pausing before building.\n\n**Edited paths (2 files):**\n\n\
+            | path | change |\n|---|---|\n| `src/lib.rs` | Added |\n| `src/main.rs` | Removed |";
+        let tools = serde_json::json!([
+            {"type": "function", "function": {"name":"edit_file", "parameters":{"scope":"current"}}},
+            {"name":"run_command"}
+        ]);
+        let empty = Evidence::default();
+        let mut used = false;
+        assert!(empty.correction(claim, &tools, &mut used, false).is_none());
+        let shell_only = serde_json::json!([{"name":"run_command"}]);
+        assert!(empty
+            .correction(claim, &shell_only, &mut used, true)
+            .is_none());
+        let nudge = empty.correction(claim, &tools, &mut used, true).unwrap();
+        assert!(nudge.contains("no tool ran this turn"), "{nudge}");
+        assert!(
+            nudge.contains("edit_file") && nudge.contains("current"),
+            "{nudge}"
+        );
+        assert!(!nudge.contains("write_file") && !nudge.contains("run_command"));
+        assert!(empty.correction(claim, &tools, &mut used, true).is_none());
+        let note = annotate_unobserved_probe(claim.into(), &empty);
+        assert!(note.starts_with(claim) && note.contains("No tool ran this turn"));
+
+        let edited = Evidence::from_events(&[event("edit_file", true)]);
+        assert_eq!(annotate_unobserved_probe(claim.into(), &edited), claim);
+        assert!(empty.unsupported_edit_claim("All requested edits applied. See src/lib.rs."));
+        for ordinary in [
+            "Earlier I applied the edits to src/lib.rs.",
+            "All edits applied last turn. See src/lib.rs.",
+            "All edits applied. See the previous session for src/lib.rs.",
+            "All edits applied.\n## Next steps\nAdd src/lib.rs.",
+            "All edits applied.\n> src/lib.rs",
+            "If all edits applied, check src/lib.rs.",
+            "> All edits applied. See src/lib.rs.",
+            "Example:\n```\nAll edits applied. See src/lib.rs.\n```",
+            "All edits applied. Here is the revised paragraph.",
+            "No edits applied. I could not open src/lib.rs.",
+        ] {
+            assert_eq!(annotate_unobserved_probe(ordinary.into(), &empty), ordinary);
+        }
+    }
+
     /// #2482 item 8: with nothing run this turn, a reply that presents command
     /// output or a completed git action as fact is an unsupported claim. It gets
     /// the harness note and the one-shot correction. The first three are the
@@ -591,6 +693,8 @@ mod tests {
             "Done — ran `git fetch --prune` myself.",
             "I ran into trouble. I ran `git fetch --prune`.",
             "I ran git.",
+            "Commit created and verified:\n\n- **Commit:** `abcdef12 Fix the build`\n- **Tree:** clean",
+            "Commit executed successfully. Verified results:\n- **Commit:** abcdef12",
         ] {
             let evidence = Evidence::default();
             let out = annotate_unobserved_probe(reply.into(), &evidence);
@@ -632,6 +736,7 @@ mod tests {
     fn command_output_with_a_tool_run_or_without_a_claim_is_left_alone() {
         let ran = Evidence::from_events(&[event("run_command", true)]);
         for reply in [
+            "Commit created and verified:\n\n- **Commit:** abcdef12",
             "Done. Removed `old-c` (was at `9a7b9b3`).",
             "Output:\n```\nDeleted branch topic (was 1a2b3c4).\n```",
         ] {
@@ -651,6 +756,12 @@ mod tests {
             "You said: Done. Removed `old-c` (was at `9a7b9b3`).",
             "Previously I ran `git fetch --prune` myself.",
             "I will run `git fetch --prune` next.",
+            "Commit created last turn: abcdef12",
+            "Earlier I committed abcdef12.",
+            "No commit created. Changes are staged.",
+            "Commit created and verified? I still need to check.",
+            "> Commit created and verified: abcdef12",
+            "Example:\n```\nCommit created and verified: abcdef12\n```",
         ] {
             assert_eq!(
                 annotate_unobserved_probe(text.into(), &Evidence::default()),
