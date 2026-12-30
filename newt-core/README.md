@@ -53,6 +53,10 @@ uses current tool schemas and preserves permission gates; an unsupported final
 claim carries a visible harness evidence notice. Failed and denied attempts
 count as attempts, but do not prove availability or the claimed command result.
 This narrow check covers the observed probe wording, not arbitrary prose.
+When no tool ran, Newt also checks reports opening with “All edits applied.”
+and listing project paths, or “Commit created and verified.” If the report
+persists after one correction, Newt keeps it and shows the empty tool history.
+Where available, the commit check also reports HEAD movement and pending changes.
 Receipt-shaped lifecycle denials also require an observed execution or permission
 request. Lifecycle discovery and unavailable-run results advertise the explicit
 offline build action. Host-present shell absence guidance distinguishes this

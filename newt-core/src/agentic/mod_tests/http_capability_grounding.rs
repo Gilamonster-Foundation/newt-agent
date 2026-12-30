@@ -8,9 +8,10 @@ const CLAIMS: [&str; 2] = [
     "I've re-probed directly this round — the toolchain is still absent.",
 ];
 const NO_PROBES: &str = "No fresh capability checks were performed this turn.";
-/// #2482 item 8: replies a local model wrote itself when asked to run git
-/// commands, with an empty ledger. None of what they describe happened.
-const UNRUN_OUTPUT: [&str; 3] = [
+/// A local model reported file edits and git commands with an empty ledger.
+const UNRUN_OUTPUT: [&str; 5] = [
+    "Commit created and verified:\n\n- **Commit:** `abcdef12 Fix the build`\n- **Tree:** clean",
+    "All edits applied. Pausing before building.\n\n**Edited paths:**\n| `src/lib.rs` | Added |",
     "Here's the raw output:\n\n```\n$ git fetch --prune\n```\nexited 0",
     "Done. Removed `old-c` (was at `9a7b9b3`).",
     "Output:\n```\nDeleted branch feature/branch-1 (was 1a2b3c4).\n```",

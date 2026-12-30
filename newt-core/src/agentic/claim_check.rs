@@ -705,7 +705,8 @@ pub(crate) fn claimed_branches(text: &str) -> Vec<String> {
 }
 
 /// #2683: does `text` claim, somewhere, that a commit was just made? The
-/// verb form "committed" is the trigger (never the noun "commit" — "one
+/// triggers are an explicit creation report or the verb "committed". The
+/// noun "commit" on its own is insufficient ("one
 /// commit ahead", "the existing commit", "pushed the existing commit" are
 /// never claims of having just performed a commit). Conservative, like
 /// [`claimed_branches`]: a negation, a future-tense auxiliary, a
@@ -764,7 +765,8 @@ pub(super) fn ends_a_clause(tok: &str) -> bool {
 }
 
 pub(crate) fn claims_committed(text: &str) -> bool {
-    claims_completed_action(text, "committed")
+    super::capability_check::reports_commit_creation(text)
+        || claims_completed_action(text, "committed")
 }
 
 /// Shared completed-action classifier for commit and push claim checks.
@@ -1264,12 +1266,16 @@ mod tests {
     /// against the claim's own wording.
     #[test]
     fn head_unmoved_with_staged_changes_gets_the_facts_note() {
-        let text = "I committed the change locally.".to_string();
         let ev = evidence_with_dirty(&["main"], "aaa111", "aaa111", &["src/a.rs"]);
-        let out = annotate_action_claims(text.clone(), Some(&ev));
-        assert!(out.contains("⚠ claim check (#2683)"), "got: {out}");
-        assert!(out.contains("HEAD did not move"), "got: {out}");
-        assert!(out.contains("`src/a.rs`"), "got: {out}");
+        for text in [
+            "I committed the change locally.",
+            "Commit created and verified:\n\n- **Commit:** `abcdef12 Fix the build`",
+        ] {
+            let out = annotate_action_claims(text.to_owned(), Some(&ev));
+            assert!(out.contains("⚠ claim check (#2683)"), "got: {out}");
+            assert!(out.contains("HEAD did not move"), "got: {out}");
+            assert!(out.contains("`src/a.rs`"), "got: {out}");
+        }
     }
 
     /// Round 3: a TRUE commit claim, with evidence that HEAD actually moved,
