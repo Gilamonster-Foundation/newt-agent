@@ -115,6 +115,21 @@ struct OfferedAction {
     label: &'static str,
 }
 
+/// May this request be answered with a session allow? The one rule the
+/// form and the enforcement share: every Low grant, a `Build` grant (bounded by
+/// its fence), and, at the terminal only, an interpreter the operator opted in.
+/// An interpreter has no fence, so the web is never offered it. `terminal`
+/// means the offer is scoped to the terminal alone.
+fn session_allowable(
+    req: &newt_policy::PermissionRequest,
+    danger: &danger::DangerTable,
+    terminal: bool,
+) -> bool {
+    danger.classify(req.kind, &req.target) == danger::DangerTier::Low
+        || req.kind == newt_policy::DenialKind::Build
+        || (terminal && danger.session_interpreter(req.kind, &req.target))
+}
+
 /// **The POLICY half** (B0a, #1841): which actions this `(tier, audience)`
 /// pair offers, and the note that accompanies them.
 ///
@@ -154,7 +169,7 @@ fn permission_policy(
     // #3187: a data-loss confirmation (#1191) is asked every time, so it is one-shot
     // too: a session allow would silence the next delete.
     let one_shot = req.operation_egress() || req.confirms_data_loss() || req.asks_every_call();
-    if !one_shot && danger.session_allowable(req.kind, &req.target) {
+    if !one_shot && session_allowable(req, danger, terminal) {
         actions.push(OfferedAction {
             action: PromptChoice::AllowSession,
             key: "s",
@@ -210,15 +225,10 @@ fn permission_policy(
             format!("Confined build authority: session authorization is available.\n{MODAL_CONTROL_HINT}"),
         ),
         (danger::DangerTier::High, Audience::Terminal)
-            if danger.session_allowable(req.kind, &req.target) =>
+            if danger.session_interpreter(req.kind, &req.target) =>
         {
             Some(format!(
                 "high-danger interpreter: session allow is on because [tui.permissions] session_interpreters lists it; never permanent\n{MODAL_CONTROL_HINT}"
-            ))
-        }
-        (danger::DangerTier::High, Audience::Web) if danger.session_allowable(req.kind, &req.target) => {
-            Some(format!(
-                "High danger: session authorization is enabled by operator configuration.\n{MODAL_CONTROL_HINT}"
             ))
         }
         (danger::DangerTier::High, Audience::Terminal) => Some(format!(
@@ -1193,10 +1203,10 @@ impl PermissionPromptState {
         danger: &'a danger::DangerTable,
         quarantine: bool,
     ) -> impl Iterator<Item = &'a (newt_policy::DenialKind, String)> {
-        let session = self
-            .session_grants
-            .iter()
-            .filter(move |(kind, target)| danger.session_allowable(*kind, target));
+        let session = self.session_grants.iter().filter(move |(kind, target)| {
+            danger.classify(*kind, target) != danger::DangerTier::High
+                || danger.session_interpreter(*kind, target)
+        });
         let durable = self.durable_grants.iter().filter(move |(kind, target)| {
             danger.classify(*kind, target) != danger::DangerTier::High
         });
@@ -2920,8 +2930,9 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                     }
                 }
                 PromptChoice::AllowSession => {
-                    // Enforce the same scope as the form for every client.
-                    if !self.danger.session_allowable(req.kind, &req.target) {
+                    // Enforce the form's own rule. An offer the web can
+                    // answer is web-scoped, whoever answered it.
+                    if !session_allowable(req, &self.danger, web.is_none()) {
                         return Err(PermissionRefusal::new(
                             Some(req),
                             "session-allow-refused-high-danger",
