@@ -52,6 +52,7 @@ impl fmt::Display for FailClosed {
 impl std::error::Error for FailClosed {}
 
 /// Require an invariant before proceeding; the fail-closed gate primitive.
+#[doc(hidden)]
 pub fn require(v: Verification) -> Result<(), FailClosed> {
     match v {
         Verification::Verified { .. } => Ok(()),

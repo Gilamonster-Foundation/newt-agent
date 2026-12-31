@@ -80,8 +80,8 @@ AUTHORITY_ENV_READ_RE = re.compile(
 # twins at startup as the compatibility input, then freeze the resolved value). The policy
 # layer (`newt-policy`, #3160) holds the caveat and permission code that decides
 # authority, so it is scanned with `newt-core`: moving a module between them must not
-# drop it from the gate.
-AUTHORITY_LIB_ROOTS = ("newt-core/src", "newt-policy/src")
+# drop it from the gate. `newt-tty` and `newt-ocap` (#3932) left `newt-core` the same way.
+AUTHORITY_LIB_ROOTS = ("newt-core/src", "newt-policy/src", "newt-tty/src", "newt-ocap/src")
 AUTHORITY_RESOLVER = "newt-core/src/launch_authority.rs"
 
 
@@ -187,7 +187,7 @@ def check_code_guards(res: Result, known_ids: set, entries: dict):
 def check_launch_authority_reads(res: Result, repo: Path = REPO):
     """`noninteractive-launch-policy`: no deep-library ambient authority read.
 
-    In `newt-core/src` and `newt-policy/src`, `env::var("NEWT_DISABLE_OCAP" |
+    In every `AUTHORITY_LIB_ROOTS` crate, `env::var("NEWT_DISABLE_OCAP" |
     "NEWT_FULL_ACCESS" | "NEWT_UNSAFE_HOST_EXEC" | "NEWT_AMBIENT")` may appear ONLY in
     `launch_authority.rs` (the sole resolver). Any other deep read lets a later-appearing
     env var widen authority mid-process — the hole the frozen `LaunchAuthority` closes.
@@ -496,13 +496,15 @@ def run_self_tests() -> int:
             "newt-core/src/launch_authority.rs": 'fn from_env() { std::env::var("NEWT_FULL_ACCESS"); }',
             "newt-core/src/ok.rs": "fn f() {}",
             "newt-policy/src/ok.rs": "fn f() {}",
+            "newt-tty/src/ok.rs": "fn f() {}",
+            "newt-ocap/src/ok.rs": "fn f() {}",
         }.items():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text)
         r = Result()
         check_launch_authority_reads(r, repo)
         expect("authority-env-resolver-and-clean-crates-accepted", not r.errors)
-        for crate in ("newt-core", "newt-policy"):
+        for crate in ("newt-core", "newt-policy", "newt-tty", "newt-ocap"):
             planted = repo / crate / "src" / "planted.rs"
             planted.write_text('fn g() { let _ = std::env::var("NEWT_FULL_ACCESS"); }')
             r = Result()

@@ -279,7 +279,7 @@ impl NudgeClassifier {
                     .iter()
                     .map(|example| {
                         let prototype = tokens(example);
-                        if class == NudgeClass::PendingAction {
+                        if matches!(class, NudgeClass::PendingAction | NudgeClass::PlanUpdate) {
                             // Boost recall only for a configured opening phrase;
                             // shared nouns alone still use whole-reply similarity.
                             let phrase: Vec<_> = words(example).take(3).collect();
@@ -479,6 +479,7 @@ mod tests {
             "First I checked the build and verified the result. The work is complete; the tests pass.",
             "Let me summarize the completed work: the file was edited, the tests passed, and the requested result is ready.",
             "The next steps are complete: the duplicate helper was removed and the check passed.",
+            "The change is verified and the plan is updated. You asked me to stop after this step and wait for you to run the gates. I will only continue after your signal.",
         ] {
             assert!(!classifier.is_pending_action(text), "{text}: {:?}", classifier.classify(text));
         }
@@ -677,6 +678,9 @@ Next steps needed:
     #[test]
     fn nudge_classifier_separates_plan_update_summaries_from_final_summaries() {
         let classifier = NudgeClassifier::builtin();
+        for example in &classifier.cfg.classes["plan_update"].matchers {
+            assert!(classifier.classify(example).is_plan_update(), "{example}");
+        }
         let findings = "\
 Summary of Findings
 

@@ -729,6 +729,15 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Event,
     ),
     cmd(
+        // `/venv use` is an operator exec grant of a venv's interpreter, so it
+        // journals both directions like `/dock`: `use` a `Grant`, `off` a `Kill`.
+        "venv",
+        &[],
+        Family::Session,
+        Disposition::Keep,
+        Receipt::Event,
+    ),
+    cmd(
         "mcp",
         &["auth"],
         Family::Session,

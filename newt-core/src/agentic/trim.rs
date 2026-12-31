@@ -196,79 +196,33 @@ impl PromptTracker {
 ///    tail with no preceding assistant `tool_calls` (its assistant turn was
 ///    dropped).  Some LiteLLM/Bedrock versions reject unmatched results too.
 ///
-/// Strategy:
-///   Pass 1 — for each assistant with `tool_calls`, verify every ID has a
-///             `role="tool"` result anywhere in the list; if any are missing,
-///             strip **all** `tool_calls` from that assistant turn.
-///   Pass 2 — remove every `role="tool"` message whose `tool_call_id` is not
-///             referenced by any remaining assistant `tool_calls`.
+/// [`crate::prune::pair_calls`] decides which result answers which call: by ID, or by
+/// position for the Ollama path, which pushes results without IDs even when the calls carry
+/// them (#3501). A batch with an unanswered call loses its `tool_calls` and its results, and
+/// a result that answers no call is dropped.
 pub(crate) fn repair_orphaned_tool_calls(messages: &mut Vec<serde_json::Value>) {
-    // Build the set of tool_call IDs for which a role="tool" result exists.
-    let result_ids: std::collections::HashSet<String> = messages
-        .iter()
-        .filter(|m| m["role"].as_str() == Some("tool"))
-        .filter_map(|m| m["tool_call_id"].as_str().map(|s| s.to_string()))
-        .collect();
-
-    // Pass 1: determine which assistant messages need their tool_calls stripped,
-    // then apply the changes in a second pass to avoid conflicting borrows.
-    let roles: Vec<Option<String>> = messages
-        .iter()
-        .map(|m| m["role"].as_str().map(|s| s.to_string()))
-        .collect();
-
-    let strip_indices: std::collections::HashSet<usize> = messages
-        .iter()
-        .enumerate()
-        .filter_map(|(i, msg)| {
-            if msg["role"].as_str() != Some("assistant") {
-                return None;
-            }
-            let tool_calls = msg["tool_calls"].as_array()?;
-            if tool_calls.is_empty() {
-                return None;
-            }
-            let ids: Vec<String> = tool_calls
-                .iter()
-                .filter_map(|tc| tc["id"].as_str().map(|s| s.to_string()))
-                .collect();
-            let should_strip = if ids.is_empty() {
-                // No IDs: fall back to positional check.
-                roles.get(i + 1).and_then(|r| r.as_deref()) != Some("tool")
-            } else {
-                !ids.iter().all(|id| result_ids.contains(id))
-            };
-            should_strip.then_some(i)
-        })
-        .collect();
-
-    for i in strip_indices {
-        if let Some(obj) = messages[i].as_object_mut() {
-            obj.remove("tool_calls");
-            obj.entry("content")
+    let mut answers = crate::prune::pair_calls(messages)
+        .into_iter()
+        .map(|(_, result)| result);
+    let mut kept = std::collections::HashSet::new();
+    for message in messages.iter_mut() {
+        let Some(calls) = message["tool_calls"].as_array().filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        let batch: Vec<Option<usize>> = answers.by_ref().take(calls.len()).collect();
+        if batch.iter().all(Option::is_some) {
+            kept.extend(batch.into_iter().flatten());
+        } else if let Some(message) = message.as_object_mut() {
+            message.remove("tool_calls");
+            message
+                .entry("content")
                 .or_insert_with(|| serde_json::json!("[tool calls omitted]"));
         }
     }
-
-    // Pass 2: remove role="tool" messages with no matching assistant tool_calls.
-    let live_call_ids: std::collections::HashSet<String> = messages
-        .iter()
-        .filter(|m| m["role"].as_str() == Some("assistant"))
-        .filter_map(|m| m["tool_calls"].as_array())
-        .flat_map(|tc| tc.iter())
-        .filter_map(|tc| tc["id"].as_str().map(|s| s.to_string()))
-        .collect();
-
-    messages.retain(|m| {
-        if m["role"].as_str() != Some("tool") {
-            return true;
-        }
-        // Keep tool results with no ID (malformed but harmless).
-        // Only drop results whose explicit ID has no matching live tool_call.
-        match m["tool_call_id"].as_str() {
-            Some(id) if !id.is_empty() => live_call_ids.contains(id),
-            _ => true,
-        }
+    let mut index = 0;
+    messages.retain(|message| {
+        index += 1;
+        message["role"] != "tool" || kept.contains(&(index - 1))
     });
 }
 
@@ -547,6 +501,56 @@ mod tests {
         assert!(
             !has_orphan,
             "orphaned tool_result with no matching assistant must be removed"
+        );
+    }
+
+    /// #3501: Ollama gives each call an ID, and the loop pushes its results without one.
+    /// Results then pair with calls by position. The repair used to strip the calls and
+    /// keep the results, so the next request opened with a result no call explained.
+    #[test]
+    fn repair_pairs_results_without_ids_by_position() {
+        let call = |id: &str| serde_json::json!({"id": id, "function": {"name": "read_file", "arguments": {}}});
+        let round = |ids: &[&str]| {
+            serde_json::json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": ids.iter().map(|id| call(id)).collect::<Vec<_>>()
+            })
+        };
+        let result = |content: &str| serde_json::json!({"role": "tool", "content": content});
+        let user = serde_json::json!({"role": "user", "content": "[context omitted]"});
+
+        let intact = vec![
+            user.clone(),
+            round(&["a", "b"]),
+            result("ra"),
+            result("rb"),
+            user.clone(),
+            // The loop appends the provider's message as is, and it may omit the role.
+            serde_json::json!({"content": "", "tool_calls": [call("a")]}),
+            result("second round reuses the ID"),
+        ];
+        let mut msgs = intact.clone();
+        repair_orphaned_tool_calls(&mut msgs);
+        assert_eq!(msgs, intact, "complete rounds must survive unchanged");
+
+        let mut msgs = vec![
+            user.clone(),
+            result("call was summarized away"),
+            round(&["c"]),
+            result("rc"),
+        ];
+        repair_orphaned_tool_calls(&mut msgs);
+        assert_eq!(msgs, vec![user.clone(), round(&["c"]), result("rc")]);
+
+        let mut msgs = vec![round(&["a", "b"]), result("only one of two"), user.clone()];
+        repair_orphaned_tool_calls(&mut msgs);
+        assert_eq!(
+            msgs,
+            vec![
+                serde_json::json!({"role": "assistant", "content": ""}),
+                user
+            ]
         );
     }
 

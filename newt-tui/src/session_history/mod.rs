@@ -69,6 +69,7 @@ enum Detail {
     Live(Arc<Stream>),
     Retained(SpillCid),
     Decision(SpillCid),
+    Plan(SpillCid),
     Missing,
     Empty,
 }
@@ -180,6 +181,18 @@ impl History {
             .is_some()
     }
 
+    /// A checklist is a read-only landmark, outside the tool spill list.
+    pub(crate) fn completed_plan(&self, summary: &str, rows: &[String]) -> bool {
+        self.archive
+            .upgrade()
+            .and_then(|a| a.retain_landmark(&rows.join("\n")))
+            .and_then(|id| {
+                self.lock()
+                    .insert(None, summary.into(), None, Detail::Plan(id))
+            })
+            .is_some()
+    }
+
     fn complete(&self, id: &str, summary: String, body: &str) {
         let detail = if body.is_empty() {
             Detail::Empty
@@ -213,10 +226,12 @@ impl History {
             .collect()
     }
 
-    pub(crate) fn document_ready(&self) -> bool {
+    /// Reports and finished plans have no PTY bytes of their own. Wake the
+    /// writer as soon as earlier tools release their place in the timeline.
+    pub(crate) fn transcript_ready(&self) -> bool {
         self.lock()
             .settled_prefix()
-            .any(|item| item.document.is_some())
+            .any(|item| item.document.is_some() || matches!(item.detail, Detail::Plan(_)))
     }
 
     /// Move a rendered source and its summary out exactly once.
@@ -260,7 +275,7 @@ impl Entry {
                 row.active = true;
                 (row.lines, row.omitted) = stream.snapshot();
             }
-            Detail::Retained(id) | Detail::Decision(id) => {
+            Detail::Retained(id) | Detail::Decision(id) | Detail::Plan(id) => {
                 if let Some(body) = archive.and_then(|a| a.retained(id)) {
                     row.decision = matches!(self.detail, Detail::Decision(_));
                     row.lines = body.shared_lines();

@@ -152,6 +152,10 @@ just eval-live llama3.1:8b http://gpu-host:11434 --difficulty L2,L3   # UAT only
 
 `--difficulty L1` selects the BAT (smoke) cases; `L2,L3` selects UAT.
 
+For a supervised task that spans restarts and ends in a real pull request,
+use the [Newt test drive](newt-testdrive.md). It includes an observer
+checklist, failure cases and a dated example.
+
 ## When you change CI
 
 Per `CLAUDE.md` "Push Hook Governance": the per-PR jobs in `ci.yml` are mirrored

@@ -891,6 +891,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /status                  - session and environment summary (the default view)",
         "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · doctor · info",
         "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
+        "  /venv [use <path>|off]   - Python virtualenv for this session: list, grant its bin/ (interpreter included), revoke",
         "  /settings permissions allow - same as /permissions (/allow is retired)",
         "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
         "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",

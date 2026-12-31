@@ -98,11 +98,11 @@ use crate::agentic::LiveOutputSession;
 #[cfg(test)]
 pub(crate) use shell::absent_binary_refusal;
 pub(crate) use shell::carried_tools_dir;
-pub use shell::venv_cmd_prefix;
 /// newt's control plane, which no host child receives (also what `--ambient` strips from
 /// the full environment it hands run_command and stdio MCP servers).
 pub use shell::CHILD_STRIPPED_AUTHORITY_ENV;
 pub use shell::CHILD_TMPDIR_ENV;
+pub use shell::{active_venv, selected_venv, set_session_venv, venv_cmd_prefix};
 #[cfg(test)]
 use shell::{
     confined_dispatch_args, confined_dispatch_args_with, confined_tools, decode_shell_stream,
@@ -598,14 +598,17 @@ fn append_routed_note(text: String, note: impl std::fmt::Display) -> String {
 }
 
 /// Does `just` have a justfile to find, starting at `dir`? `just` itself
-/// walks up from the cwd through every ancestor looking for `justfile` /
-/// `Justfile` (that's how a subcrate's `just check` finds the workspace
+/// walks up from the cwd through every ancestor looking for visible or
+/// hidden justfiles (that's how a subcrate's `just check` finds the workspace
 /// root's), so the routed check must do the same or it refuses to route a
 /// `just` call the shell path would have run fine. Not platform-gated —
 /// `std::path::Path::ancestors` and `.exists()` are portable.
 fn justfile_findable_from(dir: &std::path::Path) -> bool {
-    dir.ancestors()
-        .any(|d| d.join("justfile").exists() || d.join("Justfile").exists())
+    dir.ancestors().any(|d| {
+        ["justfile", "Justfile", ".justfile", ".Justfile"]
+            .iter()
+            .any(|name| d.join(name).exists())
+    })
 }
 
 /// A `WorkspaceDir` open error that means "the object escaped the fence" (the
@@ -5865,6 +5868,12 @@ async fn execute_authorized_tool(
             // command, so it runs exactly as the shell would have, in the
             // SAME resolved directory the route folded.
             let display = argv.join(" ");
+            // Keep the shorter positive limit even on the justfile fallback.
+            // A run_command hang guard is independent of a parsed timeout
+            // wrapper. Direct build_exec only has its own timeout.
+            let requested = routed.as_ref().and_then(|_| raw_args["timeout_secs"].as_u64());
+            let timeout_secs = args["timeout_secs"].as_u64();
+            let wall = routed_build_wall(timeout_secs, shell::build_wall(requested, command_budget));
             if wrapped.is_some() {
                 if let Some(slot) = command_directory {
                     let _ = slot.set(effective_dir.clone());
@@ -5878,7 +5887,7 @@ async fn execute_authorized_tool(
                         Err(error) => return host_return(error),
                     };
                 return executed(
-                    exec_confined_command(
+                    shell::exec_confined_command_with_broker(
                         &display,
                         &ran_in,
                         workspace,
@@ -5892,6 +5901,11 @@ async fn execute_authorized_tool(
                         spill_store,
                         live_output.clone(),
                         presentation,
+                        shell::CommandGuard::default(),
+                        &mut None,
+                        None,
+                        (wall < shell::LIFECYCLE_BUILD_TIMEOUT).then_some(wall.as_secs()),
+                        adopted.as_ref(),
                         command_budget,
                     )
                     .await,
@@ -5902,14 +5916,6 @@ async fn execute_authorized_tool(
             // (`build_piped_to_trim_route`) — the build's own exit code
             // still decides `outcome`; only the rendered text is cut.
             let trim = OutputTrim::from_json(args.get("trim"));
-            // F28 round 2 (PR-F28 review, Blocker 2): a routed `timeout N …`
-            // wrapper carries its parsed `N` here (`routing::strip_leading_timeout`),
-            // in place of the round-1 `timeout_dropped` flag that just threw
-            // it away. `0` is GNU `timeout`'s own "no timeout" — treated as
-            // "use the lane's own wall", never as an instant timeout.
-            let requested = wrapped.as_ref().and_then(|_| raw_args["timeout_secs"].as_u64());
-            let timeout_secs = args["timeout_secs"].as_u64();
-            let wall = routed_build_wall(timeout_secs, shell::build_wall(requested, command_budget));
             let (text, outcome) = run_confined_build_lane(
                 build_workspace,
                 &effective_dir,

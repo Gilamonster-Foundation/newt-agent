@@ -126,6 +126,7 @@ impl DisclosureFilter {
     /// filter before it is presented to an outbound request. Matches the raw
     /// registered value only (not re-encodings) — the broker holds the raw
     /// secret, so this is the precise question it asks.
+    #[doc(hidden)]
     #[must_use]
     pub fn has_secret(&self, value: &str) -> bool {
         self.secrets.iter().any(|s| s == value)
