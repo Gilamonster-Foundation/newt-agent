@@ -356,6 +356,7 @@ use chat::run_chat;
 pub(crate) use chat::{InputSurface, ReadOutcome};
 pub use color::color_supported;
 use color::{color_enabled_for, resolve_color_mode};
+pub use context_window::headless_limits;
 #[cfg(any(feature = "rich-tui", test))]
 pub(crate) use help::help_lines;
 pub use help::render_help;

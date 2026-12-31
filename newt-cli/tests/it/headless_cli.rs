@@ -229,6 +229,13 @@ async fn headless_tools_ignore_the_tui_model_access_grant() {
     assert_eq!(catalogs[0], catalogs[1]);
 }
 
+/// The model calls a server received, without the GETs that ask for its window.
+async fn model_calls(server: &MockServer) -> Vec<Request> {
+    let mut requests = server.received_requests().await.expect("journal");
+    requests.retain(|request| request.method.as_str() == "POST");
+    requests
+}
+
 fn contract_from(path: &std::path::Path) -> serde_json::Value {
     let records: Vec<serde_json::Value> = std::fs::read_to_string(path)
         .expect("read headless events")
@@ -1779,6 +1786,82 @@ kind = "openai"
     );
 }
 
+/// #3501: with no `--context-window`, headless used its defaults even when the server
+/// declared a window, so a model with a 1M window compacted at about 151k tokens. An
+/// explicit flag still wins, and a configured `num_ctx` still caps the allocation.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_uses_the_window_the_server_declares() {
+    for (kind, extra, flag, contract_window, num_ctx) in [
+        ("openai", "", None, 1_000_000, None),
+        ("openai", "", Some("65536"), 65_536, None),
+        ("ollama", "", None, 800_000, Some(800_000)),
+        (
+            "ollama",
+            "[tui]\nnum_ctx = 65536\n",
+            None,
+            65_536,
+            Some(65_536),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": "fixture", "max_model_len": 1_000_000}]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/show"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model_info": {"general.architecture": "x", "x.context_length": 1_000_000}
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        std::fs::write(
+            file("newt.toml"),
+            format!(
+                "default_backend = \"f\"\n{extra}\n[[backends]]\nname = \"f\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"{kind}\"\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        std::fs::write(file("task.md"), "Say hello.\n").unwrap();
+        let mut cmd = common::newt();
+        cmd.arg("--config")
+            .arg(file("newt.toml"))
+            .args(["headless", "--cwd"])
+            .arg(dir.path())
+            .arg("--instruction-file")
+            .arg(file("task.md"))
+            .arg("--events")
+            .arg(file("events.jsonl"));
+        if let Some(window) = flag {
+            cmd.args(["--context-window", window]);
+        }
+        let _ = cmd.assert();
+        let case = format!("{kind} {extra:?} {flag:?}");
+        let contract = contract_from(&file("events.jsonl"));
+        assert_eq!(
+            contract["effective_config"]["context_window"], contract_window,
+            "{case}"
+        );
+        let chat = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.url.path() == "/api/chat");
+        let sent = chat.and_then(|r| {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            body["options"]["num_ctx"].as_u64()
+        });
+        assert_eq!(sent, num_ctx, "{case}");
+    }
+}
+
 /// Drive `newt headless` against one fixed SSE reply on every POST; returns the
 /// POST count, the `solve_result` line and the contract record.
 async fn headless_against_stream(stream: String) -> (usize, serde_json::Value, serde_json::Value) {
@@ -2173,7 +2256,7 @@ async fn headless_reports_per_attempt_usage_and_a_verifiable_attempt_ledger() {
         let workspace = tempfile::tempdir().expect("temporary headless workspace");
         run_usage_solve(&server, workspace.path(), measured, true);
 
-        let posts = server.received_requests().await.expect("journal").len() as u64;
+        let posts = model_calls(&server).await.len() as u64;
         assert!(posts > 0, "measured={measured}: the run reached the model");
         let events_path = workspace.path().join("events.jsonl");
         let result = solve_result_from(&events_path);

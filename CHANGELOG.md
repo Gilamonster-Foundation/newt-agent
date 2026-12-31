@@ -44,6 +44,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - Compaction on the Ollama backend keeps each tool call with its results.
   Strict models rejected the next request when the calls were removed (#3501).
 
+- `newt headless` without `--context-window` now asks the server for the model's
+  window, as the TUI does, and applies a configured `num_ctx`. It used to
+  compact early on models with a large window (#3501).
+
 ## [0.9.0] — 2026-12-29
 
 ### Approve one change and check the result
