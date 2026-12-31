@@ -239,10 +239,15 @@ use super::*;
 ///
 /// #3584 removes one session command. The registry now has 34 commands
 /// and 43 tokens. Durable members remain available through `/flock`.
+///
+/// `/venv` adds one command and one token. Selecting an environment changes
+/// PATH and interpreter grants together for one session. A persistent
+/// setting or a permission alone would describe only part of the action.
+/// Both selection and revocation have event receipts. No aliases are added.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 34,
+        slash_commands().count() <= 35,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
@@ -251,7 +256,7 @@ fn the_registered_surface_only_shrinks() {
     assert_eq!(lookup("doctor").unwrap().name, "status");
     assert_eq!(lookup("vi").unwrap().name, "settings");
     assert!(
-        slash_tokens().len() <= 43,
+        slash_tokens().len() <= 44,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

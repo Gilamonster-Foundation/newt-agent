@@ -946,6 +946,10 @@ mod session_interpreters_tests;
 #[path = "permissions_tests/workspace_protection.rs"]
 mod workspace_protection_tests;
 
+#[cfg(test)]
+#[path = "permissions_tests/operator_venv.rs"]
+mod operator_venv_tests;
+
 /// The existing protection checks, injectable without filesystem access.
 pub(crate) trait PermissionProtection: Send + Sync {
     fn validate_caveats(&self, caveats: &newt_core::Caveats) -> anyhow::Result<()>;
@@ -989,6 +993,11 @@ pub(crate) struct PermissionPromptState {
     /// supplied values instead of one value with itself.
     pub(crate) workspace_key: String,
     session_grants: std::collections::BTreeSet<(newt_policy::DenialKind, String)>,
+    /// `/venv use`: the exec grants of the venv the operator selected. They
+    /// skip the danger filter, which guards against a model's prompt talking
+    /// the operator into an interpreter; nobody prompted for these. A deny
+    /// still beats them, and they never become durable.
+    operator_venv_grants: std::collections::BTreeSet<(newt_policy::DenialKind, String)>,
     pub(crate) durable_grants: newt_core::durable_grants::GrantSet,
     /// Invalid recalled approvals stay quarantined until the next session.
     rejected_durable_grants: std::cell::RefCell<newt_core::durable_grants::GrantSet>,
@@ -1200,20 +1209,33 @@ impl PermissionPromptState {
         let durable = self.durable_grants.iter().filter(move |(kind, target)| {
             danger.classify(*kind, target) != danger::DangerTier::High
         });
-        session.chain(durable).filter(move |(kind, target)| {
-            !self.recall_conflicts_with_denial(*kind, target)
-                && self.protection.as_ref().is_none_or(|guard| {
-                    match guard.validate_request(*kind, target) {
-                        Ok(()) => true,
-                        Err(error) => {
-                            if quarantine {
-                                self.reject_durable_grant(*kind, target, &error);
+        // The operator's selection still obeys denials and workspace protection.
+        session
+            .chain(durable)
+            .chain(&self.operator_venv_grants)
+            .filter(move |(kind, target)| {
+                !self.recall_conflicts_with_denial(*kind, target)
+                    && self.protection.as_ref().is_none_or(|guard| {
+                        match guard.validate_request(*kind, target) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                if quarantine {
+                                    self.reject_durable_grant(*kind, target, &error);
+                                }
+                                false
                             }
-                            false
                         }
-                    }
-                })
-        })
+                    })
+            })
+    }
+
+    /// Replace the operator's `/venv use` exec grants: the venv's executables,
+    /// or nothing for `/venv off`.
+    pub(crate) fn set_operator_venv_grants(&mut self, targets: impl IntoIterator<Item = String>) {
+        self.operator_venv_grants = targets
+            .into_iter()
+            .map(|target| (newt_policy::DenialKind::Exec, target))
+            .collect();
     }
 
     /// Fold this session's VERIFIED OCAP approve-store entries (#2524 item 1:

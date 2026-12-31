@@ -299,6 +299,70 @@ impl Session<'_> {
             println!();
             return Ok(Some(Step::Prompt));
         }
+        if command.body == "venv" || command.body.starts_with("venv ") {
+            let ws = std::path::Path::new(self.env.workspace);
+            let lines = match crate::venv::parse(&command.body["venv".len()..]) {
+                Err(usage) => vec![usage.to_string()],
+                Ok(crate::venv::VenvCommand::Status) => crate::venv::status_lines(
+                    newt_core::agentic::active_venv().as_deref(),
+                    newt_core::agentic::selected_venv().is_some(),
+                    ws,
+                    &crate::venv::detect(ws, crate::venv::child_dirs, std::path::Path::is_file),
+                ),
+                Ok(crate::venv::VenvCommand::Use(arg)) => {
+                    match crate::venv::resolve(ws, &arg, std::path::Path::is_file) {
+                        Err(refused) => vec![refused],
+                        Ok(venv) => {
+                            if !cfg!(unix) {
+                                print_newt(
+                                    "Selecting a virtualenv during a session requires Unix.",
+                                    self.ui.color,
+                                    self.ui.verbose,
+                                );
+                                return Ok(Some(Step::Prompt));
+                            }
+                            let bin = venv.join("bin");
+                            let grants =
+                                crate::executables_in(&[bin.to_string_lossy().into_owned()]);
+                            if grants.is_empty() {
+                                print_newt("No executable was found in the virtualenv bin directory. Selection unchanged.", self.ui.color, self.ui.verbose);
+                                return Ok(Some(Step::Prompt));
+                            }
+                            self.permissions
+                                .permission_state
+                                .set_operator_venv_grants(grants.iter().cloned());
+                            newt_core::agentic::set_session_venv(Some(&venv));
+                            let shown = venv.to_string_lossy();
+                            crate::event_receipt::venv_switched("use", &shown);
+                            let interpreter = std::fs::canonicalize(bin.join("python"))
+                                .map(|real| format!("; python is {}", real.display()))
+                                .unwrap_or_default();
+                            vec![format!(
+                                "venv {shown} selected for this session with {} executables{interpreter}. \
+                                 Denials and workspace protection still apply. /venv off revokes the selection.",
+                                grants.len()
+                            )]
+                        }
+                    }
+                }
+                Ok(crate::venv::VenvCommand::Off) => match newt_core::agentic::selected_venv() {
+                    None => vec!["no /venv use grant to revoke".to_string()],
+                    Some(venv) => {
+                        self.permissions
+                            .permission_state
+                            .set_operator_venv_grants([]);
+                        newt_core::agentic::set_session_venv(None);
+                        crate::event_receipt::venv_switched("off", &venv);
+                        vec![format!("venv {venv} grant revoked for this session")]
+                    }
+                },
+            };
+            for line in lines {
+                print_newt(&line, self.ui.color, self.ui.verbose);
+            }
+            println!();
+            return Ok(Some(Step::Prompt));
+        }
         if command.body == "permissions worktree-lift" {
             self.env.worktree_session.lift();
             print_newt("Worktree write restriction lifted for this task; ordinary permissions still apply.", self.ui.color, self.ui.verbose);
