@@ -1,6 +1,21 @@
 //! Session status and diagnostics.
 use super::*;
 
+/// Flip the machine-wide dock switch. Disabling ends this terminal's own dock
+/// first, whatever happens to the marker: an operator who asked to disconnect
+/// must not stay connected because a file could not be written.
+fn switch_docking(
+    root: Option<&std::path::Path>,
+    disable: bool,
+    stop: impl FnOnce(),
+) -> std::io::Result<bool> {
+    if disable {
+        stop();
+    }
+    let root = root.ok_or_else(|| std::io::Error::other("no config directory"))?;
+    newt_core::dock_registry::set_exposure_disabled(root, disable)
+}
+
 impl Session<'_> {
     pub(super) fn diagnostics(&mut self, command: Command<'_>) -> CommandResult {
         if command.body == "doctor" {
@@ -137,55 +152,48 @@ impl Session<'_> {
         if command.body == "dock" || command.body.starts_with("dock ") {
             let sub = command.body.strip_prefix("dock").unwrap_or("").trim();
             let cfg_dir = newt_core::Config::user_config_dir();
-            let marker = cfg_dir.as_ref().map(|d| d.join("dock-exposure-disabled"));
+            use newt_core::dock_registry::exposure_disabled;
             match sub {
-                "disable" | "off" => match marker.as_ref() {
-                    Some(m) => match std::fs::write(m, b"") {
-                        Ok(()) => {
-                            // #2085 PR-E2: the security
-                            // kill-switch, journalled ONLY when it
-                            // actually moved — a failed write that
-                            // left docking open must not leave a
-                            // record saying it was shut.
-                            crate::event_receipt::dock_switched(sub);
-                            print_newt(
-                        "remote HTMX docking DISABLED — every hub is forcibly undocked (fail-closed until `/dock enable`)",
-                        self.ui.color,
-                        self.ui.verbose,
-                    );
+                "disable" | "off" | "enable" | "on" => {
+                    let disable = matches!(sub, "disable" | "off");
+                    let switched = switch_docking(cfg_dir.as_deref(), disable, || {
+                        #[cfg(feature = "mesh")]
+                        self.stop_dock();
+                    });
+                    let notice = match switched {
+                        Ok(changed) => {
+                            if changed {
+                                crate::event_receipt::dock_switched(sub);
+                            }
+                            if disable {
+                                "remote docking DISABLED for this machine until `/dock enable`"
+                            } else {
+                                "remote docking re-enabled for approved peers"
+                            }
                         }
-                        Err(e) => print_newt(
-                            &format!("could not disable docking: {e}"),
-                            self.ui.color,
-                            self.ui.verbose,
-                        ),
-                    },
-                    None => print_newt(
-                        "no config dir; cannot set the dock kill-switch",
-                        self.ui.color,
-                        self.ui.verbose,
-                    ),
-                },
-                "enable" | "on" => {
-                    if let Some(m) = marker.as_ref() {
-                        let _ = std::fs::remove_file(m);
-                        // The other direction is a `Grant`, and it
-                        // is journalled for the same reason: a
-                        // switch recorded only when it shuts reads
-                        // as still shut forever.
-                        crate::event_receipt::dock_switched(sub);
-                    }
-                    print_newt(
-                        "remote HTMX docking re-enabled — approved hubs may dock again",
-                        self.ui.color,
-                        self.ui.verbose,
-                    );
+                        Err(e) => {
+                            let action = if disable { "disable" } else { "enable" };
+                            print_newt(
+                                &format!("could not {action} docking: {e}"),
+                                self.ui.color,
+                                self.ui.verbose,
+                            );
+                            return Ok(Some(Step::Prompt));
+                        }
+                    };
+                    print_newt(notice, self.ui.color, self.ui.verbose);
                 }
                 "status" | "" => {
-                    let disabled = marker.as_ref().is_some_and(|m| m.exists());
+                    let disabled = cfg_dir.as_deref().is_none_or(exposure_disabled);
+                    #[cfg(feature = "mesh")]
+                    if !disabled {
+                        self.dock_status();
+                    } else if self.tools.dock.is_some() {
+                        println!("Agent Mesh paused. Use /dock stop to stay disconnected after /dock enable.");
+                    }
                     print_newt(
                         &format!(
-                            "remote HTMX docking: {}",
+                            "remote docking: {}",
                             if disabled {
                                 "DISABLED (kill-switch on)"
                             } else {
@@ -219,8 +227,20 @@ impl Session<'_> {
                         println!("  durable revoke: `newt dock revoke-all`");
                     }
                 }
-                other => print_newt(
-                    &format!("unknown /dock subcommand `{other}` — try disable | enable | status"),
+                #[cfg(feature = "mesh")]
+                other => {
+                    if let Err(err) = self.mesh_command(other) {
+                        let message = crate::transcript_pager::escaped_line(&format!("{err:#}"));
+                        print_newt(
+                            &format!("Agent Mesh: {message}"),
+                            self.ui.color,
+                            self.ui.verbose,
+                        );
+                    }
+                }
+                #[cfg(not(feature = "mesh"))]
+                _ => print_newt(
+                    "This build supports /dock status, disable and enable. For session docking, install a release binary or build newt-agent with --features mesh.",
                     self.ui.color,
                     self.ui.verbose,
                 ),
@@ -374,3 +394,25 @@ impl Session<'_> {
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+
+#[cfg(test)]
+mod tests {
+    use super::switch_docking;
+
+    /// Review of #3928: a failed marker write left the share running.
+    #[test]
+    fn disabling_stops_the_dock_even_when_the_marker_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        for root in [None, Some(missing.as_path())] {
+            let mut stopped = false;
+            assert!(switch_docking(root, true, || stopped = true).is_err());
+            assert!(stopped, "{root:?}");
+        }
+        let mut stopped = false;
+        assert!(switch_docking(Some(dir.path()), true, || stopped = true).unwrap());
+        assert!(stopped);
+        let enable = switch_docking(Some(dir.path()), false, || panic!("enable stops nothing"));
+        assert!(enable.unwrap());
+    }
+}

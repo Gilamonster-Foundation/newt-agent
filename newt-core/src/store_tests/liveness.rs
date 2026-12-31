@@ -2,6 +2,24 @@ use super::liveness::{boot_epoch, owner_coordinate};
 use super::*;
 
 #[test]
+fn materializing_a_claimed_tab_preserves_its_title_and_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConversationStore::new(dir.path(), dir.path(), 100).unwrap();
+    let id = crate::new_conversation_id();
+    assert!(store.ensure_claimed(&id, "Shared session", None).is_err());
+    assert!(!store.exists(&id).unwrap());
+    store.claim(&id).unwrap();
+    store.ensure_claimed(&id, "Original", None).unwrap();
+    store.append_turn(&id, "first", "reply").unwrap();
+    store.ensure_claimed(&id, "Replacement", None).unwrap();
+    let record = store.load(&id).unwrap();
+    assert_eq!(record.title, "Original");
+    assert_eq!(record.turns.len(), 1);
+    store.release(&id).unwrap();
+    assert!(store.ensure_claimed(&id, "Shared session", None).is_err());
+}
+
+#[test]
 fn boot_epoch_subtracts_before_flooring_to_seconds() {
     use std::time::Duration;
     let real = Duration::new(100, 100);
