@@ -254,6 +254,11 @@ impl Session<'_> {
                             holders,
                             base: self.permissions.cap.caveats(),
                             ceiling: self.permissions.cap.delegation().map(|d| d.caveats()),
+                            saved: crate::ocap_audit::SavedStore {
+                                config: self.permissions.permission_config_path.as_deref(),
+                                key: self.permissions.key_path.as_deref(),
+                                workspace: std::path::Path::new(self.env.workspace),
+                            },
                         },
                         self.ui.interactive,
                         self.ui.ask_surface,

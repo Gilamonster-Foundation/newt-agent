@@ -2,7 +2,7 @@
 //! private atomic replacement, and concurrent writers using disposable keys.
 
 use agent_mesh_protocol::UserKey;
-use newt_core::durable_grants::{load, merge, store_path, GrantSet};
+use newt_core::durable_grants::{load, merge, remove, store_path, GrantSet};
 use newt_core::secrets::{TokenIdentity, AGE_ARMOR_MAGIC};
 use newt_policy::DenialKind;
 
@@ -99,6 +99,45 @@ fn durable_grants_merge_preserves_existing_workspaces_and_is_idempotent() {
             &all
         );
     }
+}
+
+/// #3700: one mistaken save can be undone without losing the others.
+#[test]
+fn durable_grants_remove_takes_only_the_chosen_grant_from_one_workspace() {
+    let root = UserKey::generate();
+    let encryption = TokenIdentity::generate();
+    let directory = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grants.age");
+    let all = grants();
+    let gone = GrantSet::from([(DenialKind::Exec, "helper".to_string())]);
+
+    // Nothing to remove writes nothing, not even an empty store.
+    remove(&path, first.path(), &gone, &root, &encryption).unwrap();
+    assert!(!path.exists());
+
+    for workspace in [first.path(), second.path()] {
+        merge(&path, workspace, &all, &root, &encryption).unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let other_root = UserKey::generate();
+    assert!(remove(&path, first.path(), &gone, &other_root, &encryption).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let saved = remove(&path, first.path(), &gone, &root, &encryption).unwrap();
+    let left: GrantSet = all.difference(&gone).cloned().collect();
+    assert_eq!(saved.grants(), &left);
+    let read = |workspace| load(&path, workspace, &root.public(), &encryption).unwrap();
+    assert_eq!(read(first.path()).grants(), &left);
+    assert_eq!(read(second.path()).grants(), &all);
+
+    let written = std::fs::read(&path).unwrap();
+    remove(&path, first.path(), &gone, &root, &encryption).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), written, "already gone");
+    remove(&path, first.path(), &all, &root, &encryption).unwrap();
+    assert!(read(first.path()).grants().is_empty());
+    assert_eq!(read(second.path()).grants(), &all);
 }
 
 #[test]

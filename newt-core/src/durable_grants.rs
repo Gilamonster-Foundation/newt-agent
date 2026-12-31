@@ -167,15 +167,54 @@ pub fn merge(
     if additions.is_empty() {
         return load(path, workspace, &root.public(), encryption);
     }
+    update(path, workspace, root, encryption, |grants| {
+        grants.extend(additions.iter().cloned());
+    })
+}
+
+/// Take exact grants out of one workspace's set (#3700), under the same lock,
+/// signing, atomic write and read-back as [`merge`]. Other workspaces, profiles
+/// and history keep their content. A grant the store does not hold is not an
+/// error, and a call that removes nothing writes nothing.
+pub fn remove(
+    path: &Path,
+    workspace: &Path,
+    removals: &GrantSet,
+    root: &UserKey,
+    encryption: &TokenIdentity,
+) -> anyhow::Result<VerifiedGrants> {
+    update(path, workspace, root, encryption, |grants| {
+        grants.retain(|grant| !removals.contains(grant));
+    })
+}
+
+/// The one locked read, change, sign, write and read-back of a workspace's set.
+fn update(
+    path: &Path,
+    workspace: &Path,
+    root: &UserKey,
+    encryption: &TokenIdentity,
+    change: impl FnOnce(&mut GrantSet),
+) -> anyhow::Result<VerifiedGrants> {
     let workspace = workspace_binding(workspace)?;
     let destination = crate::atomic_fs::ResolvedPath::resolve(path)?;
     let _lock = crate::atomic_fs::acquire_lock(&destination.lock_path())?;
     let mut payload = read_payload(destination.as_path(), &root.public(), encryption)?;
-    payload
+    let before = payload
         .workspaces
-        .entry(workspace.clone())
-        .or_default()
-        .extend(additions.iter().cloned());
+        .get(&workspace)
+        .cloned()
+        .unwrap_or_default();
+    let mut grants = before.clone();
+    change(&mut grants);
+    if grants == before {
+        return verified_for(payload, &workspace);
+    }
+    if grants.is_empty() {
+        payload.workspaces.remove(&workspace);
+    } else {
+        payload.workspaces.insert(workspace.clone(), grants);
+    }
     let ciphertext = encode(&payload, root, encryption)?;
     let expected = payload.content_id()?;
     destination.atomic_write_private(ciphertext.as_bytes())?;

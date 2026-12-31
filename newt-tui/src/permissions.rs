@@ -25,8 +25,11 @@ mod revoke;
 #[path = "permission_workflow.rs"]
 mod workflow;
 pub(crate) use newt_policy::PermissionAction as PromptChoice;
+#[cfg(any(test, feature = "rich-tui"))]
 pub(crate) use revoke::kinds_of as revoke_kinds;
 pub(crate) use revoke::same_target;
+#[cfg(any(test, feature = "rich-tui"))]
+pub(crate) use workflow::remove_saved_grant;
 pub(crate) use workflow::{load_session_grants, PermissionWorkflow};
 // D0 (#1878): the legacy form is not named here at all any more. C0a moved
 // rendering off it; C3c removed the web card's reconstruction; D0 moved the

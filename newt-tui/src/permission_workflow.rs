@@ -59,6 +59,34 @@ pub(super) fn store_session_grants(
         .map_err(|error| error.to_string())
 }
 
+/// Take one saved grant out of this workspace's set (`/ocap audit`), and return
+/// what the store still holds for it. Never generates a key.
+#[cfg(any(test, feature = "rich-tui"))]
+pub(crate) fn remove_saved_grant(
+    config: Option<&Path>,
+    key: Option<&Path>,
+    workspace: &Path,
+    grant: &(newt_policy::DenialKind, String),
+) -> Result<GrantSet, String> {
+    let config = config.ok_or("no trusted configuration: the saved grants cannot be located")?;
+    let root = newt_identity::load_user_key(
+        key.ok_or("permanent permissions signing key is unavailable")?,
+    )
+    .map_err(|error| error.to_string())?;
+    let identity = newt_core::secrets::load_identity()
+        .map_err(|error| error.to_string())?
+        .ok_or("permanent permissions encryption identity is missing")?;
+    newt_core::durable_grants::remove(
+        &newt_core::durable_grants::store_path(config),
+        workspace,
+        &GrantSet::from([grant.clone()]),
+        &root,
+        &identity,
+    )
+    .map(|verified| verified.grants().clone())
+    .map_err(|error| format!("{error:#}"))
+}
+
 pub(super) fn review_session_grants(
     state: &mut PermissionPromptState,
     preset: Option<&newt_core::Caveats>,
@@ -90,7 +118,7 @@ pub(super) fn review_session_grants(
         .join("\n");
     let interaction = SurfaceInteraction::blocking(newt_core::interaction_form::confirm(
         format!("Are you sure? Make all {} session allows permanent for this workspace?\n\n{list}\n\nOnly these session allows will be saved, signed and encrypted. Allow-once, CLI and config grants are excluded.", snapshot.len()),
-        "Cancel is the default. PgUp/PgDn scroll the full list. A saved grant is revoked by deleting ocap/session-grants.age and restarting, which drops every workspace's saved grants; /ocap audit narrows only this session.",
+        "Cancel is the default. PgUp/PgDn scroll the full list. /ocap audit lists saved grants and removes the ones you pick.",
         "Make permanent", "Cancel (default)",
     )).with_default_option(OptionId::new(newt_core::interaction_form::NO).expect("constant option id"));
     let confirmed = match ask(&interaction) {
