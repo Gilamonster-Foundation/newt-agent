@@ -98,11 +98,11 @@ use crate::agentic::LiveOutputSession;
 #[cfg(test)]
 pub(crate) use shell::absent_binary_refusal;
 pub(crate) use shell::carried_tools_dir;
-pub use shell::venv_cmd_prefix;
 /// newt's control plane, which no host child receives (also what `--ambient` strips from
 /// the full environment it hands run_command and stdio MCP servers).
 pub use shell::CHILD_STRIPPED_AUTHORITY_ENV;
 pub use shell::CHILD_TMPDIR_ENV;
+pub use shell::{active_venv, selected_venv, set_session_venv, venv_cmd_prefix};
 #[cfg(test)]
 use shell::{
     confined_dispatch_args, confined_dispatch_args_with, confined_tools, decode_shell_stream,

@@ -65,6 +65,9 @@ pub(super) fn ask(
 ) -> (usize, bool) {
     let prompts = Cell::new(0);
     let mut script = vec![choice].into_iter();
+    state
+        .ocap_policy_config
+        .get_or_insert_with(|| config.to_path_buf());
     let decision = PromptPermissionGate {
         pending_command_retries: Default::default(),
         state,

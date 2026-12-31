@@ -176,12 +176,12 @@ fn a_reload_after_another_writer_removed_an_entry_keeps_it_listed() {
     );
 }
 
-/// #3684: `$NEWT_CONFIG` names another config, so the gate
-/// reloads beside it. The start-up grants stay in force and must stay listed,
-/// and the audit must read the file the gate reloaded from.
+/// #3684: with `$NEWT_CONFIG` naming another config, the start-up grants stay
+/// in force and must stay listed. #3699: the gate saves to the store start-up
+/// loaded, so the audit reads both entries from that one file.
 #[cfg(unix)]
 #[test]
-fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
+fn a_save_under_a_pinned_config_keeps_the_startup_grants_listed() {
     let dir = tempfile::tempdir().unwrap();
     let (key, user_config, key_path) = key_and_config(dir.path());
     let (mut state, _) = start(
@@ -206,23 +206,21 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
         "jq is in force with no row: {listed:?} {lines:?}"
     );
     let jq = row_with(&listed, "jq");
-    assert!(
-        matches!(jq, AuditRow::Durable { index: None, .. }),
-        "the audit must read the file the gate reloaded from: {jq:?}"
-    );
     let wc = row_with(&listed, "wc");
-    assert!(
-        matches!(
-            wc,
-            AuditRow::Durable {
-                index: Some(0),
-                active: true,
-                ..
-            }
-        ),
-        "the audit must read the file the gate reloaded from: {wc:?}"
-    );
-    remove(&mut state, &pinned, &jq);
+    for row in [&jq, &wc] {
+        assert!(
+            matches!(
+                row,
+                AuditRow::Durable {
+                    index: Some(_),
+                    active: true,
+                    ..
+                }
+            ),
+            "both entries are in the one store: {row:?}"
+        );
+    }
+    remove(&mut state, &user_config, &jq);
     assert_eq!(
         next(&mut state, &pinned, &key_path, DenialKind::Exec, "jq"),
         1

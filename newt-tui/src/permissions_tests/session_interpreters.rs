@@ -2,9 +2,12 @@
 //! `[s]ession allow` hold an interpreter. Empty by default.
 
 use super::danger::{DangerTable, DangerTier};
-use super::permission_prompt_tests::scripted_gate;
-use super::{permission_policy, Audience, PermissionPromptState, PromptChoice};
-use newt_core::Caveats;
+use super::permission_prompt_tests::{scripted_gate, store_and_conv};
+use super::{
+    permission_definition, permission_policy, Audience, PermissionPromptState, PromptChoice,
+};
+use newt_core::interaction_offer::OfferDanger;
+use newt_core::{AnswerOutcome, Caveats};
 use newt_policy::caveats::Scope;
 use newt_policy::{CaveatsExt as _, DenialKind, PermissionGate as _, PermissionRequest};
 use std::cell::Cell;
@@ -22,8 +25,8 @@ fn python_request() -> PermissionRequest {
     }
 }
 
-fn offered(danger: &DangerTable) -> (Vec<PromptChoice>, String) {
-    let (actions, note) = permission_policy(&python_request(), danger, Audience::Terminal);
+fn offered(danger: &DangerTable, audience: Audience) -> (Vec<PromptChoice>, String) {
+    let (actions, note) = permission_policy(&python_request(), danger, audience);
     (
         actions.into_iter().map(|a| a.action).collect(),
         note.unwrap_or_default(),
@@ -35,12 +38,12 @@ fn offered(danger: &DangerTable) -> (Vec<PromptChoice>, String) {
 /// allow is there.
 #[test]
 fn the_prompt_offers_session_allow_only_for_an_opted_in_interpreter() {
-    let (default, _) = offered(&DangerTable::builtin());
+    let (default, _) = offered(&DangerTable::builtin(), Audience::Terminal);
     assert!(!default.contains(&PromptChoice::AllowSession));
 
     let opted = DangerTable::builtin().with_session_interpreters(["python3"]);
     assert_eq!(opted.classify(DenialKind::Exec, PYTHON), DangerTier::High);
-    let (actions, note) = offered(&opted);
+    let (actions, note) = offered(&opted, Audience::Terminal);
     assert!(actions.contains(&PromptChoice::AllowSession), "{actions:?}");
     assert!(
         !actions.contains(&PromptChoice::AllowPermanent),
@@ -123,4 +126,115 @@ fn a_session_allow_of_an_opted_in_interpreter_is_held_and_recalled() {
         };
         assert_eq!(refreshed.permits_exec(PYTHON), held);
     }
+}
+
+/// The opt-in is the terminal's (#3972 review): the web form is exactly the
+/// one it had without the opt-in, note included.
+#[test]
+fn the_web_form_ignores_the_interpreter_opt_in() {
+    let opted = DangerTable::builtin().with_session_interpreters(["python3"]);
+    let (actions, note) = offered(&opted, Audience::Web);
+    assert!(
+        !actions.contains(&PromptChoice::AllowSession),
+        "{actions:?}"
+    );
+    assert!(
+        note.contains("session authorization is unavailable"),
+        "{note}"
+    );
+    assert_eq!(
+        (actions, note),
+        offered(&DangerTable::builtin(), Audience::Web)
+    );
+}
+
+/// A forged web `AllowSession` is refused twice with the opt-in on: by the
+/// store, because the published form never offered it, and by the gate, when
+/// the stored answer itself was tampered with.
+#[test]
+fn a_forged_web_session_allow_of_an_opted_in_interpreter_is_refused() {
+    let (root, _ws, store, conv) = store_and_conv();
+    // A genuine session allow of a low-danger command, to copy into the row.
+    let mut low = python_request();
+    low.target = "cargo".into();
+    let donor_conv = store.create("donor", None).unwrap();
+    let donor = store
+        .publish_interaction_offer(
+            &donor_conv,
+            &permission_definition(&low, &DangerTable::builtin(), Audience::Web),
+            OfferDanger::Low,
+            &[Audience::Web],
+        )
+        .unwrap();
+    let answer = |conv: &str, id: &str| {
+        store
+            .answer_interaction_offer(conv, id, PromptChoice::AllowSession, Audience::Web)
+            .unwrap()
+    };
+    assert_eq!(answer(&donor_conv, &donor), AnswerOutcome::Answered);
+
+    let mut state = PermissionPromptState {
+        web_store: Some(store.clone()),
+        ..Default::default()
+    };
+    let (decision, outcome) = std::thread::scope(|scope| {
+        let client = scope.spawn(|| {
+            let offer = loop {
+                if let Some(offer) = store.pending_interaction_offer(&conv).unwrap() {
+                    break offer.instance_id;
+                }
+                std::thread::yield_now();
+            };
+            let outcome = answer(&conv, &offer);
+            rusqlite::Connection::open(root.path().join("conversations.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE interaction_offers SET outcome = 'answered', response_json =
+                       (SELECT response_json FROM interaction_offers WHERE instance_id = ?1)
+                     WHERE instance_id = ?2",
+                    [&donor, &offer],
+                )
+                .unwrap();
+            outcome
+        });
+        let mut gate = scripted_gate(
+            &mut state,
+            base(),
+            None,
+            None,
+            vec![],
+            Rc::new(Cell::new(0)),
+        );
+        gate.conversation_id = conv.clone();
+        gate.danger = DangerTable::builtin().with_session_interpreters(["python3"]);
+        let decision = gate.ask(&[python_request()]);
+        (decision, client.join().unwrap())
+    });
+    assert_eq!(outcome, AnswerOutcome::InvalidAction);
+    assert!(matches!(decision, newt_policy::PermissionDecision::Deny));
+    assert!(state.session_grants.is_empty());
+    assert_eq!(
+        state.decisions.last().unwrap().scope,
+        "session-allow-refused-high-danger"
+    );
+}
+
+/// Recall widens to opted-in interpreters only: a session `Build` grant is
+/// still answered by `session_grant_covers`, never replayed as a caveat.
+#[test]
+fn a_session_build_grant_stays_out_of_recall() {
+    let mut state = PermissionPromptState {
+        session_interpreters: vec!["python3".to_owned()],
+        ..Default::default()
+    };
+    let python = (DenialKind::Exec, PYTHON.to_owned());
+    state.session_grants.insert(python.clone());
+    state
+        .session_grants
+        .insert((DenialKind::Build, "/ws".to_owned()));
+    let recalled: Vec<_> = state
+        .recalled_grants(&state.danger_table())
+        .cloned()
+        .collect();
+    assert_eq!(recalled, [python]);
 }
