@@ -319,8 +319,7 @@ mod pin_tests {
     #[test]
     fn saved_write_grant_excludes_exec_pin() {
         let _env = newt_core::process_env::lock();
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let temp = newt_core::test_guard::owner_only_tempdir();
         let bin = temp.path().canonicalize().unwrap();
         let program = bin.join("gh");
         std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();

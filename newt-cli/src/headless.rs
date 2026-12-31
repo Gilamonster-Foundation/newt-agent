@@ -333,6 +333,22 @@ fn apply_context_config(driver: &mut TurnDriverConfig, context: Option<&newt_cor
     driver.context_manager = context.manager;
 }
 
+/// The window the server declares for `model`. The timeout only bounds a hung server.
+async fn served_window(
+    kind: BackendKind,
+    url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> Option<u32> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    newt_core::backend_probe::api_for(kind)
+        .context_window(&client, url, model, api_key)
+        .await
+}
+
 fn apply_context_window(driver: &mut TurnDriverConfig, context_window: u32) {
     let input_budget =
         newt_core::config::input_percentage_ceiling(context_window, driver.input_ceiling_pct);
@@ -402,7 +418,7 @@ fn projected_cognition(
 /// `0` when the turn completed, `1` on an infrastructure/turn failure. (Task
 /// pass/fail is Terminal-Bench's job via the task's own verification — this exit
 /// code is only "did the agent run cleanly".)
-pub async fn run(args: HeadlessArgs) -> Result<i32> {
+pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
     // 0. The explicit scratchpad seed is admitted before anything else runs.
     let scratchpad = match &args.scratchpad_state {
         Some(path) => Some(seed_scratchpad(
@@ -864,9 +880,20 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // and output, gating on the undiscounted window overruns it during
     // generation. `num_ctx` is inert on the OpenAI wire but carries the full
     // window locally (and remains a real wire option on the Ollama path).
-    if let Some(cw) = args.context_window {
+    let served_window = if let Some(cw) = args.context_window {
         apply_context_window(&mut dc, cw);
-    }
+        Some(cw)
+    } else {
+        // #3501: ask the server, as the TUI does. No answer keeps the defaults.
+        let served = served_window(kind, &url, &model, dc.api_key.as_deref()).await;
+        let (num_ctx, safe_context) = newt_tui::headless_limits(&cfg, kind, &model, served);
+        if num_ctx.is_some() {
+            dc.num_ctx = num_ctx;
+            dc.safe_context = safe_context;
+            args.context_window = num_ctx;
+        }
+        served
+    };
     // Captured before `dc` moves into the driver: the cap the run ACTUALLY
     // uses initially (post `--max-rounds`), for the contract's effective_config.
     let max_rounds = dc.max_tool_rounds as u32;
@@ -916,7 +943,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                     backend_name: &backend_name,
                     serving: backend_serving,
                     model: &model,
-                    served_window: args.context_window,
+                    served_window,
                 },
                 dc.report_sink.as_deref(),
                 args.member.then_some(&dc.exposure),

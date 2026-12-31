@@ -555,6 +555,72 @@ fn skill_2799_reuse_is_success_and_context_scoped() {
     }
 }
 
+/// #3677: an identical search is answered without a second walk, and anything
+/// that may change its answer lets it run again.
+#[test]
+fn a_repeated_search_is_not_run_again_until_something_changes() {
+    let (_dir, workspace, caveats) = read_memo_fixture("src/lib.rs", "x");
+    let scope = ReadScope {
+        workspace: &workspace,
+        caveats: &caveats,
+    };
+    let args = serde_json::json!({"pattern": "needle"});
+    for (name, result, narrow) in [
+        ("grep", "a.txt:1:needle", false),
+        (
+            "grep",
+            "a.txt:1:needle\n[stopped at 1 results; narrow]\n[2 file(s) not searched: x]",
+            true,
+        ),
+        ("find", "a.txt\n… (truncated at 1 matches)", true),
+    ] {
+        let searched = || {
+            let mut guard = RepeatCallGuard::default();
+            assert!(guard.cached_read(name, &args, scope).is_none());
+            guard.record(name, &args, true, result, None, scope);
+            guard
+        };
+        let mut guard = searched();
+        let again = guard.cached_read(name, &args, scope).unwrap();
+        assert!(again.starts_with("Not searched again"), "{again}");
+        assert_eq!(again.contains("narrower `path`"), narrow, "{again}");
+        let scoped = serde_json::json!({"pattern": "needle", "path": "src"});
+        assert!(guard.cached_read(name, &scoped, scope).is_none());
+        // One file is cheap to search and may be a log that is still growing.
+        let file = serde_json::json!({"pattern": "x", "path": "src/lib.rs"});
+        guard.record(name, &file, true, result, None, scope);
+        assert!(guard.cached_read(name, &file, scope).is_none());
+        // A read changes nothing.
+        guard.record("list_dir", &serde_json::json!({}), true, "src", None, scope);
+        assert!(guard.cached_read(name, &args, scope).is_some());
+
+        // A failed command may have written before it failed.
+        for (tool, ok) in [("write_file", true), ("run_command", false)] {
+            let mut guard = searched();
+            let call = serde_json::json!({"path": "a.txt", "command": "make"});
+            guard.record(tool, &call, ok, "done", None, scope);
+            assert!(guard.cached_read(name, &args, scope).is_none(), "{tool}");
+        }
+        let mut guard = searched();
+        guard.release_read_memos();
+        assert!(
+            guard.cached_read(name, &args, scope).is_none(),
+            "compaction"
+        );
+        let elsewhere = ReadScope {
+            workspace: "/elsewhere",
+            ..scope
+        };
+        assert!(searched().cached_read(name, &args, elsewhere).is_none());
+        let wider = newt_policy::caveats::Caveats::top();
+        let regranted = ReadScope {
+            caveats: &wider,
+            ..scope
+        };
+        assert!(searched().cached_read(name, &args, regranted).is_none());
+    }
+}
+
 #[test]
 fn classifier_leaves_ordinary_successes_repeatable() {
     // #2637: a bare read (no offset/limit) is ALSO an ordinary, non-refusing

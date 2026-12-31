@@ -206,7 +206,7 @@ async fn durable_conversation(override_default: bool, limit: Option<(u64, u32)>)
             member_ends(&events)[1]["end"],
             serde_json::json!(newt_core::TurnEndReason::RunAllowance)
         );
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(model_calls(&server).await.len(), 1);
         return;
     }
     // The harness's own preamble counts as a user message, so only the step
@@ -234,7 +234,7 @@ async fn durable_conversation(override_default: bool, limit: Option<(u64, u32)>)
     assert!(receipts[0]["loadout"]["id"].is_string());
     assert_eq!(receipts[0], receipts[1]);
     if override_default {
-        let requests = session.received_requests().await.unwrap();
+        let requests = model_calls(&session).await;
         assert_eq!(
             requests.len(),
             2,
@@ -396,7 +396,7 @@ async fn a_durable_member_runs_the_adopted_model_of_a_backend_that_declares_none
     }
     drop(stdin);
     let _ = child.wait().await;
-    let requests = server.received_requests().await.unwrap();
+    let requests = model_calls(&server).await;
     assert!(!requests.is_empty());
     for request in requests {
         assert_eq!(
@@ -837,7 +837,7 @@ async fn a_durable_member_ended_mid_turn_cancels_the_turn_and_exits() {
     // Wait until the backend has received the request, so the turn is
     // genuinely mid-turn when the shepherd ends the member.
     let started = std::time::Instant::now();
-    while server.received_requests().await.unwrap().is_empty() {
+    while model_calls(&server).await.is_empty() {
         assert!(
             started.elapsed() < newt_core::test_guard::HANG_GUARD,
             "the request never reached the backend"

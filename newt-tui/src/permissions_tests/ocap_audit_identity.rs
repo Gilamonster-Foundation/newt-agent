@@ -230,6 +230,7 @@ fn a_ceiling_with_a_value_narrows_the_sessions_own_authority() {
             holders: None,
             base: &base,
             ceiling,
+            saved: super::ocap_audit_gate::no_store(),
         };
         ocap_audit::remove(&mut state, "", &row, None, &session).unwrap()
     };

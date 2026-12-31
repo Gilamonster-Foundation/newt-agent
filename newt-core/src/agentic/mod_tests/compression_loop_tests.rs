@@ -1940,3 +1940,77 @@ async fn compaction_2799_releases_skill_reuse_in_real_loop() {
         );
     }
 }
+
+/// #3677, the issue's reproduction: four identical broad searches whose first
+/// 100 hits are decoys, then the same search with a `path`. The real tool runs
+/// over real files. Only the first broad search and the narrowed one walk.
+#[serial_test::serial(real_fs)]
+#[tokio::test]
+async fn identical_searches_walk_once_and_a_narrowed_one_runs() {
+    use crate::agentic::tools::grep_tool::{InterruptProbe, INTERRUPT_AFTER_READ};
+    let ws = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        ("a-decoy/list.txt", "needle placeholder\n".repeat(101)),
+        ("z-target/record.rs", "fn needle() {}\n".to_string()),
+    ] {
+        let file = ws.path().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let server = MockServer::start().await;
+    let last = Arc::new(Mutex::new(Vec::new()));
+    let observed = last.clone();
+    let round = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(move |req: &Request| {
+            *observed.lock().unwrap() = body_json(req)["messages"].as_array().unwrap().clone();
+            let args = match round.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0..4 => serde_json::json!({"pattern": "needle"}),
+                4 => serde_json::json!({"pattern": "needle", "path": "z-target"}),
+                _ => {
+                    return ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"message": {"content": "found it"}}))
+                }
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": {"content": "", "tool_calls": [
+                    {"function": {"name": "grep", "arguments": args}}
+                ]}
+            }))
+        })
+        .mount(&server)
+        .await;
+    let workspace = ws.path().to_string_lossy().to_string();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let messages = msgs();
+    let mut events = Vec::new();
+    let mut c = ctx(&uri, &messages, &caveats, &workspace);
+    c.max_tool_rounds = 10;
+    // Room for every result: compaction would rightly let a search run again.
+    c.mid_loop_trim_tokens = None;
+    c.tool_events = Some(&mut events);
+    let probe = Arc::new(InterruptProbe::default());
+    INTERRUPT_AFTER_READ
+        .scope(probe.clone(), chat_complete(c, &mut NoMcp))
+        .await
+        .unwrap();
+
+    let cached: Vec<_> = events.iter().map(|e| e.from_cache).collect();
+    assert_eq!(cached, [false, true, true, true, false]);
+    // One file for the capped broad walk, one for the narrowed walk.
+    assert_eq!(probe.files.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let last = last.lock().unwrap();
+    let results: Vec<_> = last
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert!(results[1].contains("narrower `path`"), "{}", results[1]);
+    assert!(
+        results[4].contains("z-target/record.rs:1:fn needle"),
+        "{}",
+        results[4]
+    );
+}

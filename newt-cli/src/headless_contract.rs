@@ -52,8 +52,8 @@ pub struct ContractInputs<'a> {
     pub backend_kind: &'a str,
     /// One of the [`outcome_label`] strings.
     pub outcome: &'static str,
-    /// The `--context-window` pin the agent ran with; `None` ⇒ omitted (the
-    /// agent used its defaults — nothing authoritative to report).
+    /// The window the agent ran with: `--context-window`, else the one resolved
+    /// from the server and config. `None` ⇒ omitted (neither gave one).
     pub context_window: Option<u32>,
     /// The tenacity level the run resolved (the explicit choice, else `normal`).
     pub tenacity: &'a str,

@@ -73,7 +73,7 @@ pub(crate) mod exposure;
 pub(crate) mod forge_guard;
 mod git_words;
 mod governed_command;
-mod grep_tool;
+pub(super) mod grep_tool;
 mod live_output;
 pub(super) mod member_hook;
 #[cfg(feature = "confine")]

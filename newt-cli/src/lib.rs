@@ -1011,7 +1011,8 @@ pub enum Command {
         /// The served model's FULL context window (e.g. llama.cpp `--ctx-size`,
         /// 32768). Newt gates input at the tighter of the configured percentage
         /// ceiling and the room left by the request's maximum output, so a long
-        /// turn compacts instead of overrunning the shared window.
+        /// turn compacts instead of overrunning the shared window. Without
+        /// this flag newt asks the server, then uses the configured window.
         /// When tool schemas would use over half the input budget, a default
         /// run starts with the pi prompt, four tools and tool_search. Explicit
         /// prompt or tool settings take precedence.

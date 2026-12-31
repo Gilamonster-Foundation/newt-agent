@@ -29,6 +29,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   session approval for the interpreters you name. The default list is empty, and
   the web never offers it (#3972, #3974).
 
+- `/vi`, `/emacs` and `/nano` switch the editor keys again, from the next prompt
+  until the session ends. They used to print a pointer to `/settings edit-mode`
+  (#3660).
+
 - `guidance/publication.md` in the operator configuration directory replaces the
   built-in publication advice for the parent agent (#3983).
 
@@ -62,6 +66,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- An identical `grep` or `find` over a directory no longer walks it again while
+  nothing has changed. The model is pointed at the earlier result (#3677).
+
+- `/ocap audit` lists the grants saved with `/permissions save` for this
+  workspace and can remove one without touching the others (#3700).
+
 - Compaction on the Ollama backend keeps each tool call with its results.
   Strict models rejected the next request when the calls were removed (#3501).
 
@@ -78,6 +88,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - The parse check after an edit no longer reports a valid attribute, such as
   `#[cfg]` on a struct-pattern field, as a syntax error (#3701).
 
+- A plan you decline or leave unanswered is reported to Herdr as `blocked` until
+  you settle it, and queued flock tasks wait. The session used to look idle and
+  take the next task (#3674).
+
 - `newt code .` without saved workspace profiles no longer fails because the
   worker's write grant is a relative path (#3927).
 
@@ -87,6 +101,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - A pause you asked for after a finished step is no longer mistaken for a missing
   plan update (#3967).
+
+- `newt headless` without `--context-window` now asks the server for the model's
+  window, as the TUI does, and applies a configured `num_ctx`. It used to
+  compact early on models with a large window (#3501).
 
 ## [0.9.0] — 2026-12-29
 

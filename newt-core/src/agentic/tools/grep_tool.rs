@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct InterruptProbe {
+pub(in crate::agentic) struct InterruptProbe {
     pub files: std::sync::atomic::AtomicUsize,
     pub reads: std::sync::atomic::AtomicUsize,
     pub cancel: AtomicBool,
@@ -26,7 +26,7 @@ pub(super) struct InterruptProbe {
 
 #[cfg(test)]
 tokio::task_local! {
-    pub(super) static INTERRUPT_AFTER_READ: std::sync::Arc<InterruptProbe>;
+    pub(in crate::agentic) static INTERRUPT_AFTER_READ: std::sync::Arc<InterruptProbe>;
 }
 
 /// Options parsed from the tool's JSON args.

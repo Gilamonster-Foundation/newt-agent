@@ -1,6 +1,6 @@
 //! #3832. Inspect the model request separately from actual file outcomes.
 
-use super::{common, method, path, Mock, MockServer, Request, ResponseTemplate};
+use super::{common, method, model_calls, path, Mock, MockServer, Request, ResponseTemplate};
 use newt_core::{Caveats, Scope};
 use serde_json::{json, Value};
 use std::{fs, process::Stdio};
@@ -136,7 +136,7 @@ async fn parser_request(check_files: bool) -> Value {
     assert_eq!(end["kind"], "member_end");
     assert_eq!(end["end"], "completed", "{end}");
     drop(lifeline);
-    let requests = server.received_requests().await.unwrap();
+    let requests = model_calls(&server).await;
     // #2955. Audit the minted tool names, including the narrow writer.
     // A receipt must not carry the private schemas or the authority itself.
     let trace = fs::read_to_string(root.join("trace")).unwrap();

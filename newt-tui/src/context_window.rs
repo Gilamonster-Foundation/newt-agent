@@ -171,6 +171,28 @@ pub(crate) fn resolve(f: WindowFacts) -> ContextWindow {
     }
 }
 
+/// The `num_ctx` and safe input size for a headless run given no `--context-window`,
+/// from the resolution the TUI uses. Headless reads no capability cache, so only the
+/// server, `[[model_tuning]]` and the configured `num_ctx` count.
+pub fn headless_limits(
+    cfg: &newt_core::Config,
+    kind: newt_core::BackendKind,
+    model: &str,
+    served: Option<u32>,
+) -> (Option<u32>, Option<u32>) {
+    let window = resolve(facts_for(
+        cfg,
+        kind,
+        model,
+        served,
+        &crate::probe::CapabilityEntry::default(),
+        &newt_core::tuning::CommunityTunings::default(),
+        None,
+        None,
+    ));
+    (window.num_ctx, window.safe_context)
+}
+
 /// Preserve the unit boundary between a backend's full context window and an
 /// already-derived input cap. OpenAI-compatible loops need the former so core
 /// can reserve the active generation policy; Ollama keeps using the latter as

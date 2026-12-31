@@ -543,9 +543,9 @@ folded reasoning and its closing label; the `accent` role colors the background
 activity indicator. Other editable roles include `human-text`,
 `markdown-heading`, `inline-code`, and `spill`.
 
-Use `/settings edit-mode vi` to switch the editor for this session. Add
-`--save` to make it your personal default. The same commands accept `emacs`
-and `nano`. Applying changes in `/settings` updates the next prompt.
+Use `/vi`, `/emacs` or `/nano` to switch the editor for this session.
+`/settings edit-mode vi` does the same. Add `--save` to it to make the mode
+your personal default. Applying changes in `/settings` updates the next prompt.
 
 The Rich prompt uses the bundled [composer layout](assets/composer.yaml)
 for the conversation title, command suggestions, draft, vi command line,

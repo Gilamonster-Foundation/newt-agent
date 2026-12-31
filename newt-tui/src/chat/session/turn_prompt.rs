@@ -51,6 +51,10 @@ impl Assembly<'_, '_> {
         // Step 26.3/26.4: resolve the per-turn feature set once (used
         // for the <state> injection here and the ChatCtx fields below).
         let turn_disposition = prompt_intake.disposition();
+        self.preferences
+            .conversation_mode_states
+            .plan
+            .begin_turn(turn_disposition);
         #[cfg(all(unix, feature = "rich-tui"))]
         self.preferences
             .conversation_mode_states
