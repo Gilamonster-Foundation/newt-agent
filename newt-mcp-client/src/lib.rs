@@ -2804,6 +2804,21 @@ impl McpToolset {
     }
 }
 
+/// The client pool behind the core loop's `McpTools` seam. Core cannot depend
+/// on this crate, so the implementation lives here.
+#[async_trait::async_trait]
+impl newt_core::agentic::McpTools for McpToolset {
+    fn handles(&self, name: &str) -> bool {
+        McpToolset::handles(self, name)
+    }
+    fn tool_defs(&self) -> Vec<serde_json::Value> {
+        McpToolset::tool_defs(self)
+    }
+    async fn call(&mut self, leased: &newt_core::agentic::LeasedMcpCall<'_>) -> String {
+        McpToolset::call(self, leased.tool(), leased.args()).await
+    }
+}
+
 /// Flatten an MCP `tools/call` result (`{ content: [{type,text}], isError? }`)
 /// into agent-facing text. Falls back to raw JSON if there is no text content.
 /// Same shape as `newt-tui/src/mcp.rs`'s private `format_result` — kept as a
