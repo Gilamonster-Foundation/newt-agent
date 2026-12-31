@@ -345,3 +345,82 @@ async fn resume_context_dispatch_degrades_without_a_recall_source() {
     );
     assert!(!out.starts_with("unknown tool"), "{out}");
 }
+
+/// #3440: a planner reads the `shepherd` setting and asks the operator to
+/// change it. A Plan turn drops the operator gate for every tool that could
+/// be handed a grant; this one only asks a question, so its question reaches
+/// the operator there. An Ask turn runs nothing, and a session with no plan
+/// control has no such tool.
+#[tokio::test]
+async fn a_plan_turn_reads_the_shepherd_setting_and_asks_the_operator_to_change_it() {
+    use crate::agentic::plan_mode::tests::{operator, session, Operator, Setting};
+    use crate::config::ShepherdSetting::{Off, On};
+    use newt_policy::permissions::HumanQuestionOutcome;
+    async fn call(
+        args: serde_json::Value,
+        session: Option<&Setting>,
+        operator: &mut Operator,
+        on: PromptDisposition,
+    ) -> String {
+        let collaborators = ToolCollaborators {
+            plan_mode_control: session.map(|s| s as &dyn crate::agentic::PlanModeControl),
+            permission_gate: Some(operator),
+            ..Default::default()
+        };
+        use newt_policy::caveats::{Caveats, Scope};
+        let nothing = Caveats {
+            fs_read: Scope::none(),
+            fs_write: Scope::none(),
+            exec: Scope::none(),
+            net: Scope::none(),
+            ..Caveats::top()
+        };
+        execute_tool_with_collaborators(
+            "shepherd_mode",
+            &args,
+            ".",
+            false,
+            20,
+            &nothing,
+            &mut NoMcp,
+            collaborators,
+            false,
+            on,
+            None,
+        )
+        .await
+        .expect("this fixture has no durable writer")
+        .expect("this dispatch is not cancellable")
+    }
+    let session = session(Some(Off));
+    let mut operator = operator(HumanQuestionOutcome::Answer("yes".into()));
+    let (read, on) = (serde_json::json!({}), serde_json::json!({ "set": "on" }));
+
+    let said = call(read, Some(&session), &mut operator, PromptDisposition::Plan).await;
+    assert!(said.starts_with("shepherd mode is off: "), "{said}");
+    let refused = call(
+        on.clone(),
+        Some(&session),
+        &mut operator,
+        PromptDisposition::Ask,
+    )
+    .await;
+    assert!(
+        refused.contains("is not available for this request"),
+        "{refused}"
+    );
+    let absent = call(on.clone(), None, &mut operator, PromptDisposition::Act).await;
+    assert!(
+        absent.starts_with("unknown tool: shepherd_mode"),
+        "{absent}"
+    );
+    assert!(operator.asked.is_empty() && session.writes.lock().unwrap().is_empty());
+
+    let changed = call(on, Some(&session), &mut operator, PromptDisposition::Plan).await;
+    assert!(
+        changed.starts_with("the operator agreed; shepherd mode is now on: "),
+        "{changed}"
+    );
+    assert_eq!(operator.asked.len(), 1, "a Plan turn's question is asked");
+    assert_eq!(*session.writes.lock().unwrap(), [On]);
+}

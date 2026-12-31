@@ -9,6 +9,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Added
+
+- The planner can read the shepherd setting and ask to change it for this
+  session (#3440). Only an explicit yes changes it. Use `/flock shepherd`
+  to inspect the result and `/flock shepherd off` to turn it off.
+
 ### Changed
 
 - `newt_core::{mcp, mcp_catalog, mcp_probe}` are gone, with no re-export. Import

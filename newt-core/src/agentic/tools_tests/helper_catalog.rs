@@ -622,7 +622,7 @@ fn git_tool_advertised_only_with_the_presence_gate() {
             "{t} is a real tool"
         );
     }
-    for t in ["enter_plan_mode", "exit_plan_mode"] {
+    for t in ["enter_plan_mode", "exit_plan_mode", "shepherd_mode"] {
         assert!(
             !names(&sched).contains(&t),
             "{t} needs a session Plan control as well as the scheduled ledger"
@@ -716,7 +716,7 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
-    for t in ["enter_plan_mode", "exit_plan_mode"] {
+    for t in ["enter_plan_mode", "exit_plan_mode", "shepherd_mode"] {
         assert!(
             names(&plan_mode).contains(&t),
             "{t} is advertised when both required seams are present"
