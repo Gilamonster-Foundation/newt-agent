@@ -8,6 +8,9 @@
 //! each other's guards.
 
 use super::*;
+use crate::agentic::anthropic_loop::{
+    anthropic_dispatch_round, final_summary_anthropic, AnthropicDispatch,
+};
 use crate::{BackendKind, MemMessage};
 use newt_policy::caveats::Caveats;
 use std::sync::atomic::{AtomicUsize, Ordering};
