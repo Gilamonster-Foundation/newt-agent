@@ -244,6 +244,28 @@ impl PaletteState {
     /// Seed from the shared `help_lines()` corpus.
     pub(crate) fn from_corpus() -> Self {
         let mut palette = Self::new(corpus_entries().to_vec());
+        #[cfg(feature = "mesh")]
+        palette.set_completions(ArgCompletions {
+            cmd: "/dock".into(),
+            choices: [
+                ("status", "Show the current role and approved peers"),
+                ("server", "Share this session with approved clients"),
+                (
+                    "client",
+                    "Show this client's key or specify a server endpoint",
+                ),
+                ("view", "Refresh the remote transcript"),
+                ("send", "Add a prompt to queue remotely"),
+                ("stop", "Disconnect this session"),
+                ("disable", "Disable docking on this machine"),
+                ("enable", "Allow approved peers to dock again"),
+            ]
+            .into_iter()
+            .map(|(verb, hint)| (verb.into(), hint.into()))
+            .collect(),
+            current: None,
+            enter: OnEnter::Submit,
+        });
         palette.set_completions(ArgCompletions {
             cmd: "/devops".into(),
             choices: [
@@ -774,6 +796,35 @@ mod tests {
             assert_eq!(
                 press(&mut palette, KeyCode::Enter),
                 PaletteStep::Submit(command)
+            );
+        }
+    }
+
+    #[cfg(feature = "mesh")]
+    #[test]
+    fn dock_verbs_submit_once_and_arguments_stay_in_the_editor() {
+        for verb in ["status", "client", "server", "view", "stop"] {
+            let mut palette = PaletteState::from_corpus();
+            let command = format!("/dock {verb}");
+            type_keys(&mut palette, &command);
+            assert_eq!(
+                press(&mut palette, KeyCode::Enter),
+                PaletteStep::Submit(command)
+            );
+        }
+        for command in [
+            "/dock client key@ip:port",
+            "/dock server 7000",
+            "/dock send hello",
+            "/dock view all",
+        ] {
+            let mut palette = PaletteState::from_corpus();
+            for end in 1..=command.len() {
+                palette.on_buffer_change(&command[..end - 1], &command[..end]);
+            }
+            assert_eq!(
+                press(&mut palette, KeyCode::Enter),
+                PaletteStep::PassThrough
             );
         }
     }

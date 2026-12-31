@@ -28,7 +28,7 @@ build:
 
 # Optimized release build for the whole workspace.
 release:
-    cargo build --workspace --release
+    cargo build --workspace --release --features newt-agent/mesh
 
 # Build against arbitrary agent-bridle + agent-mesh branches from sibling checkouts.
 # This is a local, ephemeral test workflow:
@@ -66,7 +66,7 @@ _cargo *args:
 # Extra features:          just install ~/bin some-crate/some-feature
 # Lean / strip-down build: just install-lean   (lean crossterm box, wyvern tier)
 install dest=`echo $HOME/bin` features="":
-    @just _cargo build --release --bin newt --bin newt-mcp-server {{ if features == "" { "" } else { "--features " + features } }}
+    @just _cargo build --release --bin newt --bin newt-mcp-server --features newt-agent/mesh{{ if features == "" { "" } else { "," + features } }}
     @just _place-binaries {{dest}}
     @echo "Installed: {{dest}}/newt  {{dest}}/newt-mcp-server {{ if features == "" { "" } else { "[features: " + features + "]" } }}"
     @case ":$PATH:" in *":{{dest}}:"*) ;; *) echo "Note: {{dest}} is not in PATH — add:  export PATH={{dest}}:\$PATH" ;; esac
@@ -424,6 +424,8 @@ check-mesh:
     cargo fmt --manifest-path newt-mesh/Cargo.toml -- --check
     cargo clippy --manifest-path newt-mesh/Cargo.toml --all-targets -- -D warnings
     cargo test --manifest-path newt-mesh/Cargo.toml
+    cargo clippy --locked -p newt-agent -p newt-identity -p newt-tui --features newt-agent/mesh --all-targets -- -D warnings
+    cargo test --locked -p newt-agent -p newt-identity -p newt-tui --features newt-agent/mesh --lib --test terminal_exit_pty -- dock session::mesh
 
 # --- Security audit (A1) ---
 

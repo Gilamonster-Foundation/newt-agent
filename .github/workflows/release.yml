@@ -135,7 +135,7 @@ jobs:
 
       - name: Build binaries
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p newt-agent -p newt-mcp-server -p newt-carried-tools
+          cargo build --release --locked --target ${{ matrix.target }} -p newt-agent -p newt-mcp-server -p newt-carried-tools --features newt-agent/mesh
 
       # platforms.json declares the glibc floor the npm shim enforces; the
       # binary is built on the pinned image above. If the builder's glibc

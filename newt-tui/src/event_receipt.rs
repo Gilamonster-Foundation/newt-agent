@@ -156,6 +156,20 @@ pub(crate) fn dock_switched(sub: &str) -> Option<JournalEvent> {
     let kind = match sub {
         "disable" | "off" => EventKind::Kill,
         "enable" | "on" => EventKind::Grant,
+        "server" | "client" | "stop" | "send" => {
+            // The verb alone is sufficient. Never journal addresses, keys or prompts.
+            return record(
+                match sub {
+                    "server" => EventKind::Grant,
+                    "stop" => EventKind::Kill,
+                    _ => EventKind::ConversationOp,
+                },
+                "dock",
+                "session-docking",
+                sub,
+                &format!("/dock {sub}"),
+            );
+        }
         _ => return None,
     };
     record(
@@ -391,6 +405,23 @@ mod tests {
         assert!(dock_switched("status").is_none());
         assert!(dock_switched("").is_none());
         assert!(dock_switched("disabl").is_none());
+    }
+
+    #[test]
+    fn dock_receipts_capture_only_the_successful_action() {
+        let _g = guard();
+        for (verb, kind) in [
+            ("server", EventKind::Grant),
+            ("client", EventKind::ConversationOp),
+            ("send", EventKind::ConversationOp),
+            ("stop", EventKind::Kill),
+        ] {
+            let event = dock_switched(verb).unwrap();
+            assert_eq!(event.kind, kind);
+            assert_eq!(event.via, format!("/dock {verb}"));
+        }
+        assert!(dock_switched("view").is_none());
+        assert!(dock_switched("send hello").is_none());
     }
 
     #[test]

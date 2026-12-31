@@ -1,6 +1,58 @@
 //! Resolve the next queued request or ask the surface for one line.
 use super::*;
+
+/// Why a prompt that arrived over the dock may not run now, checked when it is
+/// about to run: a stop, a disable or a revocation after it was queued counts.
+fn dock_refusal(
+    sender: &newt_core::DockSender,
+    sharing: bool,
+    root: Option<&std::path::Path>,
+) -> Option<&'static str> {
+    use newt_core::dock_registry::{exposure_disabled, may_inject};
+    if sender.share && !sharing {
+        return Some("this session is no longer shared");
+    }
+    let permitted = root.is_some_and(|root| match sender.agent_fp.as_deref() {
+        Some(agent_fp) => may_inject(root, agent_fp),
+        None => !exposure_disabled(root),
+    });
+    (!permitted).then_some("its sender may no longer send prompts here")
+}
+
 impl Session<'_> {
+    /// The next attach-surface prompt that may still run, refusing on the way
+    /// every one whose dock sender lost its authority since queuing it.
+    fn take_remote_prompt(&self) -> Option<newt_core::InjectedPrompt> {
+        let store = self.history.conversation_store.as_ref()?;
+        #[cfg(feature = "mesh")]
+        let sharing = self.shares_active_session();
+        #[cfg(not(feature = "mesh"))]
+        let sharing = false;
+        loop {
+            let prompt = store
+                .take_injected_prompt(&self.history.active_conversation_id)
+                .ok()
+                .flatten()?;
+            let refusal = prompt.dock.as_ref().and_then(|sender| {
+                dock_refusal(
+                    sender,
+                    sharing,
+                    newt_core::Config::user_config_dir().as_deref(),
+                )
+            });
+            let Some(why) = refusal else {
+                return Some(prompt);
+            };
+            // Already off the queue, so a failure here only loses the label.
+            store.reject_injected_prompt(&prompt).ok();
+            print_newt(
+                &format!("[remote] prompt refused: {why}"),
+                self.ui.color,
+                self.ui.verbose,
+            );
+        }
+    }
+
     pub(super) fn read_prompt(&mut self) -> anyhow::Result<(ReadOutcome, ModelInputOrigin)> {
         let request = if let Some(retry) = self.plans.pending_retry.take() {
             // retry technique (2b): run the queued corrective re-prompt as this
@@ -26,18 +78,14 @@ impl Session<'_> {
             .is_none()
             .then(|| {
                 // A3/W6: a prompt injected from an ATTACH surface (newt-web) runs
-                // as this turn's input. take_injected_prompt is a bounded,
+                // as this turn's input. take_remote_prompt is a bounded,
                 // NON-BLOCKING store poll — it returns None instantly on an empty
                 // inbox, so this never stalls the REPL. A BUSY/store error is
                 // swallowed (`.ok()`) so a transient db lock can NEVER kill the
                 // session; we simply fall through to the blocking read. Skipped
                 // while a clarification is pending so an injection can't orphan
                 // the bounded handoff (the row stays queued until it is answered).
-                self.history.conversation_store.as_ref().and_then(|s| {
-                    s.take_injected_prompt(&self.history.active_conversation_id)
-                        .ok()
-                        .flatten()
-                })
+                self.take_remote_prompt()
             })
             .flatten()
         {
@@ -49,13 +97,14 @@ impl Session<'_> {
             // runs as D2 (this session stays the sole writer). Printed through
             // the same line path as every other newt notice, between turns.
             let preview: String = injected.body.chars().take(60).collect();
+            let preview = crate::transcript_pager::escaped_line(&preview);
             let ellipsis = if injected.body.chars().count() > 60 {
                 "…"
             } else {
                 ""
             };
             print_newt(
-                &format!("[web] injected prompt → \"{preview}{ellipsis}\" (runs now; D2)"),
+                &format!("[remote] incoming prompt → \"{preview}{ellipsis}\""),
                 self.ui.color,
                 self.ui.verbose,
             );
@@ -250,3 +299,54 @@ impl Session<'_> {
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 12:06 EST | Date: 2026-12-27
+
+#[cfg(test)]
+mod tests {
+    use super::dock_refusal;
+    use newt_core::dock_registry::{
+        agent_fingerprint_of_pubkey, approve_dock_with_identity, revoke_dock_with_identity,
+        set_exposure_disabled, DockScope,
+    };
+    use newt_core::DockSender;
+
+    /// Review of #3928: a queued dock prompt ran after the share stopped, after
+    /// `/dock disable` and after its sender was revoked.
+    #[test]
+    fn a_queued_dock_prompt_needs_its_authority_when_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (config, identity) = (root.join("config.toml"), root.join("identity.pem"));
+        newt_identity::load_or_generate(&identity).unwrap();
+        let key = [7u8; 32];
+        let agent_fp = agent_fingerprint_of_pubkey(&key);
+        let hex = newt_core::ocap_policy::hex_encode(&key);
+        let approve = |scope| {
+            approve_dock_with_identity(&config, &identity, &agent_fp, "peer", &hex, scope, "tx")
+                .unwrap();
+        };
+        let sender = |share| DockSender {
+            share,
+            agent_fp: Some(agent_fp.clone()),
+        };
+        let refused = |share, sharing| dock_refusal(&sender(share), sharing, Some(root)).is_some();
+
+        assert!(refused(true, true), "never approved");
+        approve(DockScope::MirrorInject);
+        assert!(!refused(true, true));
+        assert!(refused(true, false), "the share stopped");
+        assert!(
+            !refused(false, false),
+            "the machine responder needs no share"
+        );
+        assert!(dock_refusal(&sender(false), false, None).is_some());
+
+        approve(DockScope::Mirror);
+        assert!(refused(true, true), "narrowed to read only");
+        approve(DockScope::MirrorInject);
+        set_exposure_disabled(root, true).unwrap();
+        assert!(refused(true, true) && refused(false, false), "disabled");
+        set_exposure_disabled(root, false).unwrap();
+        revoke_dock_with_identity(&config, &identity, &agent_fp).unwrap();
+        assert!(refused(true, true) && refused(false, false), "revoked");
+    }
+}

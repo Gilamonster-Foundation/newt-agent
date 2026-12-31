@@ -408,9 +408,13 @@ const EXPECTED_COLUMNS: &[(&str, &[(&str, &str)])] = &[
     (
         "conversation_inbox",
         &[
-            // Where a row came from: 'web' (an attach surface) or 'flock' (a
-            // verified agent-mesh task). Existing rows are web by definition.
+            // Where a row came from: 'web' (an attach surface), 'flock' (a
+            // verified agent-mesh task), 'dock' (a peer of this machine's
+            // responder) or 'share' (a peer of one terminal's `/dock server`).
+            // Existing rows are web by definition.
             ("source", "TEXT NOT NULL DEFAULT 'web'"),
+            // The verified agent fingerprint that sent a dock or share row.
+            ("sender", "TEXT"),
             // A flock row's identity: the flock and the event, as content ids,
             // and the content id of the evidence the row was built from.
             ("flock_cid", "TEXT"),
