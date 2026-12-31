@@ -10,10 +10,16 @@
 /// its own flag here and start another child, without end.
 const CLEAN: &str = "TUI_TEST_ENV_CLEAN";
 
-/// `NEWT_EXEC_PATHS` stays: the macOS lane in `newt-tui-pty.yml` passes its
-/// executable grant to these tests through it.
+/// What a developer or a CI lane passes to these tests on purpose.
+const KEPT: &[&str] = &[
+    // `system_prompt_golden.rs` rewrites its golden files when this is `1`.
+    "NEWT_GOLDEN_UPDATE",
+    // The executable grant of the macOS lane in `newt-tui-pty.yml`.
+    "NEWT_EXEC_PATHS",
+];
+
 fn is_ambient(key: &str) -> bool {
-    key != "NEWT_EXEC_PATHS"
+    !KEPT.contains(&key)
         && (key == "OLLAMA_HOST"
             || ["NEWT_", "OPENAI_", "HERDR_"]
                 .iter()
@@ -51,6 +57,7 @@ fn the_developer_environment_is_gone_before_a_test_runs() {
         ("OPENAI_BASE_URL", true),
         ("HERDR_ENV", true),
         ("NEWT_EXEC_PATHS", false),
+        ("NEWT_GOLDEN_UPDATE", false),
         ("PATH", false),
         (CLEAN, false),
     ] {
