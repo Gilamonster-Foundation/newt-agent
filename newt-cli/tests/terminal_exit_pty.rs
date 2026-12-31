@@ -561,12 +561,21 @@ async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
     assert_eq!(restored, baseline);
 }
 
-/// Ground the in-memory resume resolver in two real CLI launches. Switch to
-/// an older conversation, then use the printed command without another turn.
+/// Ground the in-memory resume resolver and branch hint in real CLI launches.
+/// Changing branches during a turn must not move the conversation's scope.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(terminal_exit_pty)]
 async fn exit_command_reopens_the_active_conversation() {
     let (_server, root, config) = provider_fixture().await;
+    let git_dir = root.path().join(".git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    let head = git_dir.join("HEAD");
+    std::fs::write(&head, "ref: refs/heads/original\n").unwrap();
+    std::fs::write(
+        git_dir.join("config"),
+        "[remote \"origin\"]\nurl = https://example.invalid/sample.git\n",
+    )
+    .unwrap();
     let store =
         newt_core::ConversationStore::new(root.path().join(".newt"), root.path(), 0).unwrap();
     let id = store.create("Earlier work", None).unwrap();
@@ -587,6 +596,9 @@ async fn exit_command_reopens_the_active_conversation() {
         let ready = pty.wait_for_screen_after("RESUME_MARKER", LEAN_READY, BUDGET);
         let mut screen = pty.screen();
         if ready {
+            if args.is_empty() {
+                std::fs::write(&head, "ref: refs/heads/next\n").unwrap();
+            }
             pty.type_in("\x04");
         }
         let status = wait_for_exit(child, ready).await;
@@ -594,6 +606,20 @@ async fn exit_command_reopens_the_active_conversation() {
         assert!(status.is_some_and(|s| s.success()), "{screen:?}");
         let command = screen.trim_end().lines().last().unwrap().trim();
         assert_eq!(command, format!("newt --resume {id} code ."));
+        if args.is_empty() {
+            assert!(screen.contains("branch \"original\""), "{screen:?}");
+            let other = Pty::open();
+            let failed = terminal_command(Surface::Lean, root.path(), &config, &other)
+                .args(command.split_whitespace().skip(1))
+                .spawn()
+                .unwrap();
+            let status = wait_for_exit(failed, true).await;
+            let message = other.screen_to_eof();
+            assert!(status.is_some_and(|s| !s.success()), "{message:?}");
+            assert!(message.contains("branch where you started"), "{message:?}");
+            assert!(!message.contains("RESUME_MARKER"));
+            std::fs::write(&head, "ref: refs/heads/original\n").unwrap();
+        }
         args = command
             .split_whitespace()
             .skip(1)

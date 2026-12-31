@@ -28,6 +28,7 @@ impl ConversationStore {
             conn: Arc::new(Mutex::new(conn)),
             workspace: Default::default(),
             workspace_id: String::new(),
+            workspace_branch: None,
             writer_fingerprint: String::new(),
             max_per_workspace: 0,
             wal_fallback: None,
@@ -41,8 +42,11 @@ impl ConversationStore {
 
     fn observing_workspace(&self, workspace: &str) -> anyhow::Result<Self> {
         let path = std::fs::canonicalize(workspace)?;
+        let (workspace_id, workspace_branch) =
+            crate::workspace_key::workspace_key_and_branch(&path)?;
         Ok(Self {
-            workspace_id: crate::workspace_key_v2(&path)?,
+            workspace_id,
+            workspace_branch,
             workspace: path,
             ..self.clone()
         })
