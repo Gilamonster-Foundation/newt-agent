@@ -26,6 +26,18 @@ the Rich prompt or enter `/transcript` to read the full conversation.
 Press **q** to return to your draft. The preview and pager run locally
 and do not send a message to the model. Piped input gets no preview.
 
+## Share a session with another terminal
+
+`/dock server` shares the current saved conversation with approved Agent Mesh
+peers. It prints an address and the command to approve a peer. Compare all six
+words before you approve. On the other machine, connect with
+`/dock client <key>@<ip>:<port>` and refresh the transcript with `/dock view`.
+
+Ordinary input stays local. `/dock send <prompt>` queues a prompt on the shared
+session and needs an approval with `--scope mirror-inject`. `/dock stop` ends the
+share, but an approval stays valid for later shares until `newt dock revoke`.
+Release binaries include docking. A Cargo build needs `--features mesh`.
+
 ## Write a multiline prompt
 
 In the Rich prompt, **Enter** sends your draft. **Shift+Enter** adds a line
@@ -531,9 +543,9 @@ folded reasoning and its closing label; the `accent` role colors the background
 activity indicator. Other editable roles include `human-text`,
 `markdown-heading`, `inline-code`, and `spill`.
 
-Use `/settings edit-mode vi` to switch the editor for this session. Add
-`--save` to make it your personal default. The same commands accept `emacs`
-and `nano`. Applying changes in `/settings` updates the next prompt.
+Use `/vi`, `/emacs` or `/nano` to switch the editor for this session.
+`/settings edit-mode vi` does the same. Add `--save` to it to make the mode
+your personal default. Applying changes in `/settings` updates the next prompt.
 
 The Rich prompt uses the bundled [composer layout](assets/composer.yaml)
 for the conversation title, command suggestions, draft, vi command line,
@@ -737,6 +749,9 @@ the ciphertext. Wrong keys, invalid signatures, damaged files, or missing
 keys fail closed; existing data is not replaced with an empty policy. Startup
 loads keys without creating them. A first confirmed save may create an
 encryption identity only when no store exists.
+
+`/ocap audit` lists the approvals saved for this workspace and can remove one
+without touching the others.
 
 Keep both the signing key and encryption identity: losing either prevents
 loading existing approvals. Removing the encrypted store revokes its approvals
