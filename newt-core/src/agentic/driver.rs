@@ -61,8 +61,8 @@ use super::run_allowance::RunAllowance;
 use super::tools::exposure::member_brief::Brief;
 pub use super::tools::exposure::LoadoutReceipt;
 use super::{
-    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, NoMcp, PromptDisposition,
-    ScratchpadStore, SemanticIndex,
+    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, McpTools,
+    NoMcp, PromptDisposition, ScratchpadStore, SemanticIndex,
 };
 use crate::{BackendKind, CompactionTriggerPolicy, MemMessage, TokenUsage};
 
@@ -109,6 +109,31 @@ impl std::fmt::Debug for LiveHooks {
         // The sinks are not `Debug`; the derived `Debug` on
         // `TurnDriverConfig` still has to compile.
         f.debug_struct("LiveHooks").finish_non_exhaustive()
+    }
+}
+
+/// Owned, `'static` configuration for one [`TurnDriver`] — the cloneable
+/// counterpart of the borrow-heavy [`ChatCtx`]. The driver clones it into each
+/// spawned turn task so nothing borrows across the async boundary.
+///
+/// The fields mirror the inference-relevant subset of [`ChatCtx`]; the
+/// session-bound `&mut` service handles (note sink, recall, permission gate,
+/// summarizer) are intentionally absent. Runtime compression state is owned
+/// separately by the driver and shared across its submitted turns.
+
+/// A live MCP pool shared across the turns of one driver.
+#[derive(Clone)]
+pub struct SharedMcp(pub Arc<tokio::sync::Mutex<Box<dyn McpTools>>>);
+
+impl SharedMcp {
+    pub fn new(mcp: Box<dyn McpTools>) -> Self {
+        Self(Arc::new(tokio::sync::Mutex::new(mcp)))
+    }
+}
+
+impl std::fmt::Debug for SharedMcp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedMcp")
     }
 }
 
@@ -232,6 +257,12 @@ pub struct TurnDriverConfig {
     pub run_allowance: Option<u32>,
     /// #2937: session-owned prompt-report capture sink. `None` disables capture.
     pub report_sink: Option<Arc<super::request_report::ReportSink>>,
+    /// A live MCP pool shared across the turns of one driver. `None` ⇒ the loop
+    /// advertises only the built-in tools; `Some` ⇒ the pool's tools are
+    /// advertised and, once granted, executable on every turn. Cloned per turn
+    /// (the `Arc` is cheap) and locked per dispatch, so it stays shared rather
+    /// than shared-once-per-turn.
+    pub mcp: Option<SharedMcp>,
     /// One-shot member's private recording, only when its operator opted in.
     pub recording: Option<super::context_history::ContextHistory>,
     /// #3370: who hears this turn's progress while it runs. `None`, the
@@ -298,6 +329,7 @@ impl TurnDriverConfig {
             overflow_retry: Default::default(),
             run_allowance: None,
             report_sink: None,
+            mcp: None,
             recording: None,
             live: None,
         }
@@ -972,9 +1004,18 @@ async fn run_one_turn(
         reader_source: Some(&crate::commit_review::HostReaders),
     };
     let features = InstantiatedFeatures::of(&ctx);
-    // NoMcp: the cowork driver advertises only the built-in tools. A consumer
-    // that wants live MCP tools assembles its own ChatCtx.
-    let mut mcp = NoMcp;
+    // With no pool configured the driver still advertises only the built-in
+    // tools. A consumer that wants live MCP tools supplies `config.mcp`, and
+    // this borrow resolves to that pool instead.
+    let mut no_mcp = NoMcp;
+    let mut held;
+    let mcp: &mut dyn McpTools = match &config.mcp {
+        Some(shared) => {
+            held = shared.0.lock().await;
+            &mut **held
+        }
+        None => &mut no_mcp,
+    };
     // ONE dispatch owner. `chat_complete` routes openai-vs-ollama AND, for an
     // openai backend, responses-vs-chat from the captured typed API. The headless driver goes through the SAME entry the
     // interactive TUI does, so the wire-format decision lives in exactly one
@@ -982,7 +1023,7 @@ async fn run_one_turn(
     // branch that called `openai_chat_complete` directly, bypassing the
     // responses check — which is exactly why a responses-only model like
     // gpt-5.6-sol was mis-routed to /v1/chat/completions.)
-    let dispatch = config.fs_bindings.scope(chat_complete(ctx, &mut mcp)).await;
+    let dispatch = config.fs_bindings.scope(chat_complete(ctx, mcp)).await;
     let (attempts, attempt_lines) = {
         let ledger = attempt_ledger
             .lock()
