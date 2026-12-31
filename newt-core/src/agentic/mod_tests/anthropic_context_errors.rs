@@ -1,5 +1,6 @@
 //! Streaming errors must return overflow evidence to the projection owner.
 use super::*;
+use crate::agentic::anthropic_loop::{anthropic_dispatch_round, AnthropicDispatch};
 
 async fn dispatch(url: &str) -> anyhow::Result<Option<(anthropic_wire::AnthropicRound, bool)>> {
     // No client timeout: every peer here answers and closes, so the round ends

@@ -1,5 +1,6 @@
 //! A truncated tool batch must be discarded and retried with bounded host guidance.
 use super::*;
+use crate::agentic::anthropic_loop::METADATA_PROBE_DEADLINE;
 use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 pub(super) fn reply(wire: &str, attempt: usize, limited: bool, tool: bool) -> ResponseTemplate {
