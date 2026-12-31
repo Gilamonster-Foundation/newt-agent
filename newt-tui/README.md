@@ -26,6 +26,18 @@ the Rich prompt or enter `/transcript` to read the full conversation.
 Press **q** to return to your draft. The preview and pager run locally
 and do not send a message to the model. Piped input gets no preview.
 
+## Share a session with another terminal
+
+`/dock server` shares the current saved conversation with approved Agent Mesh
+peers. It prints an address and the command to approve a peer. Compare all six
+words before you approve. On the other machine, connect with
+`/dock client <key>@<ip>:<port>` and refresh the transcript with `/dock view`.
+
+Ordinary input stays local. `/dock send <prompt>` queues a prompt on the shared
+session and needs an approval with `--scope mirror-inject`. `/dock stop` ends the
+share, but an approval stays valid for later shares until `newt dock revoke`.
+Release binaries include docking. A Cargo build needs `--features mesh`.
+
 ## Write a multiline prompt
 
 In the Rich prompt, **Enter** sends your draft. **Shift+Enter** adds a line
@@ -737,6 +749,9 @@ the ciphertext. Wrong keys, invalid signatures, damaged files, or missing
 keys fail closed; existing data is not replaced with an empty policy. Startup
 loads keys without creating them. A first confirmed save may create an
 encryption identity only when no store exists.
+
+`/ocap audit` lists the approvals saved for this workspace and can remove one
+without touching the others.
 
 Keep both the signing key and encryption identity: losing either prevents
 loading existing approvals. Removing the encrypted store revokes its approvals

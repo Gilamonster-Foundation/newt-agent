@@ -9,13 +9,37 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-31
+
 ### Added
 
 - The planner can read the shepherd setting and ask to change it for this
   session (#3440). Only an explicit yes changes it. Use `/flock shepherd`
   to inspect the result and `/flock shepherd off` to turn it off.
 
+- `/dock server` shares the current saved conversation with approved Agent Mesh
+  peers, and `/dock client` connects to one. Only `/dock send` queues a remote
+  prompt, and both sides must allow it. Release binaries include it. A Cargo
+  build needs `--features mesh` (#3928).
+
+- On Unix, `/venv` lists Python virtual environments. `/venv use <path>` selects
+  one for the session and `/venv off` removes it (#3978).
+
+- `session_interpreters` under `[tui.permissions]` lets the terminal offer a
+  session approval for the interpreters you name. The default list is empty, and
+  the web never offers it (#3972, #3974).
+
+- `guidance/publication.md` in the operator configuration directory replaces the
+  built-in publication advice for the parent agent (#3983).
+
 ### Changed
+
+- A configured model that the server no longer lists is not replaced with
+  another one. Newt names the missing model and opens the `/model` picker, or
+  refuses the turn when nobody can answer (#3503).
+
+- A completed plan leaves the progress panel and becomes one collapsed
+  **Completed plan** entry in the transcript (#3965).
 
 - `newt_core::{mcp, mcp_catalog, mcp_probe}` are gone, with no re-export. Import
   the same modules from `newt_mcp_config` (#3932).
@@ -40,6 +64,29 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - Compaction on the Ollama backend keeps each tool call with its results.
   Strict models rejected the next request when the calls were removed (#3501).
+
+- A context overflow reported by llama.cpp now compresses the conversation and
+  retries. It used to end the turn (#3658).
+
+- An empty reply while the plan has steps left gets the unfinished-plan nudge.
+  It used to stop an unattended session (#3652).
+
+- **Allow permanently** under `--config <file>` is saved where start-up reads it.
+  The grant used to be gone at the next start, and saving it dropped your deny
+  and ask rules for the rest of the session (#3699).
+
+- The parse check after an edit no longer reports a valid attribute, such as
+  `#[cfg]` on a struct-pattern field, as a syntax error (#3701).
+
+- `newt code .` without saved workspace profiles no longer fails because the
+  worker's write grant is a relative path (#3927).
+
+- A build command with `timeout_secs` and trimmed output, such as
+  `cargo check 2>&1 | tail -20`, stays on the confined build path and keeps its
+  exit status (#3966).
+
+- A pause you asked for after a finished step is no longer mistaken for a missing
+  plan update (#3967).
 
 ## [0.9.0] — 2026-12-29
 

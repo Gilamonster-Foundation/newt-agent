@@ -8,6 +8,13 @@ Use `--backend-model <model>` to select a model for this launch, including
 when you resume a conversation. This choice takes precedence over the saved
 model in `settings.toml` and leaves the saved setting intact.
 
+`newt headless` asks the server for the model's context window and applies a
+configured `num_ctx`. Pass `--context-window <tokens>` to set the window yourself.
+
+Release binaries include `/dock server` and `/dock client`. A Cargo build leaves
+them out to keep the default dependency graph small. Add `--features mesh` to
+include them.
+
 The [portable command pack](../crates/newt-carried-tools/README.md) includes
 `tools/brush` (`tools/brush.exe` on Windows). Run it with `-c 'commands'` or a
 script path. It uses your account's permissions and looks for bundled tools
