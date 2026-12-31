@@ -127,12 +127,40 @@ fn a_command_addressed_elsewhere_is_not_a_check_here() {
 
 #[test]
 fn a_command_for_this_workspace_stays_a_check() {
+    let mut dropped = Vec::new();
     for (here, command) in [
         ("Run `make test` in your shell.", "make test"),
         ("run `make test` in a terminal", "make test"),
         ("Run `make test` in this session.", "make test"),
         ("Run `pytest` in the tests directory.", "pytest"),
         ("Fix the server, then run `pytest` on it.", "pytest"),
+        // Review of #3982: code is named with these words too. A dropped check is
+        // the unsafe direction, so only a pane, a shell or a terminal is a place.
+        (
+            "Run `cargo test` in newt-mcp-server to verify.",
+            "cargo test",
+        ),
+        (
+            "Run `pytest` to verify the fix in the MCP server.",
+            "pytest",
+        ),
+        (
+            "Run `pytest` to check the bug in the login session code.",
+            "pytest",
+        ),
+        (
+            "Run `pytest` to test the change in the state machine.",
+            "pytest",
+        ),
+        (
+            "Run `pytest` to verify the fix in the settings window.",
+            "pytest",
+        ),
+        ("Run `pytest` to verify the fix in the tab bar.", "pytest"),
+        (
+            "Run `pytest` to verify the lookup in the remote host table.",
+            "pytest",
+        ),
         ("Tell me what `pytest` prints when you run it.", "pytest"),
         ("Tell me the cause. Run `pytest` to verify.", "pytest"),
         (
@@ -140,9 +168,11 @@ fn a_command_for_this_workspace_stays_a_check() {
             "pytest",
         ),
     ] {
-        let checks = detect_checks(&[], here);
-        assert_eq!(checks, vec![named_check(command)], "{here}");
+        if detect_checks(&[], here) != vec![named_check(command)] {
+            dropped.push(here);
+        }
     }
+    assert!(dropped.is_empty(), "{dropped:#?}");
 }
 
 #[test]

@@ -416,11 +416,10 @@ fn member_check() -> Option<VerifyCheck> {
 /// Words that mark a backticked command on the same line as one to run.
 const VERIFY_CUES: &[&str] = &["run ", "verify", "you can run", "to check", "to test"];
 
-/// Nouns for a place a command can run. `in scratch-shell` names one by suffix.
-const PLACES: &[&str] = &[
-    "pane", "shell", "terminal", "window", "tab", "session", "host", "machine", "server", "box",
-    "laptop",
-];
+/// Nouns for a place a command can run. `in scratch-shell` names one by suffix. Keep this
+/// short: words like `server` and `session` also name code (`in newt-mcp-server`), and a
+/// check dropped by mistake is worse than one kept.
+const PLACES: &[&str] = &["pane", "shell", "terminal"];
 
 /// Words that keep a place local: `in this shell`, `in your terminal`, `in a shell`.
 const LOCAL_WORDS: &[&str] = &["this", "your", "the", "a", "an", "new", "current", "same"];
@@ -448,14 +447,16 @@ fn addressed_elsewhere(sentence: &str) -> bool {
         if !matches!(words[i], "in" | "on" | "inside" | "into") {
             return false;
         }
+        // `on the build host` is a place. `in the host table` is code.
+        let places = PLACES.iter().chain((words[i] == "on").then_some(&"host"));
         // The place ends the noun phrase, so look at the next four words.
         let phrase = words[i + 1..].iter().take(4).take_while(|w| **w != ",");
         let mut named = false;
         for word in phrase {
-            if PLACES.contains(word) {
+            if places.clone().any(|place| place == word) {
                 return named;
             }
-            if PLACES.iter().any(|place| {
+            if places.clone().any(|place| {
                 word.strip_suffix(place)
                     .is_some_and(|w| w.ends_with(['-', '_']))
             }) {
