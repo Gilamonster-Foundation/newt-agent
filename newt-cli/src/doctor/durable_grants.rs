@@ -13,8 +13,8 @@ pub(super) fn diagnose(config: Option<&newt_core::Config>, fix: bool) {
 }
 
 fn inspect(config: Option<&newt_core::Config>, fix: bool) -> Result<()> {
-    let config_path = newt_core::Config::pinned_config_path()
-        .or_else(newt_core::Config::user_config_path)
+    // The store a session loads. A pinned `--config` does not move it (#3699).
+    let config_path = newt_core::Config::user_config_path()
         .context("cannot resolve ~/.newt/ocap/approve.toml")?;
     let store = config_path.with_file_name("ocap").join("approve.toml");
     let text = match std::fs::read_to_string(&store) {

@@ -845,7 +845,10 @@ fn allow_permanent_records_session_scope_when_net_persist_fails() {
         harness_bound: false,
     };
 
-    let mut state = PermissionPromptState::default();
+    let mut state = PermissionPromptState {
+        ocap_policy_config: Some(config.clone()),
+        ..Default::default()
+    };
     {
         let mut gate = PromptPermissionGate {
             pending_command_retries: Default::default(),
@@ -2421,7 +2424,10 @@ fn allow_permanently_grants_now_and_persists_host_to_approve_toml() {
             harness_bound: false,
         };
 
-        let mut state = PermissionPromptState::default();
+        let mut state = PermissionPromptState {
+            ocap_policy_config: Some(config.clone()),
+            ..Default::default()
+        };
         {
             let mut script = vec![PromptChoice::AllowPermanent].into_iter();
             let mut gate = PromptPermissionGate {
