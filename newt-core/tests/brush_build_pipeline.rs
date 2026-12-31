@@ -3514,14 +3514,45 @@ harness = false"#
         (output, record.redacted_text)
     }
 
+    /// Whether `pid` can still act. An exited process that its parent has not
+    /// reaped yet still answers signal zero, so on Linux it is ruled out first
+    /// (#3638). A cancelled build leaves such a child to whatever adopts it.
     fn process_running(pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        if !std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|status| !status.contains("State:\tZ"))
+        {
+            return false;
+        }
         // SAFETY: signal zero probes only the fixture-owned PID and has no
         // memory effects. EPERM would still mean the process exists.
         let exists = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
         exists || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
+    /// #3638: an exited child whose parent is slow to reap it is not running.
+    #[cfg(target_os = "linux")]
+    fn assert_unreaped_child_is_not_running() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        // SAFETY: waits for this fixture's own child and leaves it unreaped.
+        // An all-zero `siginfo_t` is a valid output buffer.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0);
+        assert!(!process_running(child.id()), "a zombie counted as running");
+        child.wait().unwrap();
+    }
+
     async fn cancelled_build_stops_descendants_before_scratch_cleanup(root: &Path) {
+        #[cfg(target_os = "linux")]
+        assert_unreaped_child_is_not_running();
         let (workspace, _) = project(root, "cancel");
         let mut gate = CachedBuildGate {
             workspace: workspace.to_string_lossy().into_owned(),
