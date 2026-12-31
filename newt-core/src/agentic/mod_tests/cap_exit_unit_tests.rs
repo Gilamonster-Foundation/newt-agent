@@ -487,6 +487,7 @@ fn read_only_tools_classified_correctly() {
         "list_dir",
         "read_file",
         "find",
+        "grep",
         "search",
         "web_fetch",
         "use_skill",

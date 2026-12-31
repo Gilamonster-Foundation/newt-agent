@@ -19,6 +19,7 @@ pub fn is_read_only_tool(name: &str) -> bool {
             "list_dir"
                 | "read_file"
                 | "find"
+                | "grep"
                 | "search"
                 | "web_fetch"
                 | "use_skill"

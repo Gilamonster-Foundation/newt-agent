@@ -38,6 +38,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- An identical `grep` or `find` over a directory no longer walks it again while
+  nothing has changed. The model is pointed at the earlier result (#3677).
+
 - `/ocap audit` lists the grants saved with `/permissions save` for this
   workspace and can remove one without touching the others (#3700).
 
