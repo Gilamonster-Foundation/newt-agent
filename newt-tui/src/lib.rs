@@ -360,6 +360,9 @@ use color::{color_enabled_for, resolve_color_mode};
 pub(crate) use help::help_lines;
 pub use help::render_help;
 #[cfg(test)]
+#[path = "lib_tests/hermetic_env.rs"]
+mod hermetic_env;
+#[cfg(test)]
 use help::{canonical_help_topic, command_help_page};
 use help::{print_command_help, render_help_for_tui};
 #[cfg(test)]

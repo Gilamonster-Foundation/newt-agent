@@ -132,6 +132,8 @@ agent-mesh-flock-server = { version = "0.8.0", default-features = false }
 content-addressable.workspace = true
 
 [dev-dependencies]
+# Clears the developer's environment before any unit test thread starts (#3578).
+ctor = "1"
 # Property checks for the shared list components (#3334).
 proptest = "1"
 # Paused-time metadata retry tests; no wall-clock sleeps.
