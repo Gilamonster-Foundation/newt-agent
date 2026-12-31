@@ -38,6 +38,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
+- `/ocap audit` lists the grants saved with `/permissions save` for this
+  workspace and can remove one without touching the others (#3700).
+
 - Compaction on the Ollama backend keeps each tool call with its results.
   Strict models rejected the next request when the calls were removed (#3501).
 

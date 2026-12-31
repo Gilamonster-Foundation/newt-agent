@@ -7,6 +7,8 @@
 use super::ocap_audit_gate::{ask, durable_row, next, remove, request, row_with, save};
 use super::ocap_audit_gate::{fixture, remove_running, remove_via, rows};
 use super::workflow::review_session_grants;
+#[cfg(unix)]
+use super::workflow::{load_session_grants, store_session_grants};
 use super::*;
 use crate::ocap_audit::{self, AuditRow};
 #[cfg(unix)]
@@ -452,24 +454,6 @@ fn a_malformed_file_does_not_say_the_live_entries_left_it() {
     );
 }
 
-/// #3684: a saved grant a row lists is not "cannot be listed".
-#[cfg(unix)]
-#[test]
-fn the_saved_count_leaves_out_the_grants_a_row_lists() {
-    let (_dir, mut state, _config, _key) = signed_state("[[exec]]\ntarget = \"jq\"\n");
-    save(&mut state, DenialKind::Exec, "jq");
-    let (_, _, lines) = ocap_audit::listing(&state);
-    assert!(
-        !lines
-            .iter()
-            .any(|l| l.contains("saved with /permissions save")),
-        "{lines:?}"
-    );
-    save(&mut state, DenialKind::Net, "saved.example");
-    let (_, _, lines) = ocap_audit::listing(&state);
-    assert!(lines.iter().any(|l| l.starts_with("1 grant ")), "{lines:?}");
-}
-
 /// #3684: a save adds this session's snapshot to
 /// the recalled grants and nothing else from the store.
 #[test]
@@ -506,6 +490,66 @@ fn a_saved_fs_grant_in_another_spelling_is_withdrawn_and_named() {
     assert!(!state
         .durable_grants
         .contains(&(DenialKind::FsWrite, "/srv/./data".into())));
+}
+
+/// #3700: two saved grants, one removed through the audit, then a restart.
+/// Only the other returns. Undoing one save used to mean deleting the store,
+/// which dropped every workspace's saved grants. Real store and real keys.
+#[cfg(unix)]
+#[test]
+fn a_saved_grant_removed_in_the_audit_does_not_return_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_k, config, key_path) = key_and_config(dir.path());
+    let _lock = newt_core::process_env::lock();
+    let was = std::env::var("NEWT_CONFIG_DIR").ok();
+    newt_core::process_env::set_var("NEWT_CONFIG_DIR", dir.path().to_str().unwrap());
+
+    let grant = |target: &str| (DenialKind::Exec, target.to_string());
+    let both = newt_core::durable_grants::GrantSet::from([grant("jq"), grant("wc")]);
+    let (config, key) = (Some(config.as_path()), Some(key_path.as_path()));
+    store_session_grants(config, key, dir.path(), &both).unwrap();
+    let restart = || {
+        let saved = load_session_grants(config, key, dir.path()).unwrap();
+        PermissionPromptState {
+            saved_grants: saved.clone(),
+            durable_grants: saved,
+            ..Default::default()
+        }
+    };
+    let mut state = restart();
+    let (listed, _, _) = ocap_audit::listing(&state);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let row = row_with(&listed, "saved    exec     jq");
+    let base = newt_core::Caveats {
+        exec: newt_policy::caveats::Scope::only(Vec::<String>::new()),
+        ..newt_core::Caveats::top()
+    };
+    let mut session = ocap_audit::Session {
+        holders: None,
+        base: &base,
+        ceiling: None,
+        saved: super::ocap_audit_gate::no_store(),
+    };
+    // A store that cannot be written leaves the session as it was.
+    assert!(ocap_audit::remove(&mut state, "", &row, None, &session).is_err());
+    assert!(state.durable_grants.contains(&grant("jq")));
+
+    session.saved = ocap_audit::SavedStore {
+        config,
+        key,
+        workspace: dir.path(),
+    };
+    let message = ocap_audit::remove(&mut state, "", &row, None, &session).unwrap();
+    assert!(message.ends_with("No longer pre-approved."), "{message}");
+    let left = newt_core::durable_grants::GrantSet::from([grant("wc")]);
+    assert_eq!(state.durable_grants, left);
+    assert_eq!(state.saved_grants, left);
+    assert_eq!(restart().durable_grants, left);
+
+    match was {
+        Some(was) => newt_core::process_env::set_var("NEWT_CONFIG_DIR", &was),
+        None => newt_core::process_env::remove_var("NEWT_CONFIG_DIR"),
+    }
 }
 
 /// #3684: a failed journal write is on the result line.

@@ -1,5 +1,6 @@
-//! `/ocap audit`: list what this session has been allowed (session allows and
-//! the durable approvals in force from `approve.toml`) and take back the ones
+//! `/ocap audit`: list what this session has been allowed (session allows,
+//! grants saved with `/permissions save` and the durable approvals in force
+//! from `approve.toml`) and take back the ones
 //! the operator picks. The model and the removal live here; `ocap_audit_panel`
 //! only draws and returns the picked row, and chat confirms.
 
@@ -12,6 +13,13 @@ use newt_policy::DenialKind;
 pub(crate) enum AuditRow {
     /// A "Session allow": lives only in this process.
     Session { kind: DenialKind, target: String },
+    /// A grant `/permissions save` stored for this workspace. `active` says it
+    /// is in force in this session.
+    Saved {
+        kind: DenialKind,
+        target: String,
+        active: bool,
+    },
     /// An approval from `approve.toml`. `index` is its position in the
     /// reviewed text, or `None` for an entry still live in this session that
     /// the file no longer holds (`unread`: the file could not be read, so it
@@ -73,6 +81,7 @@ impl AuditRow {
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Session { kind, target } => format!("session  {:<8} {target}", kind.as_str()),
+            Self::Saved { kind, target, .. } => format!("saved    {:<8} {target}", kind.as_str()),
             Self::Durable {
                 class,
                 target,
@@ -94,6 +103,9 @@ impl AuditRow {
         matches!(
             self,
             Self::Session {
+                kind: DenialKind::Net,
+                ..
+            } | Self::Saved {
                 kind: DenialKind::Net,
                 ..
             } | Self::Durable {
@@ -132,7 +144,7 @@ impl AuditRow {
             Self::Durable {
                 unverified: true, ..
             } => "kept from before the last reload, which did not verify it; ".into(),
-            Self::Durable { active: false, .. } => {
+            Self::Durable { active: false, .. } | Self::Saved { active: false, .. } => {
                 "inactive: grants nothing in this session; ".into()
             }
             _ => String::new(),
@@ -150,9 +162,12 @@ impl AuditRow {
     }
 
     /// The grants this row stands for.
+    #[cfg(any(test, feature = "rich-tui"))]
     fn grants(&self) -> Vec<(DenialKind, String)> {
         match self {
-            Self::Session { kind, target } => vec![(*kind, target.clone())],
+            Self::Session { kind, target } | Self::Saved { kind, target, .. } => {
+                vec![(*kind, target.clone())]
+            }
             Self::Durable {
                 class,
                 target,
@@ -166,7 +181,7 @@ impl AuditRow {
     }
 }
 
-/// Session allows first, then every durable approval: the entries of the
+/// Session allows first, then saved grants, then every durable approval: the entries of the
 /// reviewed `approve.toml` text, each matched against the live policy, then
 /// live entries the file no longer holds.
 pub(crate) fn rows(
@@ -178,6 +193,11 @@ pub(crate) fn rows(
         .into_iter()
         .map(|(kind, target)| AuditRow::Session { kind, target })
         .collect();
+    rows.extend(state.saved_grants.iter().map(|grant| AuditRow::Saved {
+        kind: grant.0,
+        target: grant.1.clone(),
+        active: state.durable_grants.contains(grant),
+    }));
     let file = PolicyFile::parse(approve_text)?;
     let mut live = state.live_approvals();
     // Paired on the signature too: an unsigned or stale-key twin of a verified
@@ -278,12 +298,6 @@ pub(crate) fn listing(state: &PermissionPromptState) -> (Vec<AuditRow>, String, 
             *u = unread;
         }
     }
-    let listed: Vec<_> = rows.iter().flat_map(AuditRow::grants).collect();
-    let saved = state.saved_in_force(&listed);
-    if saved > 0 {
-        let (s, is) = if saved == 1 { ("", "is") } else { ("s", "are") };
-        lines.push(format!("{saved} grant{s} saved with /permissions save {is} in force and cannot be listed here; delete ocap/session-grants.age and restart to revoke {} (that drops every workspace's saved grants)", if saved == 1 { "it" } else { "them" }));
-    }
     (rows, text, lines)
 }
 
@@ -301,6 +315,16 @@ pub(crate) struct Session<'a> {
     pub holders: Option<Holders>,
     pub base: &'a newt_core::Caveats,
     pub ceiling: Option<&'a newt_core::Caveats>,
+    pub saved: SavedStore<'a>,
+}
+
+#[cfg(any(test, feature = "rich-tui"))]
+/// Where this workspace's saved grants live and the key that signs them.
+#[derive(Clone, Copy)]
+pub(crate) struct SavedStore<'a> {
+    pub config: Option<&'a std::path::Path>,
+    pub key: Option<&'a std::path::Path>,
+    pub workspace: &'a std::path::Path,
 }
 
 #[cfg(any(test, feature = "rich-tui"))]
@@ -325,6 +349,22 @@ pub(crate) fn remove(
         AuditRow::Session { kind, target } => {
             state.revoke_session_allow(*kind, target);
             (format!("Removed session allow: {}", row.label()), "session")
+        }
+        AuditRow::Saved { kind, target, .. } => {
+            // The store first: a failed write must leave the session as it was.
+            let SavedStore {
+                config,
+                key,
+                workspace,
+            } = session.saved;
+            let left = crate::permissions::remove_saved_grant(
+                config,
+                key,
+                workspace,
+                &(*kind, target.clone()),
+            )?;
+            state.revoke_saved(*kind, target, left);
+            (format!("Removed saved grant: {}", row.label()), "saved")
         }
         AuditRow::Durable {
             class,
@@ -480,7 +520,7 @@ fn after(
             .iter()
             .any(|(k, t)| k == kind && crate::permissions::same_target(*kind, t, target))
     }) {
-        out.push_str(" It is also saved with /permissions save and returns at the next start (delete ocap/session-grants.age and restart to drop every workspace's saved grants).");
+        out.push_str(" It is also saved with /permissions save and returns at the next start unless you remove its saved row too.");
     }
     out
 }
@@ -489,7 +529,7 @@ fn after(
 pub(crate) fn list_lines(state: &PermissionPromptState, holders: Option<&Holders>) -> Vec<String> {
     let (rows, _, mut lines) = listing(state);
     if rows.is_empty() {
-        lines.push("No session allows and no approve.toml entries.".into());
+        lines.push("No session allows, saved grants or approve.toml entries.".into());
         return lines;
     }
     lines.extend(

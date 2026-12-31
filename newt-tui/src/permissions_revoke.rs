@@ -42,6 +42,7 @@ pub(super) fn canonical_target(kind: DenialKind, target: &str) -> String {
 }
 
 /// The recalled grants an `approve.toml` entry produces.
+#[cfg(any(test, feature = "rich-tui"))]
 pub(crate) fn kinds_of(class: CapabilityClass, write: bool) -> &'static [DenialKind] {
     match class {
         CapabilityClass::Exec => &[DenialKind::Exec],
@@ -132,24 +133,21 @@ impl PermissionPromptState {
         self.ocap_policy_config = Some(config.to_path_buf());
     }
 
-    /// How many grants saved with `/permissions save` are in force and listed
-    /// by no row. The panel cannot list or remove those (they live in
-    /// `session-grants.age`); a saved grant a row lists is removed by its row.
-    pub(crate) fn saved_in_force(&self, listed: &[(DenialKind, String)]) -> usize {
-        self.saved_grants
-            .iter()
-            .filter(|g| self.durable_grants.contains(g))
-            .filter(|(k, t)| {
-                !listed
-                    .iter()
-                    .any(|(lk, lt)| lk == k && same_target(*k, lt, t))
-            })
-            .count()
-    }
-
     #[cfg(any(test, feature = "rich-tui"))]
     /// Drop one "Session allow" row.
     pub(crate) fn revoke_session_allow(&mut self, kind: DenialKind, target: &str) {
+        self.revoke(&[kind], target);
+    }
+
+    #[cfg(any(test, feature = "rich-tui"))]
+    /// Drop one saved grant; `saved` is what the store still holds without it.
+    pub(crate) fn revoke_saved(
+        &mut self,
+        kind: DenialKind,
+        target: &str,
+        saved: newt_core::durable_grants::GrantSet,
+    ) {
+        self.saved_grants = saved;
         self.revoke(&[kind], target);
     }
 

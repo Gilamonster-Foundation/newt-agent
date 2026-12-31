@@ -13,7 +13,7 @@ pub(crate) struct OcapAuditPanel {
     rows: Vec<AuditRow>,
     cursor: ListCursor,
     picked: Option<usize>,
-    /// Status lines above the rows (last result, problems, saved grants).
+    /// Status lines above the rows (last result, problems).
     lines: Vec<String>,
     holders: Option<Holders>,
 }
@@ -53,7 +53,7 @@ impl OcapAuditPanel {
         });
         let empty = self.rows.is_empty().then(|| RowView {
             label: "",
-            value: "No session allows and no approve.toml entries".into(),
+            value: "No session allows, saved grants or approve.toml entries".into(),
             provenance: String::new(),
             selected: false,
             editable: false,
