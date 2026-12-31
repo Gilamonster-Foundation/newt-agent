@@ -2342,17 +2342,18 @@ mod tests {
         );
     }
 
-    /// Two fake tools, `noca__ping` and `noca__run`, each with its own counter.
+    /// Three fake tools: `noca__ping`, `noca__run`, and the prefix lookalike
+    /// `noca__ping_all`, each sharing one counter.
     struct TwoToolMcp {
         calls: Arc<AtomicUsize>,
     }
     #[async_trait::async_trait]
     impl McpTools for TwoToolMcp {
         fn handles(&self, name: &str) -> bool {
-            name == "noca__ping" || name == "noca__run"
+            name == "noca__ping" || name == "noca__run" || name == "noca__ping_all"
         }
         fn tool_defs(&self) -> Vec<serde_json::Value> {
-            ["noca__ping", "noca__run"]
+            ["noca__ping", "noca__run", "noca__ping_all"]
                 .iter()
                 .map(|name| {
                     serde_json::json!({
