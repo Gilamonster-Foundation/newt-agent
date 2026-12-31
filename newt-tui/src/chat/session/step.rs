@@ -111,6 +111,14 @@ impl Session<'_> {
             tool.contributors_consumed
                 .store(0, std::sync::atomic::Ordering::Relaxed);
         }
+        // #3503: every route here (startup, `/backends`, a persona) lands on
+        // the same picker `/model` opens, with the same save choices.
+        #[cfg(feature = "rich-tui")]
+        if self.ui.interactive && self.backend.choice.take_model_offer() {
+            if let Some(step) = self.model_panels(&["model"], false)? {
+                return Ok(step);
+            }
+        }
         // #1668: the ONE preference-pin persistence site. Every operator
         // posture ACTION marked since the last pass — a successful
         // `/backends <name>` / `/model <name>` / `/backend <kind> <model>`, a

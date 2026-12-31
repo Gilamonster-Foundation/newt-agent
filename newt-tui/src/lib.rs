@@ -4142,6 +4142,9 @@ pub(crate) struct BackendChoice {
     /// clearing it when a live multiplexer establishes no pick (`None` is
     /// truthful; display falls back through [`Self::display_model`]).
     pub(crate) active_model: Option<String>,
+    /// #3503: why adoption left [`Self::active_model`] unset although a model
+    /// is configured. Turns are refused with this text until one is chosen.
+    pub(crate) unserved: Option<UnservedModel>,
     /// The serving axis a CACHED probe observation attests (the receipt's
     /// observation layer) — provenance kept separate from live adoption,
     /// so a fresh resolution's cache always lands and the two can never
@@ -4213,6 +4216,7 @@ impl BackendChoice {
             capabilities: newt_core::model_card::ResolvedCapabilities::none(),
             card_resolution_error: None,
             notices: CardNotices::default(),
+            unserved: None,
         }
     }
 
@@ -4491,8 +4495,29 @@ fn merge_refresh(prev: &BackendChoice, next: &mut BackendChoice) -> bool {
     // session's None must never erase a newly written probe cache.
     next.adopted_serving = prev.adopted_serving;
     next.active_model = prev.active_model.clone();
+    next.unserved = prev.unserved.clone();
     next.context_window = prev.context_window;
     false
+}
+
+/// The configured model is not in the backend's served list (#3503).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnservedModel {
+    /// Names the missing model, the models that are served, and the way out.
+    pub(crate) notice: String,
+    /// The picker has not been opened for this yet.
+    offer: bool,
+}
+
+impl BackendChoice {
+    /// Whether to open the model picker now. True once per adoption, so
+    /// closing the picker leaves the operator at the prompt.
+    #[cfg(feature = "rich-tui")]
+    fn take_model_offer(&mut self) -> bool {
+        self.unserved
+            .as_mut()
+            .is_some_and(|unserved| std::mem::take(&mut unserved.offer))
+    }
 }
 
 /// Adoption inputs from the choice's IMMUTABLE intent: the synthesized view
@@ -4830,10 +4855,34 @@ fn finish_adoption_with_picker(
             // declaration; Managed Shared may prefer a warm model).
             let (synth, requested) = adoption_inputs(choice);
             let warm_at_probe = warm.clone();
+            let served_names = models.join(", ");
             let declared_name = synth.effective_model().map(str::to_string);
             let mut adoption =
                 backend_probe::adopt(&synth, &Served { models, warm }, requested.as_deref());
-            if adoption.requested_unavailable {
+            // #3503: a configured model the server does not list is the
+            // operator's to replace. No stand-in runs for it, not even a
+            // loaded one: the session opens the model picker, and with
+            // nobody to ask, turns are refused with this text.
+            choice.unserved = adoption.declared_unavailable.then(|| UnservedModel {
+                notice: format!(
+                    "configured model \"{}\" isn't served by {} (renamed or removed?). \
+                         Served: {served_names}. Pick one with /model <name>",
+                    declared_name.as_deref().unwrap_or_default(),
+                    choice.url
+                ),
+                offer: true,
+            });
+            if let Some(unserved) = &choice.unserved {
+                adoption.model = None;
+                adoption.ambiguous_warm.clear();
+                if let Some(asked) = requested.as_deref() {
+                    lines.push(format!(
+                        "requested model \"{asked}\" isn't on {}",
+                        choice.url
+                    ));
+                }
+                lines.push(unserved.notice.clone());
+            } else if adoption.requested_unavailable {
                 // #1122 fail-soft: a restored/typo'd model must not brick the
                 // session — say what happened and what we used instead.
                 lines.push(match adoption.model.as_deref() {
@@ -4849,14 +4898,9 @@ fn finish_adoption_with_picker(
                     ),
                 });
             }
-            // SEMANTICS (2026-09-28): a blank/missing declared model and a
-            // STALE one (the server no longer serves that name) both mean
-            // "backend default" — adopt whatever the backend has loaded —
-            // and are reported the same non-alarming way, distinct from an
-            // explicit operator request (handled above). A stale name gets
-            // one extra short note; blank gets none.
-            let backend_default =
-                requested.is_none() && (declared_name.is_none() || adoption.declared_unavailable);
+            // A blank/missing declared model means "backend default": adopt
+            // whatever the backend has loaded, and say which one that is.
+            let backend_default = requested.is_none() && declared_name.is_none();
             // PR #2626 review P2-4: ambiguity must be resolved or explicitly
             // refused whenever adopt() returns it — including when the
             // ORIGINAL request named a model that turned out unavailable
@@ -4945,17 +4989,11 @@ fn finish_adoption_with_picker(
                         if loaded { " (loaded)" } else { "" }
                     ));
                 }
-                if adoption.declared_unavailable {
-                    if let Some(stale) = &declared_name {
-                        lines.push(format!(
-                            "configured model \"{stale}\" isn't served by {} (renamed or \
-                             removed?)",
-                            choice.url
-                        ));
-                    }
-                }
             }
-            if adoption.model.is_none() && adoption.ambiguous_warm.is_empty() {
+            if adoption.model.is_none()
+                && adoption.ambiguous_warm.is_empty()
+                && choice.unserved.is_none()
+            {
                 lines.push(format!(
                     "{} listed no models — pull one (or start the server with a model), \
                      then /models",
@@ -5227,6 +5265,7 @@ fn configured_backend_choice(
         context_window: None,
         capabilities: caps,
         card_resolution_error: card_error,
+        unserved: None,
         notices: CardNotices::default(),
     })
 }

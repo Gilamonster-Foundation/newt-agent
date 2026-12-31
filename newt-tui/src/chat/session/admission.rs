@@ -112,7 +112,12 @@ impl Session<'_> {
             return Ok(Step::Exit(Exit::Clean));
         } else if let Some(refusal) = crate::tab_switch::degraded_turn_refusal(
             self.history.tabs.active().pin_degraded.as_ref(),
-        ) {
+        )
+        .or_else(|| {
+            // #3503: the same contract while no served model is chosen.
+            let unserved = self.backend.choice.unserved.as_ref()?;
+            Some(unserved.notice.clone())
+        }) {
             // #1669 PR-A (item 5) — CONTRACT: while a tab's pinned
             // posture is not in force, the operator prompt is NOT
             // ACCEPTED. Nothing durable is written for it.

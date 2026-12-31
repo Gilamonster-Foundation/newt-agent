@@ -78,8 +78,10 @@ impl Session<'_> {
                     self.history.tabs.active().pin_degraded.as_ref(),
                 )
                 .is_some();
+                // #3503: no server lists the configured model.
                 // #3674: under an undecided plan the task could only read.
                 let hold = degraded
+                    || self.backend.choice.unserved.is_some()
                     || self
                         .preferences
                         .conversation_mode_states
