@@ -2809,13 +2809,13 @@ impl McpToolset {
 #[async_trait::async_trait]
 impl newt_core::agentic::McpTools for McpToolset {
     fn handles(&self, name: &str) -> bool {
-        McpToolset::handles(self, name)
+        Self::handles(self, name)
     }
     fn tool_defs(&self) -> Vec<serde_json::Value> {
-        McpToolset::tool_defs(self)
+        Self::tool_defs(self)
     }
     async fn call(&mut self, leased: &newt_core::agentic::LeasedMcpCall<'_>) -> String {
-        McpToolset::call(self, leased.tool(), leased.args()).await
+        Self::call(self, leased.tool(), leased.args()).await
     }
 }
 

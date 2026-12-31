@@ -61,8 +61,8 @@ use super::run_allowance::RunAllowance;
 use super::tools::exposure::member_brief::Brief;
 pub use super::tools::exposure::LoadoutReceipt;
 use super::{
-    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, McpTools,
-    NoMcp, PromptDisposition, ScratchpadStore, SemanticIndex,
+    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, McpTools, NoMcp,
+    PromptDisposition, ScratchpadStore, SemanticIndex,
 };
 use crate::{BackendKind, CompactionTriggerPolicy, MemMessage, TokenUsage};
 
@@ -111,15 +111,6 @@ impl std::fmt::Debug for LiveHooks {
         f.debug_struct("LiveHooks").finish_non_exhaustive()
     }
 }
-
-/// Owned, `'static` configuration for one [`TurnDriver`] — the cloneable
-/// counterpart of the borrow-heavy [`ChatCtx`]. The driver clones it into each
-/// spawned turn task so nothing borrows across the async boundary.
-///
-/// The fields mirror the inference-relevant subset of [`ChatCtx`]; the
-/// session-bound `&mut` service handles (note sink, recall, permission gate,
-/// summarizer) are intentionally absent. Runtime compression state is owned
-/// separately by the driver and shared across its submitted turns.
 
 /// A live MCP pool shared across the turns of one driver.
 #[derive(Clone)]
@@ -2237,11 +2228,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "message": { "content": "done" }
-                })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
             .mount(&server)
             .await;
 
@@ -2304,26 +2293,22 @@ mod tests {
         // The first request is answered with a tool call to noca__ping.
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "message": { "role": "assistant", "content": "", "tool_calls": [
-                        { "id": "c1", "type": "function", "function": {
-                            "name": "noca__ping", "arguments": "{}" } },
-                    ] },
-                    "done": true,
-                })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "role": "assistant", "content": "", "tool_calls": [
+                    { "id": "c1", "type": "function", "function": {
+                        "name": "noca__ping", "arguments": "{}" } },
+                ] },
+                "done": true,
+            })))
             .up_to_n_times(1)
             .mount(&server)
             .await;
         // Everything after is a plain answer, so the turn completes.
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "message": { "content": "done" }
-                })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
             .mount(&server)
             .await;
 
@@ -2350,9 +2335,9 @@ mod tests {
 
         let received = server.received_requests().await.expect("journal");
         assert!(
-            received.iter().any(|r| {
-                String::from_utf8_lossy(&r.body).contains("requires OCAP permission")
-            }),
+            received
+                .iter()
+                .any(|r| { String::from_utf8_lossy(&r.body).contains("requires OCAP permission") }),
             "the model was shown the refusal text in a later request"
         );
     }
