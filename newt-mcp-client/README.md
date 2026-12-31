@@ -3,7 +3,7 @@
 Newt-Agent MCP client — connect to discovered MCP servers over stdio or
 streamable HTTP and aggregate their tools.
 
-Connects to the MCP servers resolved by `newt_core::mcp` and reads their tool
+Connects to the MCP servers resolved by `newt-mcp-config` and reads their tool
 lists. Stdio JSON-RPC 2.0 (newline-delimited) and streamable HTTP share a
 `Transport` seam; legacy SSE-only servers are unsupported. Tools from different
 servers are namespaced `server__tool` so two servers exposing the same tool name

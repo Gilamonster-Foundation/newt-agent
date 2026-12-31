@@ -87,6 +87,7 @@ on:
       - "newt-core/tests/macos_exec_basenames.rs"
       - "newt-tui/src/session_capability.rs"
       - "newt-core/src/tty/**"
+      - "newt-tty/**"
       # #3025: host-shell children start in their own session; the controlling-
       # terminal regression below only runs here.
       - "newt-core/src/agentic/tools/shell.rs"

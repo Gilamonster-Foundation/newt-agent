@@ -9,6 +9,17 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Changed
+
+- `newt_core::{mcp, mcp_catalog, mcp_probe}` are gone, with no re-export. Import
+  the same modules from `newt_mcp_config` (#3932).
+- Terminal capabilities, widths and frames are their own crate, `newt-tty`, and
+  the pure OCAP verification and disclosure types are in `newt-ocap`. The
+  `newt_core::tty` and `newt_core::ocap` paths still work (#3932).
+- In `newt-skills`, `UserTool.parameters` is now a `yaml_serde::Value` and
+  `SkillError::Yaml` holds a `yaml_serde::Error`. Both were `serde_yaml` types
+  (#3932).
+
 ### Fixed
 
 - A Plan turn can now record and clear session notes with `state_set` and
