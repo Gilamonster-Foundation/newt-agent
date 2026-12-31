@@ -970,7 +970,8 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   (`agentic/tools.rs`, `execute_tool_inner`) the grant is computed and the witness minted.
   **Authority is a structural [`McpGrant`]** (`HumanApproved` | `OperatorRead` |
   `OperatorLaunch`), minted ONLY from an operator grant — never from the server-chosen tool
-  name, and never from configuration. An MCP call runs only with one of three grants:
+  name. `OperatorLaunch` in particular never comes from configuration. An MCP call runs only
+  with one of three grants:
   `HumanApproved` (a person approved this call at the interactive gate), `OperatorRead`
   (the operator's own `[runbook]` config marks the tool read-only, DevOps mode), or
   `OperatorLaunch` (the operator named the exact `server__tool` with `--mcp-grant` on a
