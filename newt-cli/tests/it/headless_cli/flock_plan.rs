@@ -98,7 +98,7 @@ fs_write = "all"
             .all(|s| s.artifact_ref.is_none() && s.verify.as_deref() == Some("test -f base.txt")));
         std::fs::remove_file(&log).unwrap();
     }
-    assert!(peer.received_requests().await.unwrap().len() >= 4);
+    assert!(model_calls(&peer).await.len() >= 4);
 }
 
 /// #757. Even preview can diagnose a team grant no leaf needs. Finish before
@@ -235,10 +235,8 @@ fs_write = "all"
         .timeout(newt_core::test_guard::HANG_GUARD)
         .output()
         .unwrap();
-    let bodies: Vec<Value> = peer
-        .received_requests()
+    let bodies: Vec<Value> = model_calls(&peer)
         .await
-        .unwrap()
         .iter()
         .map(|r| r.body_json().unwrap())
         .collect();
