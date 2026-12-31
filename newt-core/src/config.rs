@@ -69,6 +69,7 @@ mod api_surface;
 mod backend;
 mod context;
 mod dropin;
+pub mod guidance;
 mod layering;
 mod loadout;
 mod memory;
