@@ -137,6 +137,10 @@ pub struct HeadlessArgs {
     /// `--member-tools`: the tools this member's role lists (#3384). The model
     /// is shown these and no others.
     pub member_tools: Option<Vec<String>>,
+    /// Connect the MCP servers from `mcp.toml` and offer their tools to the
+    /// model. Off by default. A call still needs a grant: with none, it is
+    /// refused and the tool is never run.
+    pub mcp: bool,
     /// Start with tool search and allow promotion within this role.
     pub member_discovery: bool,
     /// `--member-verdict`: this member is a reviewer, offered `submit_verdict`.
@@ -740,6 +744,7 @@ pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
             args.member.then_some(&scoped.fs_write),
         );
     }
+    // #749 / #753. The driver's allowance reserves one model dispatch,
     // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.
     // The meet comes last, after every grant above, so nothing re-widens it.
     if let Some(path) = &args.member_caveats {
@@ -748,6 +753,20 @@ pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
         let handed: Caveats = serde_json::from_str(&text)
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
+    }
+    // --mcp: connect the configured MCP servers under the FINAL caveats, so a
+    // spawned stdio server is leashed by the same authority the tools run
+    // under. Off by default; a granted call is still required at dispatch.
+    if args.mcp {
+        let toolset = newt_mcp_client::McpToolset::connect(
+            &workspace,
+            &cfg.mcp_servers,
+            true,
+            &dc.caveats,
+            &[],
+        )
+        .await;
+        dc.mcp = Some(newt_core::agentic::SharedMcp::new(Box::new(toolset)));
     }
     // #749 / #753. The driver's allowance reserves one model dispatch,
     // including each retry, before sending. Meet the final member grant
@@ -2305,6 +2324,32 @@ mod tests {
         assert_eq!(with(None), (true, true));
         assert_eq!(with(Some(vec!["read_file", TOOL])), (true, true));
         assert_eq!(with(Some(vec!["read_file"])), (false, false));
+    }
+
+    /// `--mcp` is an explicit opt-in: with the flag the headless run connects
+    /// the configured MCP servers, and without it the field is false.
+    #[test]
+    fn the_mcp_flag_is_off_by_default_and_set_when_given() {
+        use clap::Parser;
+        let without =
+            crate::Cli::try_parse_from(["newt", "headless", "--instruction-file", "task.md"])
+                .unwrap();
+        assert!(matches!(
+            without.command,
+            Some(crate::Command::Headless { mcp: false, .. })
+        ));
+        let with = crate::Cli::try_parse_from([
+            "newt",
+            "headless",
+            "--instruction-file",
+            "task.md",
+            "--mcp",
+        ])
+        .unwrap();
+        assert!(matches!(
+            with.command,
+            Some(crate::Command::Headless { mcp: true, .. })
+        ));
     }
 
     /// The `/flock` host passes `--member-tools ""` for a member with no

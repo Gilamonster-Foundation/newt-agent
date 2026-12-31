@@ -1043,6 +1043,11 @@ pub enum Command {
         /// been made.
         #[arg(long, value_name = "CALLS")]
         run_allowance: Option<u32>,
+        /// Connect the MCP servers from `mcp.toml` and offer their tools to
+        /// the model. Off by default. A call still needs a grant: with none,
+        /// it is refused and the tool is never run.
+        #[arg(long)]
+        mcp: bool,
         #[command(flatten)]
         prompt: Box<HeadlessPromptArgs>,
         /// Start without inherited frame or ambient memory inputs. Smart mode
@@ -2084,6 +2089,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             require_feature,
             output_allowance,
             run_allowance,
+            mcp,
             prompt,
             hermetic,
             resume_from,
@@ -2125,6 +2131,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member_context: prompt.member_context,
                 member: prompt.member,
                 member_durable: prompt.member_durable,
+                mcp,
                 launch,
             })
             .await?;
