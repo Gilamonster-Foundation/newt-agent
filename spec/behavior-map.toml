@@ -1065,7 +1065,7 @@ symbol = "validate_responses_request"
 path = "newt-core/src/agentic/responses_wire_validation.rs"
 symbol = "ValidatedResponsesRequest"
 [[BHV-WIRE-001.refs.production]]
-path = "newt-core/src/agentic/mod.rs"
+path = "newt-core/src/agentic/responses_loop.rs"
 symbol = "dispatch_responses_json"
 [[BHV-WIRE-001.refs.rust_tests]]
 path = "newt-core/src/agentic/responses_wire_validation.rs"
