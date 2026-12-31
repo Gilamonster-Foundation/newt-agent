@@ -1,4 +1,10 @@
 #!/bin/bash
+# #1688: on HTTPS pushes this hook's stdout IS the remote-helper protocol
+# stream (git's smart-HTTP talks to remote-curl over a pipe). A test child
+# that prints to inherited stdout would inject bytes into that stream and
+# corrupt the push. Move every diagnostic to stderr; nothing downstream
+# consumes this hook's stdout (all captures below use $(...)).
+exec 1>&2
 #
 # Pre-push hook for newt-agent (#1098: fast pre-flight on the CHANGED scope)
 #

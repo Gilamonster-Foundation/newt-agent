@@ -544,11 +544,12 @@ enable/disable rewrites ~/.newt/config.toml."
   /devops on         open a shared Herdr shell for coaching; /help devops lists its controls
   /mode default      return to normal chat (also /mode reset)
 
-Modes guide working style. Plan may update Newt's plan ledger but cannot mutate
-the workspace; diagnose is bounded read-only research. In Auto, the model may
-select chat, dev, admin, plan, or diagnose for a later action-shaped turn;
-protected intake still wins, and only the human can select full-auto. No mode
-grants authority or bypasses the active permission posture."
+Modes guide working style. Plan may update Newt's plan ledger and session
+state but cannot mutate the workspace; diagnose is bounded read-only
+research. In Auto, the model may select chat, dev, admin, plan, or diagnose
+for a later action-shaped turn; protected intake still wins, and only the
+human can select full-auto. No mode grants authority or bypasses the active
+permission posture."
         }
         "posture" => {
             "\
@@ -898,6 +899,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /dock client [key@ip:port [id]] - show the client key or connect to a Newt server",
         #[cfg(feature = "mesh")]
         "  /dock view [all] | send <prompt> - refresh the remote transcript or queue a prompt (ordinary input stays local)",
+        "  /venv [use <path>|off]   - Python virtualenv for this session: list, grant its bin/ (interpreter included), revoke",
         "  /settings permissions allow - same as /permissions (/allow is retired)",
         "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
         "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",

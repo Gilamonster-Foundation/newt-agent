@@ -291,13 +291,13 @@ fn wrap(out: &mut Vec<Position>, n: usize, line: &str, width: usize) {
 }
 
 impl super::Session {
-    pub(in crate::cockpit) fn document_ready(&self) -> bool {
+    pub(in crate::cockpit) fn transcript_ready(&self) -> bool {
         !self.starting()
             && self
                 .actions
                 .log
                 .as_ref()
-                .is_some_and(|log| log.document_ready())
+                .is_some_and(|log| log.transcript_ready())
     }
 }
 

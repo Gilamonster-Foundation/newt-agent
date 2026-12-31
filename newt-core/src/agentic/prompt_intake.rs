@@ -73,9 +73,9 @@ pub enum PromptDisposition {
     Explain,
     /// Gather evidence, using tools under the session's existing authority.
     Research,
-    /// Read/recover and update only the harness-owned plan ledger; workspace,
-    /// execution, network, capability-grant, and generic MCP mutation paths
-    /// remain unavailable.
+    /// Read/recover and update only harness-owned session memory (the plan
+    /// ledger and `<state>`); workspace, execution, network, capability-grant,
+    /// and generic MCP mutation paths remain unavailable.
     Plan,
 }
 

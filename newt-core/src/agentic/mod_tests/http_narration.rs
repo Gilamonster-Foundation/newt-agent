@@ -228,6 +228,22 @@ async fn narrated_intent_with_no_tool_call_nudges_and_continues() {
     );
 }
 
+/// Ground the completed-report classifier in actual HTTP round counting.
+/// A pause after a verified change must not ask the model to update the plan.
+#[tokio::test]
+async fn verified_pause_does_not_trigger_a_plan_repair() {
+    let report = "The plan is updated and the work is verified. \
+                  Per your request I have paused here. I will wait for you to run the build \
+                  check before I continue.";
+    let (reply, rounds) = run_openai_script(vec![
+        serde_json::json!({ "content": report }),
+        serde_json::json!({ "content": "Unexpected retry." }),
+    ])
+    .await;
+    assert_eq!(rounds, 1, "a completed report was nudged back into action");
+    assert_eq!(crate::agentic::model_explanation(&reply), report);
+}
+
 #[tokio::test]
 async fn narration_auto_continue_is_bounded_by_the_cap() {
     // The model narrates intent EVERY round. The cap (1) allows exactly one

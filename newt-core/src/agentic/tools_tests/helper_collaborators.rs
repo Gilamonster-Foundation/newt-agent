@@ -57,6 +57,76 @@ async fn state_tools_dispatch_only_with_a_store() {
     assert_eq!(store.get("k").as_deref(), Some("v"));
 }
 
+/// One call under caveats that grant nothing, in the disposition `on`.
+async fn call_with_no_grants(
+    name: &str,
+    args: serde_json::Value,
+    collaborators: ToolCollaborators<'_, '_>,
+    on: PromptDisposition,
+) -> String {
+    use newt_policy::caveats::{Caveats, Scope};
+    let nothing = Caveats {
+        fs_read: Scope::none(),
+        fs_write: Scope::none(),
+        exec: Scope::none(),
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    execute_tool_with_collaborators(
+        name,
+        &args,
+        ".",
+        false,
+        20,
+        &nothing,
+        &mut NoMcp,
+        collaborators,
+        false,
+        on,
+        None,
+    )
+    .await
+    .expect("this fixture has no durable writer")
+    .expect("this dispatch is not cancellable")
+}
+
+/// #3440: a planner may record a decision and take it back. The store is the
+/// harness's own working memory, the same class as the `update_plan` ledger,
+/// so a Plan turn runs both writers under caveats that grant nothing at all.
+/// An Ask turn still runs neither.
+#[tokio::test]
+async fn a_plan_turn_writes_and_clears_session_state() {
+    use crate::agentic::scratchpad::{ScratchpadStore, SessionScratchpadStore};
+    let store = SessionScratchpadStore::default();
+    let call = |name: &'static str, on| {
+        let with_store = ToolCollaborators {
+            scratchpad_store: Some(&store),
+            ..Default::default()
+        };
+        let args = serde_json::json!({ "key": "scope", "value": "keep /nav" });
+        call_with_no_grants(name, args, with_store, on)
+    };
+
+    let set = call("state_set", PromptDisposition::Plan).await;
+    assert_eq!(set, "stored: scope");
+    assert_eq!(store.get("scope").as_deref(), Some("keep /nav"));
+    for writer in ["state_set", "state_clear"] {
+        let refused = call(writer, PromptDisposition::Ask).await;
+        assert!(
+            refused.contains("is not available for this request"),
+            "{writer}: {refused}"
+        );
+    }
+    assert_eq!(
+        store.keys_count(),
+        1,
+        "an Ask turn must not clear the store"
+    );
+    let cleared = call("state_clear", PromptDisposition::Plan).await;
+    assert!(!cleared.contains("is not available"), "{cleared}");
+    assert_eq!(store.keys_count(), 0);
+}
+
 #[tokio::test]
 async fn code_search_dispatch_only_with_a_searcher() {
     use crate::agentic::semantic::{CodeSearch, Embedder, SessionSemanticIndex};

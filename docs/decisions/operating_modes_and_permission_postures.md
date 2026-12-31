@@ -51,8 +51,9 @@ conversation prompt.
 `PromptIntake` feeds the model card, durable artifact, advertised catalog, and
 dispatcher:
 
-- `plan` uses a dedicated Plan disposition. It permits reads and the
-  harness-owned `update_plan` ledger. It may also exit a model-entered legacy
+- `plan` uses a dedicated Plan disposition. It permits reads and writes to
+  harness-owned session memory: the `update_plan` ledger and the `<state>`
+  scratchpad. It may also exit a model-entered legacy
   plan phase, which only removes that self-clamp and cannot override a human
   `/mode plan`. It denies workspace writes, command execution, network access,
   permission grants, and generic MCP tools.
