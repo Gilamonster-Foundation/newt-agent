@@ -77,7 +77,8 @@ impl Session<'_> {
                 let degraded = crate::tab_switch::degraded_turn_refusal(
                     self.history.tabs.active().pin_degraded.as_ref(),
                 )
-                .is_some();
+                .is_some()
+                    || self.backend.choice.unserved.is_some();
                 self.history.conversation_store.as_ref().map(|s| {
                     self.members
                         .flock_gate

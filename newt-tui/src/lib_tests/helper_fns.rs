@@ -1302,6 +1302,86 @@ async fn finish_adoption_refuses_a_pick_the_picker_no_longer_serves() {
     );
 }
 
+/// #3503: the backend file named a retired model and newt ran on one the
+/// operator never chose. Neither the first served model nor a loaded one may
+/// stand in for it, and the refusal names what is served.
+#[serial_test::serial(real_fs)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_configured_model_the_backend_does_not_serve_is_never_replaced_silently() {
+    let _pin = ConfigDirPin::new();
+    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    for warm in [names(&[]), names(&["B"]), names(&["A", "B"])] {
+        for requested in [None, Some("typo".to_string())] {
+            let mut choice = BackendChoice::synthesized(
+                "mux",
+                "http://127.0.0.1:1".into(),
+                newt_core::BackendKind::Ollama,
+                Some("retired".into()),
+            );
+            choice.declared_model = Some("retired".into());
+            choice.requested_model = requested.clone();
+            let lines = finish_adoption_with_picker(
+                &mut choice,
+                Vec::new(),
+                names(&["A", "B"]),
+                warm.clone(),
+                None,
+                |_choice| panic!("the session opens the picker, not adoption"),
+            );
+            assert_eq!(choice.active_model, None, "warm={warm:?} {requested:?}");
+            let unserved = choice.unserved.clone().expect("the reason is kept");
+            assert!(lines.contains(&unserved.notice), "lines={lines:?}");
+            for part in ["\"retired\"", "Served: A, B", "/model"] {
+                assert!(unserved.notice.contains(part), "{}", unserved.notice);
+            }
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.contains("default →") || l.contains("falling back")),
+                "lines={lines:?}"
+            );
+
+            // A refresh with the same intent keeps the reason. A later
+            // adoption that finds the chosen model clears it.
+            let mut same = choice.clone();
+            same.active_model = Some("retired".into());
+            same.unserved = None;
+            assert!(!merge_refresh(&choice, &mut same));
+            assert_eq!((same.active_model, same.unserved), (None, Some(unserved)));
+            choice.requested_model = Some("A".into());
+            let _ = finish_adoption_with_picker(
+                &mut choice,
+                Vec::new(),
+                names(&["A", "B"]),
+                Vec::new(),
+                None,
+                |_choice| None,
+            );
+            assert_eq!(choice.active_model.as_deref(), Some("A"));
+            assert_eq!(choice.unserved, None);
+        }
+    }
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn the_model_picker_is_offered_once_for_an_unserved_model() {
+    let mut choice = BackendChoice::synthesized(
+        "mux",
+        "http://127.0.0.1:1".into(),
+        newt_core::BackendKind::Ollama,
+        None,
+    );
+    assert!(!choice.take_model_offer());
+    choice.unserved = Some(UnservedModel {
+        notice: "why".into(),
+        offer: true,
+    });
+    assert!(choice.take_model_offer());
+    assert!(!choice.take_model_offer(), "closing it is not asked again");
+    assert!(choice.unserved.is_some(), "turns stay refused");
+}
+
 #[test]
 fn prewarm_applies_is_url_equality_modulo_trailing_slash() {
     // The pre-warm probe is consumed only for the endpoint it ran against —
