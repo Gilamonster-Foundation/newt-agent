@@ -157,21 +157,27 @@ mod tests {
     use super::*;
 
     /// Ground broker preflight against real disappearing and returning paths.
-    /// A dangling link is still a directory entry and must reach validation.
-    #[cfg(unix)]
+    /// On Unix a dangling link and an invalid path must still reach validation.
     #[test]
     fn broker_withholds_only_absent_writes_and_can_report_the_skip() {
         let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().canonicalize().unwrap();
+        let live = dunce::canonicalize(dir.path()).unwrap();
         let gone = live.join("gone");
-        let link = live.join("link");
+        let present = live.join("present");
+        std::fs::create_dir(&present).unwrap();
         let file = live.join("file");
         std::fs::write(&file, "").unwrap();
-        std::os::unix::fs::symlink(&gone, &link).unwrap();
         let named = |p: &std::path::Path| p.to_str().unwrap().to_owned();
         let kept = [
+            named(&present),
             named(&file),
-            named(&link),
+            #[cfg(unix)]
+            {
+                let link = live.join("link");
+                std::os::unix::fs::symlink(&gone, &link).unwrap();
+                named(&link)
+            },
+            #[cfg(unix)]
             named(&file.join("not-a-directory")),
         ];
         let roots = Scope::only(kept.iter().cloned().chain([named(&gone)]));
