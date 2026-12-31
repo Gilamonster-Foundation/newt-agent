@@ -211,12 +211,12 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-bus"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "991ba68bbd978eb69bc3e8e3e2762bb01e91ec74c3a230f042d68bd1478d1c48"
+checksum = "c3493fa1d60d50a356ba7c1a77b68d7f67c29cd5c4d0046ca675bcf9db6e0446"
 dependencies = [
  "agent-mesh-discovery",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "agent-mesh-transport",
  "anyhow",
  "async-trait",
@@ -234,11 +234,11 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-discovery"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8aecd9a44167bb97fa7df25eaf6527a22f8bef9098badfa05cbd0bf0e16159"
+checksum = "1d41980e3ce2484e5d039ea1a57832fd97ada05198680bfde61e233b857af990"
 dependencies = [
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "anyhow",
  "base64 0.22.1",
  "hex",
@@ -252,23 +252,23 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-flock"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f30e84c449b8cb2d55b71a6809b9ae53d6b9756bd8be7c579275cd1ab6777a37"
+checksum = "846f00344a0173e8c6045eff4912c47ddea1448b138c19909633d92eb5c281c5"
 dependencies = [
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "content-addressable",
  "serde",
 ]
 
 [[package]]
 name = "agent-mesh-flock-server"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdd3d8f9a60c36badfc6c197bbf9f0c7a22c171575ccc4442dbb11870ffb265e"
+checksum = "03fc5510e4291785911ebeac650d1a2f766b5b29b1b6f72e14558750a83ade8a"
 dependencies = [
  "agent-mesh-flock",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "blake3",
  "content-addressable",
  "ed25519-dalek 2.2.0",
@@ -284,13 +284,13 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-flock-session"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1ab1946822f36c0d48c9ce45d479de095aad6ee0e0900a1dce6a49a8c8fe7d"
+checksum = "0ca51df24d1d6ebb3fe23048410591b45e96c1381097aedf4361e177e26f551b"
 dependencies = [
  "agent-mesh-flock",
  "agent-mesh-flock-server",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "content-addressable",
  "ed25519-dalek 2.2.0",
  "libc",
@@ -323,9 +323,9 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-protocol"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88a33149f97a2b3da807a7f802ced026de4ad813962036462b93081e1a2e4b24"
+checksum = "837e4536c16c3f93c4782733ab0efcbb9fdd641571bd29d628bed45d786f17e8"
 dependencies = [
  "blake3",
  "content-addressable",
@@ -343,12 +343,12 @@ dependencies = [
 
 [[package]]
 name = "agent-mesh-transport"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7addea38d7da692da08a2f7f162444b2c5249692ad9ef0633d1b6b7a8dd06c6"
+checksum = "c5365b81c1e5ce534f936ecf7e10e84b8d404fa85bcb994821a3644e09069049"
 dependencies = [
  "agent-mesh-discovery",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "anyhow",
  "async-trait",
  "bytes",
@@ -5737,7 +5737,7 @@ dependencies = [
  "agent-mesh-flock",
  "agent-mesh-flock-server",
  "agent-mesh-flock-session",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "content-addressable",
  "ed25519-dalek 2.2.0",
  "rand 0.8.7",
@@ -5784,7 +5784,7 @@ version = "0.9.0"
 dependencies = [
  "agent-mesh-bus",
  "agent-mesh-protocol 0.7.1",
- "agent-mesh-protocol 0.8.3",
+ "agent-mesh-protocol 0.8.4",
  "anyhow",
  "base64 0.22.1",
  "chrono",

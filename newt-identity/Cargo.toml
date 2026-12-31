@@ -15,8 +15,8 @@ categories = ["authentication", "command-line-utilities"]
 mesh = ["dep:agent-mesh-bus", "dep:agent-mesh-core", "dep:anyhow", "dep:serde", "dep:tokio", "dep:tracing"]
 
 [dependencies]
-agent-mesh-bus = { version = "0.8.3", optional = true }
-agent-mesh-core = { package = "agent-mesh-protocol", version = "0.8.3", optional = true }
+agent-mesh-bus = { version = "0.8.4", optional = true }
+agent-mesh-core = { package = "agent-mesh-protocol", version = "0.8.4", optional = true }
 anyhow = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
