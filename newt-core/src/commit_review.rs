@@ -16,7 +16,7 @@ pub(crate) const MAX_REVIEWED_COMMITS: usize = 16;
 pub(crate) struct Expected {
     /// Non-blank lines of the canonical finalizer run over an empty message
     /// (the same rendering `/byline` shows). Empty when no policy exists.
-    lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
     /// Address tags (`<…>`) that belong to newt's own machinery.
     newt_tags: Vec<String>,
     /// Lines EVERY commit claiming newt provenance owes: the policy's

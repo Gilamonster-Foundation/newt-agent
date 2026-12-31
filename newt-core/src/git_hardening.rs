@@ -1665,14 +1665,23 @@ pub fn sandbox_git_env(
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
-    env.push(("GIT_CONFIG_COUNT".to_owned(), config.len().to_string()));
-    for (i, (key, value)) in config.into_iter().enumerate() {
-        env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_owned()));
-        env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_owned()));
-    }
+    env.extend(git_config_env(0, &config));
     // #3755: pin the no-op editor so no Git command run under this env can
     // open an interactive editor and hang to the wall.
     env.extend(git_editor_env());
+    env
+}
+
+/// Encode child-only Git settings after any entries inherited from the caller.
+pub(crate) fn git_config_env(start: usize, config: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut env = vec![(
+        "GIT_CONFIG_COUNT".to_owned(),
+        (start + config.len()).to_string(),
+    )];
+    for (i, (key, value)) in (start..).zip(config) {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), (*key).to_owned()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), (*value).to_owned()));
+    }
     env
 }
 
