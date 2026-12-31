@@ -865,4 +865,83 @@ async fn rich_editor_preserves_draft_through_resizes_and_clear_then_restores_ter
     }
 }
 
+/// #3660. Grounds the dispatch tests for `/vi`, `/emacs` and `/nano` in the
+/// mounted editor: the draft typed behind the command survives the rebuild,
+/// and keys that only the new mode understands edit it before it is sent.
+#[cfg(feature = "rich-tui")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn editor_shortcuts_keep_the_draft_and_activate_their_bindings() {
+    let (server, root, config) = provider_fixture().await;
+    let pty = Pty::open();
+    pty.resize(50, 160);
+    let mut cmd = terminal_command(Surface::Cockpit, root.path(), &config, &pty);
+    cmd.arg("--no-prompt-for-permissions");
+    let child = cmd.spawn().expect("spawn real CLI on the owned PTY");
+    drop(cmd);
+    let shows =
+        |text: &str| pty.wait_for_grid(BUDGET, |rows| rows.iter().any(|row| row.contains(text)));
+    let mut failed = (!shows("] emacs ")).then(|| "startup".to_string());
+    // Nano cuts and pastes the line twice. Ctrl-H is help in Emacs but erases
+    // a character in Nano, the mode before it. Escape is Normal mode in Vi.
+    // The status row names the mode even while a draft hides the key hint.
+    for (command, status, draft, keys, sent) in [
+        ("/nano", "] nano ", "one", "\x0b\x15\x15", "oneone"),
+        ("/emacs", "] emacs ", "two", "\x08\x01E", "Etwo"),
+        ("/vi", "] vi --INSERT-- ", "three", "\x1b", "Vthree"),
+    ] {
+        if failed.is_some() {
+            break;
+        }
+        // The command and the draft arrive together, so the draft is already
+        // in the editor, or on its way there, when the switch rebuilds it.
+        pty.type_in(&format!("{command}\r{draft}"));
+        let mut ok = shows(status) && shows(draft);
+        pty.type_in(keys);
+        if command == "/vi" {
+            // Escape and a following key in one read would be an Alt chord.
+            ok = ok && shows("] vi --NORMAL-- ");
+            pty.type_in("0iV");
+        }
+        ok = ok && shows(sent);
+        pty.type_in("\r");
+        ok = ok && wait_for_user_message(&server, sent).await;
+        if !ok {
+            failed = Some(command.to_string());
+        }
+    }
+    if failed.is_none() {
+        pty.type_in("\x1b[200~/exit\x1b[201~\r");
+    }
+    let status = wait_for_exit(child, failed.is_none()).await;
+    let screen = pty.screen_to_eof();
+    assert_eq!(failed, None, "{screen:?}");
+    assert!(status.is_some_and(|status| status.success()), "{screen:?}");
+    assert!(!screen.contains("is retired"), "{screen:?}");
+}
+
+/// Wait until the provider has received `text` as a whole user message.
+#[cfg(feature = "rich-tui")]
+async fn wait_for_user_message(server: &MockServer, text: &str) -> bool {
+    let received = async {
+        loop {
+            let requests = server.received_requests().await.expect("captured requests");
+            let found = requests.iter().any(|request| {
+                serde_json::from_slice::<serde_json::Value>(&request.body).is_ok_and(|body| {
+                    body["messages"].as_array().is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .any(|m| m["role"] == "user" && m["content"] == text)
+                    })
+                })
+            });
+            if found {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(BUDGET, received).await.is_ok()
+}
+
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 00:05 EST | Date: 2026-12-28

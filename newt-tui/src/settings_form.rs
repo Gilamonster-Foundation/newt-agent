@@ -31,8 +31,8 @@
 //! "instrument one", and making the mutation unreachable without the recorder
 //! is what stops the thirty-fifth from reintroducing the gap.
 //!
-//! The session shortcut `/vi` uses [`apply_and_record`] with the typed
-//! spelling. Only an explicit `/settings edit-mode … --save` writes a default.
+//! The session shortcuts `/vi`, `/emacs` and `/nano` use
+//! [`apply_and_record`] with the typed spelling. Only an explicit `/settings edit-mode … --save` writes a default.
 
 use newt_core::config::{DialogLayout, DialogStyle, HeaderSize};
 use newt_core::interaction_surface::SurfaceInteraction;

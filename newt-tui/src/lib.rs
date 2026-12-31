@@ -10459,14 +10459,16 @@ fn dispatch_slash_with_ask(
         "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {
             commands::model::dispatch(cmd, arg1, arg2, color, verbose)
         }
-        // Keep the shortcut session-scoped. The settings form owns --save.
-        "vi" => {
+        // Keep the shortcuts session-scoped. The settings form owns --save.
+        "vi" | "emacs" | "nano" => {
             let message = if arg1.is_empty() {
-                settings_form::apply_and_record(settings_form::Field::EditMode, "vi", "/vi")
+                let field = settings_form::Field::EditMode;
+                settings_form::apply_and_record(field, cmd, &format!("/{cmd}"))
                     .unwrap_or_else(|err| err)
             } else {
-                "Use /vi for this session or /settings edit-mode vi --save for your default."
-                    .to_owned()
+                format!(
+                    "Use /{cmd} for this session or /settings edit-mode {cmd} --save for your default."
+                )
             };
             print_newt(&message, color, verbose);
             Ok(true)

@@ -1848,18 +1848,32 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
     assert_eq!(cli_tenacity(), Some(Tenacity::Relentless));
 }
 
-/// A bare /vi used to print the retirement notice and leave the next
-/// prompt in Emacs mode. The shortcut must use the real edit-mode setter.
+/// #3660: /emacs and /nano printed a retirement notice and left the next
+/// prompt in the old mode, as /vi once did. Each shortcut must use the real
+/// edit-mode setter, and an argument must not switch anything.
 #[test]
-fn vi_shortcut_switches_the_next_prompt_without_saving() {
+fn editor_shortcuts_switch_the_next_prompt_without_saving() {
+    use newt_core::EditMode::{Emacs, Nano, Vi};
     let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
-    let choose = |line| dispatch_slash(line, "/ws", false, false, false).unwrap();
-    assert!(choose("/settings edit-mode emacs"));
-    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Emacs);
-    assert!(choose("/vi on"));
-    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Emacs);
-    assert!(choose("/vi"));
-    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Vi);
+    let choose = |line: &str| dispatch_slash(line, "/ws", false, false, false).unwrap();
+    for (name, mode, other) in [
+        ("vi", Vi, "emacs"),
+        ("emacs", Emacs, "nano"),
+        ("nano", Nano, "vi"),
+    ] {
+        assert!(choose(&format!("/settings edit-mode {other}")));
+        let before = resolve_edit_mode();
+        assert_ne!(before, mode);
+        assert!(choose(&format!("/{name} on")));
+        assert_eq!(resolve_edit_mode(), before, "/{name} on");
+        assert!(choose(&format!("/{name}")));
+        assert_eq!(resolve_edit_mode(), mode, "/{name}");
+        let row = slash_registry::lookup(name).unwrap();
+        assert_eq!(
+            (row.name, row.surface),
+            ("settings", slash_registry::Surface::Slash)
+        );
+    }
     assert!(choose("/settings edit-mode nano"));
     assert_eq!(resolve_edit_mode(), newt_core::EditMode::Nano);
 }
@@ -1875,8 +1889,6 @@ fn retired_value_shims_point_at_a_real_field_and_mutate_nothing() {
     let markdown_before = std::env::var("NEWT_MARKDOWN").ok();
     for (token, field) in [
         ("edit-mode", "edit-mode"),
-        ("emacs", "edit-mode"),
-        ("nano", "edit-mode"),
         ("detail", "detail"),
         ("markdown", "markdown"),
         ("nudge", "nudge"),

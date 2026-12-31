@@ -1,7 +1,6 @@
 //! `/thinking` · `/psyche` · `/shepherding` — the session-setting commands.
-//! (`/prompt`, `/vi` · `/emacs` · `/nano` · `/edit-mode` and `/nudge` retired
-//! to their `/settings` fields in #3571; the registry answers them with a
-//! pointer.) `/psyche` owns every
+//! (`/prompt`, `/edit-mode` and `/nudge` retired to their `/settings` fields
+//! in #3571; the registry answers them with a pointer.) `/psyche` owns every
 //! effort dial (#1665): bare `/psyche` opens the panel (intercepted in
 //! `chat.rs` on a rich TTY; here it renders the text status view for the
 //! piped/lean path), and `/psyche cognition|tenacity|initiative <level>` are the text

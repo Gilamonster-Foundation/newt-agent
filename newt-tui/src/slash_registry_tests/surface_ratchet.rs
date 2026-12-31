@@ -244,6 +244,11 @@ use super::*;
 /// PATH and interpreter grants together for one session. A persistent
 /// setting or a permission alone would describe only part of the action.
 /// Both selection and revocation have event receipts. No aliases are added.
+///
+/// # 35/46: `/emacs` and `/nano` join `/vi` (#3660)
+///
+/// Two aliases return to the settings row, so the command count holds.
+/// `/edit-mode` stays retired.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
@@ -254,9 +259,15 @@ fn the_registered_surface_only_shrinks() {
         slash_commands().count()
     );
     assert_eq!(lookup("doctor").unwrap().name, "status");
-    assert_eq!(lookup("vi").unwrap().name, "settings");
+    for editor in ["vi", "emacs", "nano"] {
+        assert_eq!(lookup(editor).unwrap().name, "settings");
+    }
+    assert!(matches!(
+        lookup("edit-mode").unwrap().surface,
+        Surface::Retired(_)
+    ));
     assert!(
-        slash_tokens().len() <= 44,
+        slash_tokens().len() <= 46,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
