@@ -26,6 +26,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `state_clear`. The planner used to see only `state_get` even when the turn
   instructions asked it to save a decision (#3440).
 
+- A command addressed to another pane, host or person is no longer a required
+  check for this workspace (#3577).
+
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
