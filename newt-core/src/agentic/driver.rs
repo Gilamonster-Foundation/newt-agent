@@ -2341,6 +2341,138 @@ mod tests {
             "the model was shown the refusal text in a later request"
         );
     }
+
+    /// Two fake tools, `noca__ping` and `noca__run`, each with its own counter.
+    struct TwoToolMcp {
+        calls: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl McpTools for TwoToolMcp {
+        fn handles(&self, name: &str) -> bool {
+            name == "noca__ping" || name == "noca__run"
+        }
+        fn tool_defs(&self) -> Vec<serde_json::Value> {
+            ["noca__ping", "noca__run"]
+                .iter()
+                .map(|name| {
+                    serde_json::json!({
+                        "name": name,
+                        "description": "noca probe",
+                        "input_schema": { "type": "object" }
+                    })
+                })
+                .collect()
+        }
+        async fn call(&mut self, leased: &crate::agentic::LeasedMcpCall<'_>) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match leased.tool() {
+                "noca__ping" => "pong".to_string(),
+                _ => "ran".to_string(),
+            }
+        }
+    }
+
+    /// A launch grant for `noca__ping` runs exactly that tool: the call reaches
+    /// the server (counter 1) and its result is sent back to the model.
+    #[tokio::test]
+    async fn launch_grant_runs_the_named_tool() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "role": "assistant", "content": "", "tool_calls": [
+                    { "id": "c1", "type": "function", "function": {
+                        "name": "noca__ping", "arguments": "{}" } },
+                ] },
+                "done": true,
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(SharedMcp::new(Box::new(TwoToolMcp {
+            calls: calls.clone(),
+        })));
+        config.exposure.launch_grants = ["noca__ping".to_string()].into_iter().collect();
+        let mut driver = TurnDriver::new(config);
+        driver.submit("ping the noca server").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the granted tool ran once");
+        let received = server.received_requests().await.expect("journal");
+        assert!(
+            received
+                .iter()
+                .any(|r| { String::from_utf8_lossy(&r.body).contains("pong") }),
+            "the tool result reached the model"
+        );
+    }
+
+    /// A grant for `noca__ping` grants NOTHING else: `noca__run` is refused
+    /// with the OCAP text and its counter stays 0. A name that only shares a
+    /// prefix (`noca__ping_all`) is refused too — exact name match only.
+    #[tokio::test]
+    async fn launch_grant_is_exact_name_only() {
+        let server = MockServer::start().await;
+        // First request asks for noca__run; the second for noca__ping_all.
+        for (id, name) in [("c1", "noca__run"), ("c2", "noca__ping_all")] {
+            Mock::given(method("POST"))
+                .and(path("/api/chat"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "message": { "role": "assistant", "content": "", "tool_calls": [
+                        { "id": id, "type": "function", "function": {
+                            "name": name, "arguments": "{}" } },
+                    ] },
+                    "done": true,
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(SharedMcp::new(Box::new(TwoToolMcp {
+            calls: calls.clone(),
+        })));
+        config.exposure.launch_grants = ["noca__ping".to_string()].into_iter().collect();
+        let mut driver = TurnDriver::new(config);
+        driver.submit("run the noca tools").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing ran");
+        let received = server.received_requests().await.expect("journal");
+        let bodies: Vec<String> = received
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.body).to_string())
+            .collect();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains("requires OCAP permission")),
+            "the ungranted call was refused with the OCAP text: {bodies:?}"
+        );
+    }
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:41 EST | Date: 2026-12-27

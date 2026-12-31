@@ -205,6 +205,10 @@ pub struct ExposureSettings {
     /// tool put in the model's reach. Empty outside DevOps mode, so a tool's
     /// level never leaks into an ordinary session.
     pub tool_levels: std::collections::BTreeMap<String, crate::config::ToolLevel>,
+    /// Exact MCP tool names the operator granted on a headless launch command
+    /// line (`--mcp-grant`). Frozen at launch; configuration can never add to
+    /// it, so [`ExposureSettings::from`] always leaves it empty.
+    pub launch_grants: std::collections::BTreeSet<String>,
     /// Operator configuration for the DevOps runbook directory.
     pub runbook_dir: Option<String>,
     pub runbook_allow_git_worktree: bool,
@@ -225,6 +229,7 @@ impl Default for ExposureSettings {
             pane_pi_enabled: false,
             pane_intent: Default::default(),
             tool_levels: Default::default(),
+            launch_grants: Default::default(),
             runbook_dir: None,
             runbook_allow_git_worktree: false,
             member_writes: None,
@@ -249,6 +254,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             pane_pi_enabled: false,
             pane_intent: Default::default(),
             tool_levels: Default::default(),
+            launch_grants: Default::default(),
             runbook_dir: None,
             runbook_allow_git_worktree: false,
             member_writes: None,
@@ -334,6 +340,12 @@ impl ExposureSettings {
     #[must_use]
     pub fn tool_level(&self, name: &str) -> Option<crate::config::ToolLevel> {
         self.tool_levels.get(name).copied()
+    }
+
+    /// True when the operator granted this exact MCP tool at launch.
+    #[must_use]
+    pub fn launch_granted(&self, name: &str) -> bool {
+        self.launch_grants.contains(name)
     }
 
     /// The session's exposure as a shepherd member sees it (#3384): narrowed to
@@ -532,6 +544,12 @@ impl HiddenTools {
     /// The operator's DevOps level for an MCP tool this turn (#3547).
     pub(crate) fn tool_level(&self, name: &str) -> Option<crate::config::ToolLevel> {
         self.state().policy.tool_level(name)
+    }
+
+    /// True when the operator granted this exact MCP tool at launch
+    /// (`--mcp-grant`).
+    pub(crate) fn launch_granted(&self, name: &str) -> bool {
+        self.state().policy.launch_granted(name)
     }
 
     pub(crate) fn runbook_storage(&self) -> (Option<String>, bool) {
@@ -822,6 +840,14 @@ pub fn select_exposed(
         && settings.user_tools.is_none()
         && !settings.read_only;
     if full_catalog && settings.member_grant.is_none() {
+        if !settings.launch_grants.is_empty() {
+            // Launch grants are dispatch authority, not visibility: the catalog
+            // stays whole, but the dispatcher must still be able to read the
+            // grants off the policy carried here.
+            let hidden = HiddenTools::default();
+            hidden.state().policy = settings.clone();
+            return (defs, hidden);
+        }
         return (defs, HiddenTools::default());
     }
     let Value::Array(arr) = defs else {
@@ -1869,6 +1895,29 @@ mod tests {
         // Kernel read_file is mandatory; cap of 2 total limits ByIntent fill.
         assert!(plan.exposed.contains(&"read_file".to_string()));
         assert!(plan.exposed.len() <= 2);
+    }
+
+    /// Launch grants come from the command line only. A config that sets every
+    /// `[tool_exposure]` key must still convert to EMPTY `launch_grants`:
+    /// project configuration is writable by whoever controls the workspace,
+    /// and must never mint launch authority.
+    #[test]
+    fn from_config_never_carries_launch_grants() {
+        let cfg = crate::config::ToolExposureConfig {
+            profile: ExposureProfile::Auto,
+            schema_budget_pct: 20,
+            max_initial_tools: 5,
+            supports_dynamic_catalog: true,
+            allow_list: Some(vec!["read_file".to_string()]),
+            read_only: true,
+        };
+        let settings = ExposureSettings::from(cfg);
+        assert!(
+            settings.launch_grants.is_empty(),
+            "config must never mint launch grants: {:?}",
+            settings.launch_grants
+        );
+        assert!(!settings.launch_granted("noca__ping"));
     }
 }
 

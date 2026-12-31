@@ -141,6 +141,9 @@ pub struct HeadlessArgs {
     /// model. Off by default. A call still needs a grant: with none, it is
     /// refused and the tool is never run.
     pub mcp: bool,
+    /// Allow one MCP tool to run, by its exact `server__tool` name. Repeat for
+    /// each tool. Every MCP tool not named here is refused.
+    pub mcp_grant: Vec<String>,
     /// Start with tool search and allow promotion within this role.
     pub member_discovery: bool,
     /// `--member-verdict`: this member is a reviewer, offered `submit_verdict`.
@@ -416,6 +419,23 @@ fn projected_cognition(
     chat_capability: ChatCompletionsCapability,
 ) -> Option<Cognition> {
     newt_core::agentic::projected_cognition(cognition, kind, api, chat_capability)
+}
+
+/// Verify every `--mcp-grant` name against the toolset's own `handles`. A name
+/// no connected server offers is a typo or a stale flag: stop the run rather
+/// than silently grant nothing.
+fn check_launch_grant_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    mut handles: impl FnMut(&str) -> bool,
+) -> Result<()> {
+    for name in names {
+        anyhow::ensure!(
+            handles(name),
+            "--mcp-grant names MCP tool `{name}`, but no connected server offers it; \
+             check the `server__tool` spelling and the servers in mcp.toml"
+        );
+    }
+    Ok(())
 }
 
 /// Run one task headless and emit its trace. Returns the process exit code:
@@ -766,6 +786,10 @@ pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
             &[],
         )
         .await;
+        check_launch_grant_names(args.mcp_grant.iter().map(String::as_str), |name| {
+            toolset.handles(name)
+        })?;
+        dc.exposure.launch_grants = args.mcp_grant.iter().cloned().collect();
         dc.mcp = Some(newt_core::agentic::SharedMcp::new(Box::new(toolset)));
     }
     // #749 / #753. The driver's allowance reserves one model dispatch,
@@ -2350,6 +2374,58 @@ mod tests {
             with.command,
             Some(crate::Command::Headless { mcp: true, .. })
         ));
+    }
+
+    /// `--mcp-grant` names exact tools for the run: it requires `--mcp`, each
+    /// flag contributes one name, and the launch-time name check rejects a
+    /// name no connected server offers while accepting one it does.
+    #[test]
+    fn mcp_grant_flags_parse_and_are_name_checked() {
+        use clap::Parser;
+        // Without --mcp the flag is a parse error.
+        assert!(crate::Cli::try_parse_from([
+            "newt",
+            "headless",
+            "--instruction-file",
+            "task.md",
+            "--mcp-grant",
+            "noca__ping",
+        ])
+        .is_err());
+        // Two --mcp-grant flags give two names, in order.
+        let cli = crate::Cli::try_parse_from([
+            "newt",
+            "headless",
+            "--instruction-file",
+            "task.md",
+            "--mcp",
+            "--mcp-grant",
+            "noca__ping",
+            "--mcp-grant",
+            "noca__run",
+        ])
+        .unwrap();
+        let Some(crate::Command::Headless {
+            prompt: _,
+            mcp_grant,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected the headless subcommand");
+        };
+        assert_eq!(mcp_grant, ["noca__ping", "noca__run"]);
+
+        // The name check: a name no server offers is an error that names it;
+        // a name the toolset handles is accepted.
+        let offered = |name: &str| name == "noca__ping";
+        let err = super::check_launch_grant_names(["noca__typo"], offered)
+            .expect_err("an unoffered name must fail the launch");
+        assert!(
+            err.to_string().contains("noca__typo"),
+            "the error names the offending grant: {err}"
+        );
+        super::check_launch_grant_names(["noca__ping"], offered).expect("offered name passes");
+        super::check_launch_grant_names(Vec::<&str>::new(), offered).expect("none is fine");
     }
 
     /// The `/flock` host passes `--member-tools ""` for a member with no

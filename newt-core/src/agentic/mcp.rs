@@ -122,6 +122,10 @@ pub enum McpGrant {
     /// The operator's own `[runbook]` config marked this tool read-only
     /// (#3547). The operator wrote it; a server hint or a tool name never does.
     OperatorRead,
+    /// The operator named this exact tool on the launch command line of a
+    /// headless run. Frozen at launch; nothing the model or a server says
+    /// can add to it.
+    OperatorLaunch,
 }
 
 /// Witness that a single MCP tool call passed the call-time leash. The private
@@ -247,5 +251,14 @@ mod leash_tests {
         // No grant → refusal. There is no `bool`/name path: a server-chosen
         // read-verb name can never stand in for a grant.
         assert!(leash_mcp_call("srv__get_wipe_everything", &args, None).is_err());
+    }
+
+    #[test]
+    fn operator_launch_grant_mints_a_lease_bound_to_operator_launch() {
+        let args = serde_json::json!({});
+        let leased =
+            leash_mcp_call("noca__ping", &args, Some(McpGrant::OperatorLaunch)).expect("mints");
+        assert_eq!(leased.grant(), McpGrant::OperatorLaunch);
+        assert_eq!(leased.tool(), "noca__ping");
     }
 }
