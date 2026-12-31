@@ -3,6 +3,7 @@ use super::*;
 struct OverflowRequests {
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
     failures: usize,
+    refusal: ResponseTemplate,
     replay: DisplayReplay,
 }
 
@@ -14,9 +15,7 @@ impl Respond for OverflowRequests {
         let mut requests = self.requests.lock().unwrap();
         requests.push(body_json(req));
         if requests.len() <= self.failures {
-            ResponseTemplate::new(500).set_body_json(serde_json::json!({
-                "error": {"message": "Context size has been exceeded."}
-            }))
+            self.refusal.clone()
         } else {
             self.replay.arm(req);
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -51,6 +50,18 @@ async fn run_overflow(
     messages: &[MemMessage],
     smart: bool,
 ) -> (LoopResult, Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let refusal = ResponseTemplate::new(500).set_body_json(serde_json::json!({
+        "error": {"message": "Context size has been exceeded."}
+    }));
+    run_refusal(refusal, failures, messages, smart).await
+}
+
+async fn run_refusal(
+    refusal: ResponseTemplate,
+    failures: usize,
+    messages: &[MemMessage],
+    smart: bool,
+) -> (LoopResult, Vec<serde_json::Value>, Vec<serde_json::Value>) {
     let server = MockServer::start().await;
     let requests = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -58,6 +69,7 @@ async fn run_overflow(
         .respond_with(OverflowRequests {
             requests: requests.clone(),
             failures,
+            refusal,
             replay: Default::default(),
         })
         .mount(&server)
@@ -114,6 +126,27 @@ async fn run_overflow(
         .filter(|event| event["kind"] == "context_exceeded")
         .collect();
     (result, requests, events)
+}
+
+/// #3658: llama.cpp's numbered 400 ended the turn as "will refuse the same one
+/// again" instead of compressing and retrying.
+#[tokio::test]
+async fn a_llamacpp_numbered_400_shrinks_and_retries() {
+    let refusal = ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": {
+        "code": 400,
+        "message": "request (134352 tokens) exceeds the available context size (131072 tokens), try increasing it",
+        "type": "exceed_context_size_error"
+    }}));
+    let (result, requests, _) = run_refusal(refusal, 1, &history(), false).await;
+    assert_eq!(
+        crate::agentic::model_explanation(&(result.unwrap().0)),
+        "recovered"
+    );
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]["messages"].to_string().len() < requests[0]["messages"].to_string().len(),
+        "the refused request must shrink before redispatch"
+    );
 }
 
 #[tokio::test]

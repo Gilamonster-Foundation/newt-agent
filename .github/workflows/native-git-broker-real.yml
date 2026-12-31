@@ -45,6 +45,8 @@ on:
       - "newt-core/**"
       - "newt-git/**"
       - "newt-policy/**"
+      - "newt-tty/**"
+      - "newt-ocap/**"
       - "agent-toolchain/**"
       - "Cargo.lock"
       - ".github/workflows/native-git-broker-real.yml"

@@ -98,13 +98,21 @@ fn inspect_approval(pty: &Pty, budget: Duration) {
 
 const LANDED: &str = "shepherd: 1 step(s) landed";
 const STOPPED: &str = "shepherd: stopped";
+const COMPLETED: &str = "Completed plan (1/1)";
+const PINNED: &str = "Plan 1/1 done";
 
 // #3834. This fixture uses NO_COLOR. The cockpit's render_insert starts
 // a batch by clearing down, then separates rows with CRLF. At the top it
 // returns home after clearing down. Only reveal_region repaints an old
 // result at column one after clearing just that line.
 fn committed(transcript: &str, marker: &str) -> usize {
-    let notice = newt_core::agentic::newt_line(marker, false, false);
+    // NO_COLOR preserves Unicode. Plans use a disclosure or an inline
+    // checklist, while the shepherd's own reports use the Newt prefix.
+    let notice = match marker {
+        COMPLETED if cfg!(feature = "live-spill") => format!("▶ {marker}"),
+        COMPLETED => marker.to_owned(),
+        _ => newt_core::agentic::newt_line(marker, false, false),
+    };
     let mut count = 0;
     let mut inserted = None;
     for (at, _) in transcript.match_indices(notice.as_str()) {
@@ -129,6 +137,15 @@ fn committed(transcript: &str, marker: &str) -> usize {
 }
 
 fn check_results(transcript: &str, case: Case) {
+    assert!(
+        !transcript.contains(PINNED),
+        "completed panel stayed pinned"
+    );
+    assert_eq!(transcript.contains(COMPLETED), case == Case::Approve);
+    assert_eq!(
+        committed(transcript, COMPLETED),
+        usize::from(case == Case::Approve)
+    );
     assert_eq!(
         committed(transcript, LANDED),
         usize::from(case == Case::Approve)
@@ -185,8 +202,9 @@ async fn draft_during_check(
     // #3834. Any premature completion remains a failure even if a later
     // redraw restores the unchecked plan before we release the check.
     let pending_frame = || {
+        let frame = pty.screen();
         assert!(
-            !pty.screen().contains("Plan 1/1 done"),
+            !frame.contains(COMPLETED) && !frame.contains(PINNED),
             "plan advanced before check"
         );
     };
@@ -226,7 +244,7 @@ async fn draft_during_check(
     }
     if case == Case::Approve {
         expect(pty, "1 step(s) landed", budget);
-        expect(pty, "Plan 1/1 done", BUDGET);
+        expect(pty, COMPLETED, BUDGET);
     } else {
         expect(pty, "shepherd: stopped", budget);
     }
@@ -249,7 +267,6 @@ async fn draft_during_check(
         missing(pty, "planner metrics or a new approval request");
     }
     let mut transcript = pty.screen();
-    assert_eq!(transcript.contains("Plan 1/1 done"), case == Case::Approve);
     // #3834. A planner can propose the stopped step again. The first
     // approval has expired. Refuse the new request and require the trial
     // log to contain exactly one dispatch.

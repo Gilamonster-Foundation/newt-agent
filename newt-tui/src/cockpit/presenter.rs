@@ -3182,10 +3182,9 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        // The report no longer writes to the capture PTY. Show it on
-        // the next paint, even while waiting for a later model turn.
+        // Show settled reports and plans even if no more PTY bytes arrive.
         #[cfg(feature = "live-spill")]
-        if self.session.as_ref().is_some_and(Session::document_ready) {
+        if self.session.as_ref().is_some_and(Session::transcript_ready) {
             self.publish_session()?;
         }
         // #3334: the list shows the roster as of this frame. The clock tick
@@ -3253,6 +3252,11 @@ impl Presenter {
                 self.transcript(rows.into_iter().map(String::into_bytes).collect())?;
                 self.dirty = true;
             }
+        }
+        // A restored or just-finished plan may have no more PTY output.
+        if self.session.as_ref().is_some_and(Session::plan_ready) {
+            self.publish_session()?;
+            self.dirty = true;
         }
         Ok(())
     }

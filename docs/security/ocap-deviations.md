@@ -145,7 +145,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   and restricts the reply to a fixed filtered status. Content IDs bind
   the approval, request, fence and outcome in the event journal.
 - **Closure criterion:** any additional route must establish every
-  [required property](../../newt-core/src/ocap.rs) for its own live
+  [required property](../../newt-ocap/src/b1.rs) for its own live
   execution. A past result or a host capability check grants nothing.
 - **Ratchet guard:** [gate tests](../../newt-core/src/ocap_tests/verifier_gate.rs)
   verify the two general refusals. The [broker fixture](../../newt-core/src/ocap/broker/session_tests.rs)
@@ -855,7 +855,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   `from_env_reads_exactly_one_fail_closed` (`newt-core/src/launch_authority.rs`) — freeze a confined
   authority, set every switch env var afterward, and `current()` stays confined; plus the
   `ocap_check.py` source gate (`check_launch_authority_reads`) which FAILS the build if any
-  `newt-core/src` or `newt-policy/src` file other than `launch_authority.rs` reads an authority env
+  `newt-core/src`, `newt-policy/src`, `newt-tty/src` or `newt-ocap/src` file other than `launch_authority.rs` reads an authority env
   twin with `env::var` (a stray deep read re-opens the widen-mid-process hole — verified red on a
   probe; the self-test plants one in each crate).
 - **0.8.0 disposition:** already did not block v0.8.0; this now CLOSES the row entirely (the

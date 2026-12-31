@@ -585,21 +585,16 @@ impl RouteTable {
         let RouteDecision::Route { tool, .. } = &decision else {
             return decision;
         };
-        // Every route discards the rest of the call object once routed —
-        // none has anywhere to put a `timeout` the model also sent. #2551
-        // round 2 (the BLOCKER's "same rule" for the `cwd`-field path, and
-        // its pre-existing sibling: `{command:"cat f", cwd:"sub"}` used to
-        // route and silently drop `cwd`): a `cwd` field is allowed
-        // alongside `command` only for `build_exec`, which actually reads
-        // it ([`attach_cwd`]). Other routes require bare `command`.
-        let extra_keys_allowed: &[&str] = if *tool == "build_exec" {
-            &["command", "cwd"]
-        } else {
-            &["command"]
-        };
+        // #2551: accept only fields the destination preserves. Builds
+        // resolve cwd below and read the original call's hang guard at
+        // dispatch, separately from any parsed `timeout N` wrapper.
         let keys_ok = call.as_object().is_some_and(|obj| {
-            obj.keys()
-                .all(|key| extra_keys_allowed.contains(&key.as_str()))
+            obj.iter().all(|(key, value)| match key.as_str() {
+                "command" => true,
+                "cwd" => *tool == "build_exec" && value.is_string(),
+                "timeout_secs" => *tool == "build_exec" && value.is_u64(),
+                _ => false,
+            })
         });
         if !keys_ok {
             return RouteDecision::Exec;
@@ -2162,11 +2157,8 @@ mod tests {
         }
     }
 
-    /// A build-lane route drops the rest of the call object (there is
-    /// nowhere to put `timeout`), so `classify_call` must refuse to route a
-    /// call carrying it. `cwd` is
-    /// NOT one of these any more (PR1) — see
-    /// [`a_cwd_field_on_a_bare_call_routes_the_same_way`].
+    /// `timeout` is unknown. Only the declared `timeout_secs` field
+    /// supplies a per-call budget.
     #[test]
     fn build_route_call_requires_bare_call() {
         let table = RouteTable::builtin();
@@ -2204,7 +2196,7 @@ mod tests {
                 args: json!({"argv": ["cargo", "test"], "cwd": "sub"}),
             }
         );
-        // Still refuses a call carrying anything besides `command`/`cwd`.
+        // Adding a valid cwd cannot make an unknown field routable.
         assert_eq!(
             table.classify_call(
                 &json!({"command": "cargo test", "cwd": "sub", "timeout": 5}),
@@ -2274,6 +2266,49 @@ mod tests {
             assert_eq!(tool, "build_exec", "{cmd}");
             assert_eq!(args["trim"]["mode"], mode, "{cmd}");
             assert_eq!(args["trim"]["n"], n, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn timed_build_trims_keep_the_build_route_and_checked_directory() {
+        let fx = CdFixture::new();
+        let scope = fx.read_scope();
+        let table = RouteTable::builtin();
+        let route = |call: &Value| table.classify_call(call, &fx.root, &scope);
+        for trim in ["tail", "head"] {
+            let mut call = json!({
+                "command": format!("cargo test -p newt-tui --lib move_cursor 2>&1 | {trim} -15"),
+                "cwd": "sub",
+                "timeout_secs": 120,
+            });
+            assert_eq!(
+                route(&call),
+                RouteDecision::Route {
+                    tool: "build_exec",
+                    args: json!({
+                        "argv": ["cargo", "test", "-p", "newt-tui", "--lib", "move_cursor"],
+                        "cwd": "sub",
+                        "trim": {"mode": trim, "n": 15},
+                    }),
+                }
+            );
+            call["timeout_secs"] = json!("invalid");
+            assert_eq!(route(&call), RouteDecision::Exec);
+        }
+        let wrapped = "timeout 5 cargo check | tail -10";
+        assert_eq!(
+            route(&json!({"command": wrapped, "timeout_secs": 120})),
+            classify(wrapped)
+        );
+        assert_eq!(
+            route(&json!({"command": "cargo test", "cwd": 1, "timeout_secs": 120})),
+            RouteDecision::Exec
+        );
+        for command in ["cargo check | grep error | tail -5", "cat Cargo.toml"] {
+            assert_eq!(
+                route(&json!({"command": command, "timeout_secs": 120})),
+                RouteDecision::Exec
+            );
         }
     }
 

@@ -177,13 +177,13 @@ fn report_and_completion_stay_together_across_reads_in_both_presentations() {
         report.complete(outcome(true), "done", None);
         live.write(1, LiveOutputStream::Stdout, b"working\n");
         assert!(frame(&mut session, 80, 24).contains("working"));
-        assert!(!session.document_ready());
+        assert!(!session.transcript_ready());
         assert!(session.finished_lines().is_empty());
         live.complete(outcome(true), "done", None);
-        assert!(session.document_ready());
+        assert!(session.transcript_ready());
 
         let output = session.finished_lines().join("\n") + "\n";
-        assert!(!session.document_ready());
+        assert!(!session.transcript_ready());
         assert!(session.finished_lines().is_empty());
         let split = output.find("│").unwrap() + 1;
         let mut terminal = TranscriptStream::new();

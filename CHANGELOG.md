@@ -9,17 +9,31 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Changed
+
+- `newt_core::{mcp, mcp_catalog, mcp_probe}` are gone, with no re-export. Import
+  the same modules from `newt_mcp_config` (#3932).
+- Terminal capabilities, widths and frames are their own crate, `newt-tty`, and
+  the pure OCAP verification and disclosure types are in `newt-ocap`. The
+  `newt_core::tty` and `newt_core::ocap` paths still work (#3932).
+- In `newt-skills`, `UserTool.parameters` is now a `yaml_serde::Value` and
+  `SkillError::Yaml` holds a `yaml_serde::Error`. Both were `serde_yaml` types
+  (#3932).
+
 ### Fixed
 
 - A Plan turn can now record and clear session notes with `state_set` and
   `state_clear`. The planner used to see only `state_get` even when the turn
   instructions asked it to save a decision (#3440).
 
+- A command addressed to another pane, host or person is no longer a required
+  check for this workspace (#3577).
+
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.
 
-- A command addressed to another pane, host or person is no longer a required
-  check for this workspace (#3577).
+- Compaction on the Ollama backend keeps each tool call with its results.
+  Strict models rejected the next request when the calls were removed (#3501).
 
 ## [0.9.0] — 2026-12-29
 

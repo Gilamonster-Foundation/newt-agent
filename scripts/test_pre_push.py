@@ -240,7 +240,7 @@ class PrePushTests(unittest.TestCase):
                 self.assertTrue(all("--with pyyaml" in line for line in uv_calls), uv_calls)
                 self.assertTrue(all(("--offline" in line) == (offline == "true") for line in uv_calls))
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("crate-c' is publishable but missing", result.stdout)
+                self.assertIn("crate-c' is publishable but missing", result.stderr)
                 self.assertNotIn("newt toolchain admit", result.stderr)
                 self.assertEqual(calls, [], "release refusal must precede expensive build gates")
 
@@ -259,7 +259,7 @@ class PrePushTests(unittest.TestCase):
         )
         result, calls = self.hook(local, base, setup)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("crate-c' is publishable but missing", result.stdout)
+        self.assertIn("crate-c' is publishable but missing", result.stderr)
         self.assertEqual(calls, [])
         local = self.commit(".github/workflows/release.yml", workflow.replace("crate-b]", "crate-b, crate-c]"))
         result, calls = self.hook(local, base, setup)
@@ -303,7 +303,7 @@ class PrePushTests(unittest.TestCase):
         base, local, workflow = self.release_matrix_omission()
         result, calls = self.hook(local, base)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("crate-c' is publishable but missing", result.stdout)
+        self.assertIn("crate-c' is publishable but missing", result.stderr)
         self.assertEqual(calls, [], "release refusal must precede expensive build gates")
         local = self.commit(".github/workflows/release.yml", workflow.replace("crate-b]", "crate-b, crate-c]"))
         result, calls = self.hook(local, base)
@@ -325,15 +325,15 @@ class PrePushTests(unittest.TestCase):
     def assert_blocked(self, local, remote, address):
         result, calls = self.hook(local, remote)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("NETWORK-LEAK GUARD", result.stdout)
-        self.assertIn(address, result.stdout)
+        self.assertIn("NETWORK-LEAK GUARD", result.stderr)
+        self.assertIn(address, result.stderr)
         self.assertEqual(calls, [], "privacy refusal must precede all build gates")
 
     def test_rebased_upstream_fixture_is_not_a_new_disclosure(self):
         old, local = self.rebased()
         result, calls = self.hook(local, old)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("NETWORK-LEAK GUARD", result.stdout)
+        self.assertNotIn("NETWORK-LEAK GUARD", result.stderr)
         # The actual pushed diff includes upstream Rust even though the feature
         # itself only changes Markdown; rebasing must not select the docs gate.
         self.assertEqual(calls, CODE_GATE)
@@ -403,7 +403,7 @@ class PrePushTests(unittest.TestCase):
             local, self.base, "python3() { return 73; }; export -f python3",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("network-leak scan failed", result.stdout)
+        self.assertIn("network-leak scan failed", result.stderr)
         self.assertEqual(calls, [])
 
     def test_non_utf8_added_line_does_not_block_safe_push(self):
@@ -418,7 +418,7 @@ class PrePushTests(unittest.TestCase):
         local = self.commit("feature.rs", "fn fixture() {}\n")
         result, calls = self.hook(local, "f" * 40)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("network-leak scan failed", result.stdout)
+        self.assertIn("network-leak scan failed", result.stderr)
         self.assertEqual(calls, [])
 
     def registry_fixture(self):
@@ -458,7 +458,7 @@ class PrePushTests(unittest.TestCase):
         self.git("commit", "-qam", "Synthetic edit")
         result, calls = self.hook(self.git("rev-parse", "HEAD"), base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("running python3 spec/lint-behavior-map.py", result.stdout)
+        self.assertIn("running python3 spec/lint-behavior-map.py", result.stderr)
 
     def test_offline_registry_uses_a_local_python_with_tomllib(self):
         """A Rust-only push still runs the real registry linter when the
@@ -474,7 +474,7 @@ class PrePushTests(unittest.TestCase):
         )
         result, calls = self.hook(local, base, setup)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("1 contracts OK", result.stdout)
+        self.assertIn("1 contracts OK", result.stderr)
         self.assertEqual(calls, CODE_GATE)
 
     def test_uncommitted_repair_cannot_greenlight_the_pushed_commit(self):
@@ -515,7 +515,17 @@ class PrePushTests(unittest.TestCase):
         self.git("add", "notes.json")
         self.git("commit", "-qm", "Synthetic non-rust change")
         result, _ = self.hook(self.git("rev-parse", "HEAD"), base)
-        self.assertNotIn("lint-behavior-map", result.stdout)
+        self.assertNotIn("lint-behavior-map", result.stderr)
+
+    def test_hook_keeps_child_output_off_git_stdout(self):
+        # A real subprocess inherits the hook's descriptors even when a
+        # gate sends its own diagnostics to stderr (#1688).
+        local = self.commit("feature.md", "Safe documentation.\n")
+        setup = 'just() { bash -c "echo inherited-output"; }; export -f just'
+        result, _ = self.hook(local, self.base, setup)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("inherited-output", result.stderr)
 
     def test_docs_only_update_keeps_fast_path(self):
         local = self.commit("feature.md", "Safe documentation.\n")
@@ -528,14 +538,14 @@ class PrePushTests(unittest.TestCase):
         result, calls = self.hook(local, self.base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls, CODE_GATE)
-        self.assertIn("changed scope: ALL", result.stdout)
+        self.assertIn("changed scope: ALL", result.stderr)
 
     def test_missing_remote_object_cannot_select_docs_fast_path(self):
         local = self.commit("feature.md", "Safe documentation.\n")
         result, calls = self.hook(local, "f" * 40)
         # Refusal is safe too; a successful hook must execute the full gate.
         self.assertTrue(result.returncode != 0 or calls == CODE_GATE, result.stdout + result.stderr)
-        self.assertNotIn("no code-affecting change", result.stdout)
+        self.assertNotIn("no code-affecting change", result.stderr)
 
     def test_a_scope_with_no_tests_skips_nextest_and_passes(self):
         # A push whose changed scope holds no tests at all (a lockfile or a
@@ -546,7 +556,7 @@ class PrePushTests(unittest.TestCase):
         local = self.commit("crate-a/src/lib.rs", "pub fn f() { let _ = 1; }\n")
         result, calls = self.hook(local, base, setup="export PRE_PUSH_TEST_NO_SCOPE_TESTS=1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("changed scope has no tests", result.stdout)
+        self.assertIn("changed scope has no tests", result.stderr)
         self.assertNotIn("nextest", calls)
 
     def test_a_scope_with_tests_still_fails_on_an_empty_selection(self):
@@ -568,7 +578,7 @@ class PrePushTests(unittest.TestCase):
         result, calls = self.hook(local, base, setup="export PRE_PUSH_TEST_SCOPE_LIST_FAILS=1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("nextest", calls)
-        self.assertNotIn("changed scope has no tests", result.stdout)
+        self.assertNotIn("changed scope has no tests", result.stderr)
 
     def test_leaf_change_gates_every_transitive_reverse_dependent(self):
         # #1098 fix-first finding #1: a change in crate-a must reach clippy
@@ -578,7 +588,7 @@ class PrePushTests(unittest.TestCase):
         local = self.commit("crate-a/src/lib.rs", "pub fn f() { let _ = 1; }\n")
         result, calls = self.hook(local, base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("changed scope: crate-a", result.stdout)
+        self.assertIn("changed scope: crate-a", result.stderr)
         self.assertEqual(calls, CODE_GATE)
         self.assertIn("-p crate-a -p crate-b -p crate-c", self.gate_argv("clippy"))
         nextest = self.gate_argv("nextest")
@@ -616,7 +626,7 @@ class PrePushTests(unittest.TestCase):
         local = self.commit("feature.rs", "fn fixture() {}\n")
         result, calls = self.hook(local, self.base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("changed scope: ALL", result.stdout)
+        self.assertIn("changed scope: ALL", result.stderr)
         nextest = self.gate_argv("nextest")
         for binary in NEXTEST_CI_ONLY:
             self.assertIn(f"not binary_id({binary})", nextest)

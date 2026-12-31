@@ -9,9 +9,11 @@ itself carries the shared configuration
 model (`~/.newt/config.toml`; a project `.newt/config.toml` cannot set
 inference endpoints, credentials or other control-plane keys; the MCP servers
 it declares are kept but marked untrusted, which does not let them connect),
-session and memory types, MCP server
-resolution and metrics used across the workspace. The capability caveat
-extensions moved to `newt-policy` (#3160).
+session and memory types and metrics used across the workspace. The capability
+caveat extensions moved to `newt-policy` (#3160). MCP server configuration is
+the `newt-mcp-config` crate. Terminal capabilities, widths and frames are in
+`newt-tty`, and the pure OCAP verification and disclosure types are in
+`newt-ocap`.
 
 The `confine` feature enables the confinement backend and is on by default.
 Consumers disabling defaults must request `features = ["confine"]` to retain it.
@@ -32,8 +34,8 @@ Each threshold accepts `0` to disable it. Operator steering restarts both
 counters; context summarization does not. A stop ends the turn as `no_progress`
 with a harness-written notice and leaves existing workspace changes in place.
 
-Pending-action matching keeps whole-reply similarity for paraphrases and boosts
-prototype recall only when its configured opening phrase occurs in the reply.
+Pending-action and plan-update matching score paraphrases against the whole
+reply. A configured example gets a boost only if its opening phrase appears.
 This reduces false narration warnings from shared nouns in completed reports.
 
 Newt also checks for a short cycle of repeated promises to call a built-in
@@ -292,8 +294,11 @@ Prepared shell commands containing classified build work (for example,
 `cargo check --workspace && echo checked`) retain the 30-minute build budget.
 Version/help probes do not extend a following search. A positive per-call
 override still narrows a build shell to the requested, capped budget.
-`build_exec` and `lifecycle` with `action=build` retain their own budgets. Permission and confinement checks
-are independent of time-budget selection.
+When Newt routes a command such as `cargo test 2>&1 | tail -20` to the
+confined build tool, it applies `timeout_secs` and trims the captured
+output itself. A shorter positive `timeout N` wrapper still takes precedence.
+Direct `build_exec` and `lifecycle` calls with `action=build` retain their own
+budgets. Permission and confinement checks are independent of time-budget selection.
 
 The pure shell inspector projects one literal `timeout` wrapper using a
 [bounded GNU coreutils 9.4 grammar](https://github.com/Gilamonster-Foundation/agent-bridle/blob/main/agent-bridle-tool-shell/README.md):

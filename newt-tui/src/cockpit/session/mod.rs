@@ -307,6 +307,23 @@ impl Session {
                 lines.extend(self.preamble.lines.iter().cloned());
             }
         }
+        // A turn can finish before the next layout pass. Observe its final
+        // step here too, then let the normal transcript writer own the rows.
+        self.measure_plan();
+        for (summary, rows) in self.plan.finished.drain(..) {
+            #[cfg(feature = "live-spill")]
+            if self
+                .actions
+                .log
+                .as_ref()
+                .is_some_and(|log| log.completed_plan(&summary, &rows))
+            {
+                continue;
+            }
+            // No archive or no free history slot. Keep the plain checklist.
+            lines.push(summary);
+            lines.extend(rows);
+        }
         #[cfg(feature = "live-spill")]
         self.actions.publish(
             self.preamble.width.unwrap_or(80),
@@ -352,6 +369,17 @@ impl Session {
             .map_or(0, |p| p.region.rows.len() as u16)
     }
 
+    pub(super) fn plan_ready(&self) -> bool {
+        !self.starting() && !self.plan.finished.is_empty()
+    }
+
+    fn measure_plan(&mut self) {
+        let steps = self.inputs.entries.entry("steps".into()).or_default();
+        if self.plan.measure(steps) && self.ui.focused() == Some(PLAN) {
+            self.ui.back();
+        }
+    }
+
     /// The mounted editor still handles its full native event vocabulary.
     /// While disabled or inspecting, no key or paste can reach its queue.
     pub(super) fn intercept(&mut self, event: &Event) -> bool {
@@ -389,15 +417,6 @@ impl Session {
             return true;
         }
         if self.inspecting() {
-            if self.ui.focused() == Some(PLAN) && event.code == KeyCode::Delete {
-                if self
-                    .plan
-                    .dismiss(self.inputs.entries.entry("steps".into()).or_default())
-                {
-                    self.ui.back();
-                }
-                return true;
-            }
             let key = match event.code {
                 KeyCode::BackTab => Key::BackTab,
                 KeyCode::End => Key::End,
@@ -426,10 +445,7 @@ impl Session {
         self.fit_header(cols, rows);
         let editor = editor.min((rows / 2).max(3)).min(rows);
         self.preamble.wrap(cols);
-        let steps = self.inputs.entries.entry("steps".into()).or_default();
-        if self.plan.measure(steps) && self.ui.focused() == Some(PLAN) {
-            self.ui.back();
-        }
+        self.measure_plan();
         let count = self.preamble.rows.len();
         let status = format!(
             "{} {}{}",
