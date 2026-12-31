@@ -26,6 +26,52 @@ use crate::wire_framing::push_field;
 
 const DOMAIN: &[u8] = b"newt/dock-registry/v1";
 
+/// The operator's machine-wide switch for session exposure over HTTP and the mesh.
+pub const DOCK_DISABLED_MARKER: &str = "dock-exposure-disabled";
+
+/// Only a confirmed absence of the marker permits docking.
+#[must_use]
+pub fn exposure_disabled(root: &Path) -> bool {
+    !root
+        .join(DOCK_DISABLED_MARKER)
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether the peer `agent_fp` may send prompts to this machine right now: the
+/// exposure switch is on and its signed approval in `root`, re-read from disk,
+/// permits it.
+#[must_use]
+pub fn may_inject(root: &Path, agent_fp: &str) -> bool {
+    let (registry, _) =
+        load_docks_with_identity(&root.join("config.toml"), &root.join("identity.pem"));
+    !exposure_disabled(root)
+        && registry
+            .approved(agent_fp)
+            .is_some_and(|record| record.scope.allows_inject())
+}
+
+/// Return true only for an actual change, so the journal records a completed
+/// operation. Creating the marker never overwrites an existing file.
+///
+/// # Errors
+/// Propagates failures to create or remove the marker.
+pub fn set_exposure_disabled(root: &Path, disabled: bool) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    let marker = root.join(DOCK_DISABLED_MARKER);
+    let result = if disabled {
+        std::fs::File::create_new(marker).map(drop)
+    } else {
+        std::fs::remove_file(marker)
+    };
+    match result {
+        Ok(()) => Ok(true),
+        Err(e) if disabled && e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(e) if !disabled && e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The single bundle subject. Docks are not per-subject the way passkeys are
 /// (one operator, many approved peers), so they share one file.
 const SUBJECT: &str = "peers";
@@ -1094,6 +1140,21 @@ mod tests {
     use super::*;
     use content_addressable::ContentAddressable as _;
     use tempfile::TempDir;
+
+    #[test]
+    fn exposure_changes_report_only_completed_transitions() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        assert!(!exposure_disabled(root));
+        assert!(set_exposure_disabled(root, true).unwrap());
+        assert!(exposure_disabled(root));
+        assert!(!set_exposure_disabled(root, true).unwrap());
+        assert!(set_exposure_disabled(root, false).unwrap());
+        assert!(!set_exposure_disabled(root, false).unwrap());
+        std::fs::create_dir(root.join(DOCK_DISABLED_MARKER)).unwrap();
+        assert!(set_exposure_disabled(root, false).is_err());
+        assert!(exposure_disabled(root));
+    }
 
     /// A pubkey whose every byte is `seed`, as 64 hex chars.
     fn pk_hex(seed: u8) -> String {

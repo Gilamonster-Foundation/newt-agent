@@ -23,6 +23,7 @@ newt-router.workspace = true
 newt-interaction.workspace = true
 newt-git.workspace = true
 newt-identity.workspace = true
+if-addrs = { version = "0.13", optional = true }
 newt-inference.workspace = true
 newt-skills.workspace = true
 newt-mcp-client.workspace = true
@@ -91,6 +92,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [features]
+mesh = ["newt-identity/mesh", "dep:if-addrs"]
 # Explicit native test adapter; absent from production builds.
 native-permission-test = []
 # TTY-only active-tool viewport (#1235). It has no dependency cost, but remains

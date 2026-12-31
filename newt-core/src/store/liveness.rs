@@ -78,9 +78,7 @@ impl ConversationStore {
         let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         let existing = live_owner_row(&tx, id)?;
         if let Some(owner) = &existing {
-            let is_ours =
-                owner.host == self.host && owner.boot_id == self.boot_id && owner.pid == self.pid;
-            if !is_ours && (self.liveness)(owner, now) {
+            if !self.owns_claim(owner) && (self.liveness)(owner, now) {
                 return Ok(ClaimOutcome::HeldBy {
                     host: owner.host.clone(),
                     pid: owner.pid,
@@ -140,6 +138,13 @@ impl ConversationStore {
     pub fn live_owner(&self, id: &str) -> anyhow::Result<Option<StoredOwner>> {
         let conn = self.lock_conn();
         live_owner_row(&conn, id)
+    }
+
+    /// Does this exact process hold the claim? A live owner on a different
+    /// host or boot can have the same numeric process id.
+    #[must_use]
+    pub fn owns_claim(&self, owner: &StoredOwner) -> bool {
+        owner.host == self.host && owner.boot_id == self.boot_id && owner.pid == self.pid
     }
 
     /// Whether `owner` is a running process right now, per the store's (injected)

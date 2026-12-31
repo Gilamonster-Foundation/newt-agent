@@ -11,10 +11,14 @@
 # (a NEW org/repo Actions variable mirroring GMF_LINUX_RUNNER) so a self-hosted
 # Apple-silicon box can be targeted while defaulting to the hosted arm64 runner.
 name: dock security (macOS)
+# HOOK PARITY EXCEPTION: CI-only, named in .githooks/pre-push. It needs a
+# sibling agent-mesh checkout. `just check-mesh` is the local equivalent.
 on:
   pull_request:
     paths:
       - "newt-mesh/**"
+      - "newt-identity/src/dock/**"
+      - "newt-identity/src/uplink.rs"
       - "newt-core/src/dock_registry.rs"
       - "newt-core/src/atomic_fs.rs"
       - ".github/workflows/dock-security-macos.yml"
@@ -22,7 +26,10 @@ on:
     branches: [main, "release/**"]
     paths:
       - "newt-mesh/**"
+      - "newt-identity/src/dock/**"
+      - "newt-identity/src/uplink.rs"
       - "newt-core/src/dock_registry.rs"
+      - "newt-core/src/atomic_fs.rs"
       - ".github/workflows/dock-security-macos.yml"
   workflow_dispatch: {}
 

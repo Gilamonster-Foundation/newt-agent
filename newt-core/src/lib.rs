@@ -395,9 +395,9 @@ pub use newt_interaction::ControlKind;
 /// vocabulary" the note above is about.
 pub use newt_interaction::InteractionDefinition;
 pub use store::{
-    sanitize_fts5_query, AnswerOutcome, ClaimOutcome, ConversationStore, FlockTask, InjectOutcome,
-    InjectedPrompt, LivenessFn, NewFlockTask, PhantomReachTally, Roadmap, RoadmapSummary,
-    SearchHit, StoredOwner,
+    sanitize_fts5_query, AnswerOutcome, ClaimOutcome, ConversationStore, DockSender, FlockTask,
+    InjectOutcome, InjectedPrompt, LivenessFn, NewFlockTask, PhantomReachTally, Roadmap,
+    RoadmapSummary, SearchHit, StoredOwner, DOCK_PENDING_LIMIT,
 };
 pub use tokens::TokenEstimation;
 pub use tty::{Action, Question};
