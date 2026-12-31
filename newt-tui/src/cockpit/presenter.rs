@@ -111,6 +111,10 @@ struct WrapFence<W = File> {
 #[derive(Default)]
 struct FenceState {
     wrap_off: AtomicBool,
+    /// The reader may have borrowed the primary scrollbar column. Keep
+    /// autowrap on through the first paint, across every cloned writer,
+    /// so a host reflow cannot truncate earlier lines in scrollback.
+    reflowing: AtomicBool,
     /// A lent-out modal or panel is writing; keep autowrap off until released.
     held: AtomicBool,
     /// An open frame (#3011): every clone's bytes collect here and reach the
@@ -197,7 +201,9 @@ impl WrapFence {
 
 impl<W: Write> Write for WrapFence<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.turn_off()?;
+        if !self.state.reflowing.load(Ordering::Relaxed) {
+            self.turn_off()?;
+        }
         if self.frame().is_some() {
             self.emit(buf)?;
             return Ok(buf.len());
@@ -899,7 +905,12 @@ impl<W: Write> Screen<W> {
         // got shorter) and its reflow grew it upward, as tmux and libghostty-vt both do. The
         // erase and the new block start at its top; putting the block back at the old top left
         // the lifted rows blank above the prompt (#3041).
-        let measured_top = measured_top.zip(self.caret_frame).and_then(|(top, frame)| {
+        let measured_top = measured_top.and_then(|top| {
+            // A parked primary has no painted editor to reflow. Its cursor
+            // already marks the first free row below the transcript.
+            let Some(frame) = self.caret_frame else {
+                return Some(top);
+            };
             let row = usize::from(frame.y.saturating_sub(frame.top)).min(self.painted_widths.len());
             let own = caret_row_wrap(
                 frame.x,
@@ -922,7 +933,10 @@ impl<W: Write> Screen<W> {
                 .saturating_sub(painted.saturating_add(growth(&self.painted_widths)))
         });
         let mut buf = Vec::new();
-        if self.banner.height() > 0 || self.padding > 0 {
+        // Before the first prompt the reader parked the entire header and
+        // spacer. Anything above the restored cursor came from scrollback.
+        let pulled = self.anchor_footer && self.top == 0 && old_top > 0;
+        if self.banner.height() > 0 || self.padding > 0 || pulled {
             erase_block(&mut buf, old_top, rows.max(1))?;
             self.detach_resized_banner(&mut buf, cols.max(1), rows.max(1), old_top)?;
         }
@@ -3182,6 +3196,9 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        if let Some(cols) = self.screen.primary_growth() {
+            self.resize_to(cols, self.screen.rows, Some(self.screen.top))?;
+        }
         // Show settled reports and plans even if no more PTY bytes arrive.
         #[cfg(feature = "live-spill")]
         if self.session.as_ref().is_some_and(Session::transcript_ready) {
@@ -4718,6 +4735,27 @@ mod tests {
         fence.flush().unwrap();
         fence.flush().unwrap();
         assert_eq!(fence.file, b"\x1b[?7lab\x1b[?7h");
+    }
+
+    /// A host returning its scrollbar can resize the primary in the middle
+    /// of this frame. Disabling wrap at that moment clips native history.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn primary_repaint_preserves_reflow_until_the_width_is_confirmed() {
+        let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+        s.anchor_footer = true;
+        s.tty.state.reflowing.store(true, Ordering::Relaxed);
+        let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "");
+        let before = log.text().len();
+        s.draw(&editor, test_chrome(), false, None).unwrap();
+        let frame = log.text();
+        assert!(
+            !frame[before..].contains("\x1b[?7l"),
+            "wrap went off during reflow"
+        );
+        s.tty.state.reflowing.store(false, Ordering::Relaxed);
+        s.draw(&editor, test_chrome(), false, None).unwrap();
+        assert!(log.text()[frame.len()..].contains("\x1b[?7l"));
     }
 
     /// #3011: a frame's writes and flushes, from any clone, reach the terminal

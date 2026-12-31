@@ -489,6 +489,7 @@ fn resized_reader_leaves_only_completed_output_in_the_terminal() {
 #[serial_test::serial(tty_arbiter)]
 pub(crate) fn rich_scrollback_case() {
     let _tty = crate::cockpit::test_tty::TestTty::for_session();
+    grow_before_first_prompt();
     let Some(term) = RealTerminal::open() else {
         return;
     };
@@ -602,6 +603,51 @@ pub(crate) fn rich_scrollback_case() {
         !saved.contains("New Tech Agent") && !saved.contains("unfinished draft"),
         "{saved}"
     );
+}
+
+/// Ground the empty primary resize in tmux. While the ready screen owns
+/// the alternate buffer a grow can pull shell rows back under the banner.
+fn grow_before_first_prompt() {
+    let Some(term) = RealTerminal::open() else {
+        return;
+    };
+    let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+    s.anchor_footer = true;
+    s.can_query_cursor = false;
+    let before = "shell\r\n".repeat(32);
+    write!(term.tty(), "{before}{}", "\r\n".repeat(23)).unwrap();
+    assert_eq!(
+        term.history(|_| true)
+            .iter()
+            .filter(|r| *r == "shell")
+            .count(),
+        32
+    );
+    s.relayout(3, 0).unwrap();
+    s.inspect_on(3, 0).unwrap();
+    term.tmux(&["resize-window", "-x", "81", "-y", "41"]);
+    s.resize(81, 41, 3, 0, None).unwrap();
+    s.primary().unwrap();
+    // A host can temporarily give the reader its scrollbar column.
+    // The first primary frame must still fit when the host takes it back.
+    assert_eq!((s.cols, s.rows), (80, 41));
+    assert_eq!(s.primary_growth(), None, "wait for the first paint");
+    let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "");
+    s.draw(&editor, test_chrome(), false, None).unwrap();
+    let width = s
+        .primary_growth()
+        .expect("a real grow remains after repaint");
+    assert_eq!(width, 81);
+    assert_eq!(s.primary_growth(), None, "one recheck only");
+    s.resize(width, 41, 3, 0, Some(s.top)).unwrap();
+    s.insert_rows(vec![b"first prompt".to_vec()]).unwrap();
+    let shown = term.screen(|page| page.iter().any(|l| l == "first prompt"));
+    assert_eq!(shown[37], "first prompt", "{shown:?}");
+    assert!(!shown.iter().any(|l| l == "shell"), "{shown:?}");
+    s.shutdown(b"done").unwrap();
+    let all = term.history(|page| page.iter().any(|l| l == "done"));
+    assert_eq!(&all[..32], vec!["shell"; 32], "{all:?}");
+    assert_eq!(&all[32..34], ["first prompt", "done"], "{all:?}");
 }
 
 /// Once the lower arrow reached the live end, a wheel event could
