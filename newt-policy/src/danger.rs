@@ -33,7 +33,8 @@
 //! `build_tool_caveats` fence, not an open-ended interpreter/broad-root grant.
 //!
 //! One opt-in: an interpreter the operator lists in `[tui.permissions]
-//! session_interpreters` is session-allowable ([`DangerTable::session_allowable`]).
+//! session_interpreters` ([`DangerTable::session_interpreter`]) may be session
+//! allowed from the terminal, never from the web.
 //! It stays High: the banner still shows and a permanent allow is still refused.
 //! The list is empty by default, so nothing changes until the operator names one.
 
@@ -114,21 +115,14 @@ impl DangerTable {
         self
     }
 
-    /// May a `[s]ession allow` hold this grant? Every Low grant, a `Build`
-    /// grant, and an exec of an interpreter the operator opted in. Never a
-    /// broad fs root: the opt-in names interpreters only.
+    /// Is this an exec of an interpreter the operator opted into session
+    /// grants? Never a broad fs root: the opt-in names interpreters only.
     #[must_use]
-    pub fn session_allowable(&self, kind: DenialKind, target: &str) -> bool {
-        match self.classify(kind, target) {
-            DangerTier::Low => true,
-            DangerTier::High => {
-                kind == DenialKind::Build
-                    || (kind == DenialKind::Exec
-                        && interpreter_names(target)
-                            .iter()
-                            .any(|name| self.session_interpreters.contains(*name)))
-            }
-        }
+    pub fn session_interpreter(&self, kind: DenialKind, target: &str) -> bool {
+        kind == DenialKind::Exec
+            && interpreter_names(target)
+                .iter()
+                .any(|name| self.session_interpreters.contains(*name))
     }
 
     /// Add an environment-specific broad fs root (the home dir, the workspace
@@ -260,19 +254,17 @@ mod tests {
     #[test]
     fn session_interpreters_are_opt_in_and_exec_only() {
         let builtin = DangerTable::builtin();
-        assert!(!builtin.session_allowable(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
-        assert!(builtin.session_allowable(DenialKind::Exec, "cargo"));
-        assert!(builtin.session_allowable(DenialKind::Build, "cargo test"));
+        assert!(!builtin.session_interpreter(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
 
         let opted = DangerTable::builtin().with_session_interpreters(["python3"]);
-        assert!(opted.session_allowable(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
-        assert!(opted.session_allowable(DenialKind::Exec, "python3"));
+        assert!(opted.session_interpreter(DenialKind::Exec, "/ws/.venv/bin/python3.13"));
+        assert!(opted.session_interpreter(DenialKind::Exec, "python3"));
         assert!(
-            !opted.session_allowable(DenialKind::Exec, "python"),
+            !opted.session_interpreter(DenialKind::Exec, "python"),
             "list each spelling"
         );
-        assert!(!opted.session_allowable(DenialKind::Exec, "bash"));
-        assert!(!opted.session_allowable(DenialKind::FsWrite, "/"));
+        assert!(!opted.session_interpreter(DenialKind::Exec, "bash"));
+        assert!(!opted.session_interpreter(DenialKind::FsWrite, "/"));
         assert_eq!(
             opted.classify(DenialKind::Exec, "python3"),
             DangerTier::High,

@@ -24,7 +24,9 @@ fn member_reminders_do_not_reintroduce_the_parent_commit_workflow() {
         crate::agentic::shepherd::MemberWrites::new(["src/parser.rs".to_string()]).unwrap(),
     );
     let advice = |settings: &ExposureSettings| {
-        crate::agentic::workflow_guidance("Report progress.", settings)
+        crate::agentic::workflow_guidance_with("Report progress.", settings, || {
+            crate::agentic::REFACTOR_PUBLISH_GUIDANCE.to_owned()
+        })
     };
     assert!(advice(&parent).contains(crate::agentic::REFACTOR_PUBLISH_GUIDANCE));
     for member in [coder, review] {
@@ -34,6 +36,36 @@ fn member_reminders_do_not_reintroduce_the_parent_commit_workflow() {
         assert!(actual.contains("preserve completed work"));
         assert!(!actual.contains("commit"), "{actual}");
     }
+}
+
+/// Ground the member reminder test with a real operator file. The
+/// publication hint is advisory and belongs to the parent alone.
+#[test]
+fn publication_override_is_read_only_for_the_parent() {
+    use crate::config::guidance::GuidanceStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = GuidanceStore::new(dir.path().into(), GuidanceStore::builtin_defaults());
+    store
+        .set("publication", "Review each change together.")
+        .unwrap();
+    let parent = ExposureSettings::default();
+    let advice = || {
+        crate::agentic::workflow_guidance_with("Report progress.", &parent, || {
+            store.get("publication").prose
+        })
+    };
+    assert!(advice().contains("Review each change together."));
+    assert!(advice().contains("Honor stop or report-only requests"));
+    assert!(!advice().contains(crate::agentic::REFACTOR_PUBLISH_GUIDANCE));
+    let member = parent
+        .clone()
+        .for_member(None, &newt_policy::caveats::Caveats::top());
+    let msg = crate::agentic::workflow_guidance_with("Report progress.", &member, || {
+        panic!("a member must not read the parent's guidance file")
+    });
+    assert!(msg.contains("Follow the assigned brief."));
+    store.reset("publication").unwrap();
+    assert!(advice().contains(crate::agentic::REFACTOR_PUBLISH_GUIDANCE));
 }
 
 /// #3834. Three reads after a correct scoped edit used to tell the

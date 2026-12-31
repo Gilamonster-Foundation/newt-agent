@@ -33,7 +33,7 @@ The arbiter owns four things and stops:
 | `LineLease::erase` | `newt-core/src/tty/arbiter.rs:170` | the ONE erase strategy |
 | `PromptWindow::{ask, read_line, read_line_into, notice}` | `arbiter.rs:474`, `:482`, `:493`, `:500` | the ONE sanctioned question / blocking read / notice-while-suspended |
 
-Gate: `LineCaps::can_own` (`newt-core/src/tty/caps.rs:30`) consulted through `Terminal::lease` / `lease_with_caps` (`arbiter.rs:257`, `:267`), with `protocol_mode()` (`caps.rs:48`, `:53`) as an irreversible veto at `arbiter.rs:270`. Width: `fit_line` / `FittedLine` (`newt-core/src/tty/mod.rs:94`), today used by exactly one caller (`newt-core/src/tty/spinner.rs:71`). Frames: `frames::SPINNER_FRAMES` (`newt-core/src/tty/frames.rs:13`). Sink is deliberately undefaulted (`arbiter.rs:42`).
+Gate: `LineCaps::can_own` (`newt-tty/src/caps.rs:30`) consulted through `Terminal::lease` / `lease_with_caps` (`arbiter.rs:257`, `:267`), with `protocol_mode()` (`caps.rs:48`, `:53`) as an irreversible veto at `arbiter.rs:270`. Width: `fit_line` / `FittedLine` (`newt-core/src/tty/mod.rs:94`), today used by exactly one caller (`newt-core/src/tty/spinner.rs:71`). Frames: `frames::SPINNER_FRAMES` (`newt-tty/src/frames.rs:13`). Sink is deliberately undefaulted (`arbiter.rs:42`).
 
 **The gap #1312 addresses:** `ask` takes a `&str`. The arbiter has no opinion about what a question, a progress readout, a notice, or an aligned row *looks like* — so every call site invented one. That is the whole of the measured duplication below. The suite supplies **values that render to strings**, and routes every byte through the four primitives above.
 
@@ -114,7 +114,7 @@ Plus a fifth wrapper at `newt-core/src/agentic/transcript.rs:127` duplicating `w
 
 ### The stated cause, already written down in the repo
 
-`newt-core/src/tty/frames.rs:3-9`: the spinner frames were duplicated across three crates *"not by design, but because `agentic::display` was a private module with a curated re-export list, so nothing outside `agentic` could import them."* `newt-core/src/agentic/display.rs:15-17` repeats it: *"that privacy was the mechanical cause of the duplicate frame sets and open-coded erase escapes elsewhere."*
+`newt-tty/src/frames.rs:3-9`: the spinner frames were duplicated across three crates *"not by design, but because `agentic::display` was a private module with a curated re-export list, so nothing outside `agentic` could import them."* `newt-core/src/agentic/display.rs:15-17` repeats it: *"that privacy was the mechanical cause of the duplicate frame sets and open-coded erase escapes elsewhere."*
 
 **That cause is still live, and `frames.rs:3-9`'s de-duplication claim is currently false.** It names `newt-tui/src/setup_tui.rs` as de-duplicated; `newt-tui/src/setup_tui.rs:54` still reads `const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];` — a verbatim copy of `frames.rs:13`, with its own `frame % len` clock at `:140` and `:213`. Copy #6 survived the consolidation. `newt-core/src/agentic/mod.rs:23` is still `mod display;` with a curated `pub use` at `:156-159` exporting 10 names, while `display.rs` holds this entire widget family.
 
@@ -459,7 +459,7 @@ plus zero braille in `U+280B..=U+280F`, extended to mouse private modes at `:220
 
 ### I2 — Protocol-mode purity
 
-`enter_protocol_mode()` (`newt-core/src/tty/caps.rs:48`) is called at `newt-cli/src/lib.rs:1145`, `:1281`, `newt-mcp-server/src/main.rs:16`. It is an irreversible veto at `arbiter.rs:270`:
+`enter_protocol_mode()` (`newt-tty/src/caps.rs:48`) is called at `newt-cli/src/lib.rs:1145`, `:1281`, `newt-mcp-server/src/main.rs:16`. It is an irreversible veto at `arbiter.rs:270`:
 
 ```rust
 if super::caps::protocol_mode() || !caps.can_own() { return None; }
@@ -514,7 +514,7 @@ The whole point: **a new bespoke widget must fail CI, not review.** `newt-core/t
 | Banned pattern | Allowed only in | Rationale |
 |---|---|---|
 | `\r\x1b[K` / `Clear(ClearType::UntilNewLine)` | `newt-core/src/tty/arbiter.rs` | one erase strategy; there were 7 |
-| `["⠋"` / any `SPINNER`-shaped `[&str; N]` frame array | `newt-core/src/tty/frames.rs` | there were 6 copies |
+| `["⠋"` / any `SPINNER`-shaped `[&str; N]` frame array | `newt-tty/src/frames.rs` | there were 6 copies |
 | `execute!(io::stdout()` / `execute!(io::stderr()` | `newt-core/src/tty/` | protects I2 |
 | `io::stdin().read_line` / `stdin().lock().read_line` | `newt-core/src/tty/arbiter.rs` | protects I4; the list is empty after migration step 12 |
 | `enable_raw_mode` / `EnterAlternateScreen` | the four carve-out surfaces named in `plain_scroller_tui.md`, by exact path | enforces rule 2 mechanically instead of by PR review — the doc's own consequence section asks reviewers to do this by eye |

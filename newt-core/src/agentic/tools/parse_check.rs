@@ -54,12 +54,21 @@ fn first_error(
     budget: std::time::Duration,
 ) -> Result<Option<(usize, usize, String)>, String> {
     let start = std::time::Instant::now();
-    let tree = parse(text, start, budget)
-        .ok_or_else(|| format!("parse exceeded {} ms", budget.as_millis()))?;
-    let root = tree.root_node();
-    if !root.has_error() {
+    let exceeded = || format!("parse exceeded {} ms", budget.as_millis());
+    let mut tree = parse(text, start, budget).ok_or_else(exceeded)?;
+    if !tree.root_node().has_error() {
         return Ok(None);
     }
+    // The grammar rejects attributes in places rustc accepts them, such as a field of a
+    // struct pattern (#3701). Judge the file without its attributes.
+    let bare = without_attributes(text, tree.root_node(), start, budget).ok_or_else(exceeded)?;
+    if bare != text {
+        tree = parse(&bare, start, budget).ok_or_else(exceeded)?;
+        if !tree.root_node().has_error() {
+            return Ok(None);
+        }
+    }
+    let root = tree.root_node();
     let mut node = root;
     // Descend to the earliest error-bearing leaf of the tree.
     'down: loop {
@@ -89,7 +98,7 @@ fn first_error(
                 "(" => ")",
                 _ => "]",
             };
-            let closed = format!("{text}\n{closer}\n");
+            let closed = format!("{bare}\n{closer}\n");
             if parse(&closed, start, budget).is_some_and(|t| !t.root_node().has_error()) {
                 return Ok(Some(located(
                     text,
@@ -138,6 +147,53 @@ fn parse(
         None,
         Some(tree_sitter::ParseOptions::new().progress_callback(&mut over)),
     )
+}
+
+/// `text` with each complete `#[…]` or `#![…]` replaced by spaces, so every other token
+/// keeps its place. An attribute that is never closed stays. `None` once `budget` from
+/// `start` is spent.
+#[cfg(feature = "ast")]
+fn without_attributes(
+    text: &str,
+    root: tree_sitter::Node<'_>,
+    start: std::time::Instant,
+    budget: std::time::Duration,
+) -> Option<String> {
+    let tokens = leaves(root, start, budget)?;
+    let mut bare = text.as_bytes().to_vec();
+    let mut rest = tokens.as_slice();
+    while let Some((hash, after)) = rest.split_first() {
+        rest = after;
+        let bang = usize::from(after.first().is_some_and(|t| t.kind() == "!"));
+        if hash.kind() != "#" || after.get(bang).is_none_or(|t| t.kind() != "[") {
+            continue;
+        }
+        // The closers still owed, innermost last.
+        let mut owed = Vec::new();
+        for (i, token) in after.iter().enumerate().skip(bang) {
+            // The parser supplies a missing closer itself: the attribute is broken.
+            if token.is_missing() {
+                break;
+            }
+            match token.kind() {
+                "[" => owed.push("]"),
+                "(" => owed.push(")"),
+                "{" => owed.push("}"),
+                closer @ ("]" | ")" | "}") if owed.pop() != Some(closer) => break,
+                _ => {}
+            }
+            if owed.is_empty() {
+                for byte in &mut bare[hash.start_byte()..token.end_byte()] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
+                rest = &after[i + 1..];
+                break;
+            }
+        }
+    }
+    String::from_utf8(bare).ok()
 }
 
 /// The leaf tokens of `node`, in order, without comments (a nested error
@@ -308,6 +364,21 @@ pub trait ErrorFormatter: Clone + Default + Send + Sync + 'static {\n\
         let doc = "trait T {\n    /// Doc.\n    lost its slashes here\n    fn f(&self);\n}\n";
         let out = advice("a.rs", doc);
         assert!(out.contains("line 3, column 5"), "{out}");
+    }
+
+    /// #3701: rustc takes an attribute on a struct-pattern field and the grammar does not.
+    /// The advice called the attribute a syntax error after every edit to such a file.
+    #[cfg(feature = "ast")]
+    #[test]
+    fn an_attribute_on_a_pattern_field_is_not_a_syntax_error() {
+        let src = "fn a() {\n    let S {\n        b,\n        #[cfg(target_os = \"linux\")]\n        c,\n    } = s;\n}\n";
+        assert_eq!(advice("a.rs", src), "");
+        // A real error in the same file is still found, and named where it is.
+        let out = advice("a.rs", &format!("{src}\nfn d() {{}}\n}}\n"));
+        assert!(out.contains("line 10, column 1: unexpected `}`"), "{out}");
+        // An attribute that is itself broken is still reported.
+        let out = advice("a.rs", "#[cfg(unix]\nfn a() {}\n");
+        assert!(out.contains("no longer parses"), "{out}");
     }
 
     /// Run 6 leftover (#3383): the model moved a block out of a large file and

@@ -74,6 +74,10 @@ fn gate_with_danger<'a>(
     danger: danger::DangerTable,
 ) -> PromptPermissionGate<'a, impl FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> {
     let mut script = vec![choice].into_iter();
+    // Start-up records the store it loaded.
+    state
+        .ocap_policy_config
+        .get_or_insert_with(|| config.to_path_buf());
     PromptPermissionGate {
         pending_command_retries: Default::default(),
         state,
@@ -678,4 +682,41 @@ fn persist_approve_reports_when_preexisting_comments_were_dropped() {
         !had_comments_again,
         "a re-serialised file (no hand-written comment left) must report false"
     );
+}
+
+/// #3699: under a pinned `--config`, "Allow permanently" saved beside the
+/// pinned file, which start-up never reads. Its reload from there also dropped
+/// the operator's deny rules for the rest of the session.
+#[test]
+fn a_pinned_config_saves_where_start_up_reads_and_keeps_the_deny_rules() {
+    use newt_core::ocap_store::{evaluate_request, load_store};
+    let (_dir, user_config, key_path, root) = fixture();
+    let deny = user_config.with_file_name("ocap").join("deny.toml");
+    std::fs::create_dir_all(deny.parent().unwrap()).unwrap();
+    std::fs::write(&deny, "[[exec]]\ntarget = \"terraform\"\n").unwrap();
+    let pinned_dir = tempfile::TempDir::new().unwrap();
+    let pinned = pinned_dir.path().join("pinned.toml");
+    let start_up = || load_store(&user_config, Some(root.public().as_bytes())).0;
+
+    let mut state = PermissionPromptState {
+        ocap_policy: start_up(),
+        ocap_policy_config: Some(user_config.clone()),
+        ..Default::default()
+    };
+    let denied = Some(Verdict::Deny);
+    let verdict = |policy: &_, target| evaluate_request(policy, DenialKind::Exec, target);
+    assert_eq!(verdict(&state.ocap_policy, "terraform"), denied);
+
+    gate(
+        &mut state,
+        &pinned,
+        Some(key_path),
+        None,
+        PromptChoice::AllowPermanent,
+    )
+    .ask(&[req(DenialKind::Exec, "cargo")]);
+
+    assert_eq!(verdict(&state.ocap_policy, "terraform"), denied);
+    assert_eq!(verdict(&start_up(), "cargo"), Some(Verdict::Approve));
+    assert!(!approve_path(&pinned).exists());
 }

@@ -59,9 +59,13 @@ impl Fixture {
     fn command(&self, peer: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
         common::isolate(&mut cmd, &self.root);
+        // #3699: a pinned config elsewhere must not move the approval store.
+        let pinned = self.root.join("pinned/config.toml");
+        std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+        std::fs::copy(&self.config, &pinned).unwrap();
         cmd.current_dir(&self.workspace)
             .arg("--config")
-            .arg(&self.config)
+            .arg(pinned)
             .arg("--config-dir")
             .arg(self.config.parent().unwrap())
             .arg("doctor")

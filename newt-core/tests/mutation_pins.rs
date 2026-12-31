@@ -48,7 +48,12 @@ fn visit(dir: &Path, markers: &mut BTreeSet<String>) {
 fn every_guard_and_only_a_guard_has_a_mutation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut markers = BTreeSet::new();
-    for dir in ["newt-policy/src", "newt-core/src"] {
+    for dir in [
+        "newt-policy/src",
+        "newt-tty/src",
+        "newt-ocap/src",
+        "newt-core/src",
+    ] {
         visit(&root.join(dir), &mut markers);
     }
     let markers: BTreeSet<_> = markers.iter().map(String::as_str).collect();

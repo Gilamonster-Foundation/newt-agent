@@ -92,6 +92,7 @@ pub mod herdr;
 /// the cursor?" when the terminal will not say.
 #[cfg(feature = "rich-tui")]
 mod inline_viewport;
+mod venv;
 // C2 (#1876): the RichTUI renderer for one interaction. Rich-only — the pure
 // view model it draws lives in `newt_core::interaction_view`, where ratatui is
 // not a dependency, so "no renderer in the model" is a compile error.
@@ -1062,7 +1063,6 @@ fn null_device_path() -> &'static str {
 /// `[tui.permissions] extra_exec` in the config file.
 #[cfg(unix)]
 fn scan_cli_exec_grants() -> Vec<String> {
-    use std::os::unix::fs::PermissionsExt;
     let mut dirs: Vec<String> = Vec::new();
     if let Ok(venv) = std::env::var("NEWT_VENV") {
         dirs.push(format!("{venv}/bin"));
@@ -1074,6 +1074,14 @@ fn scan_cli_exec_grants() -> Vec<String> {
             }
         }
     }
+    executables_in(&dirs)
+}
+
+/// The absolute paths of the executables directly in `dirs`, symlink spellings
+/// kept: what `--venv`, `--exec-path` and `/venv use` grant.
+#[cfg(unix)]
+pub(crate) fn executables_in(dirs: &[String]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
     dirs.iter()
         .flat_map(|dir| std::fs::read_dir(dir).ok().into_iter().flatten())
         .flatten()
@@ -1096,6 +1104,11 @@ fn scan_cli_exec_grants() -> Vec<String> {
 
 #[cfg(not(unix))]
 fn scan_cli_exec_grants() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn executables_in(_dirs: &[String]) -> Vec<String> {
     Vec::new()
 }
 

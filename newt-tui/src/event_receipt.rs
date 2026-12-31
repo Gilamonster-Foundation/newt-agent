@@ -171,6 +171,31 @@ pub(crate) fn dock_switched(sub: &str) -> Option<JournalEvent> {
     )
 }
 
+/// `/venv use|off` — the operator's session venv.
+///
+/// `use` is a [`EventKind::Grant`]: it hands the session exec of the venv's
+/// executables, interpreter included. `off` is the [`EventKind::Kill`] that
+/// takes it back, journalled for the same reason as `/dock`'s two directions.
+/// `venv` is the venv the grant named, so the pair reads as one story.
+pub(crate) fn venv_switched(sub: &str, venv: &str) -> Option<JournalEvent> {
+    let kind = match sub {
+        "use" => EventKind::Grant,
+        "off" => EventKind::Kill,
+        _ => return None,
+    };
+    record(
+        kind,
+        "venv",
+        venv,
+        if kind == EventKind::Grant {
+            "session exec grant of the venv's bin/"
+        } else {
+            "session venv grant revoked"
+        },
+        &format!("/venv {sub}"),
+    )
+}
+
 /// `/resume restore|rename|delete|rm <id>` — a conversation op that performed.
 ///
 /// `op` is the canonical operation and `input` is the line it was reached
@@ -292,6 +317,21 @@ mod tests {
 
     /// The two spellings are ONE effect and TWO events — the route is the half
     /// a reader cannot reconstruct from the journal afterwards.
+    /// `/venv use` grants an interpreter and `/venv off` takes it back; both
+    /// directions journal, naming the same venv. Status writes nothing.
+    #[test]
+    fn venv_use_is_a_grant_and_off_is_its_kill() {
+        let _g = guard();
+        let used = venv_switched("use", "/ws/.venv").expect("/venv is an Event row");
+        assert_eq!(used.kind, EventKind::Grant);
+        assert_eq!(used.subject, "/ws/.venv");
+        assert_eq!(used.via, "/venv use");
+        let off = venv_switched("off", "/ws/.venv").expect("/venv is an Event row");
+        assert_eq!(off.kind, EventKind::Kill);
+        assert_eq!(off.subject, used.subject);
+        assert!(venv_switched("status", "/ws/.venv").is_none());
+    }
+
     #[test]
     fn compress_and_compact_are_two_routes_to_one_kind() {
         let _g = guard();
