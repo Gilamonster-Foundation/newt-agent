@@ -794,6 +794,20 @@ fn spill_commands_parse_expected_forms() {
     assert!(parse_spill_command("/spill open 1234567").is_err());
     assert!(parse_spill_command("/spill open ab2cd").is_err());
     assert!(parse_spill_command("/spill open ab2cde extra").is_err());
+    assert_eq!(
+        parse_spill_command("/spill open [AB2CDE]").unwrap(),
+        SpillCommand::Open("ab2cde".into())
+    );
+    for bad in [
+        "[]",
+        "[abc]",
+        "[ab2cde",
+        "ab2cde]",
+        "[[ab2cde]]",
+        "[ab2cde] extra",
+    ] {
+        assert!(parse_spill_command(&format!("/spill open {bad}")).is_err());
+    }
     assert!(parse_spill_command("/spillage 7").is_err());
     assert!(parse_spill_command("/spill many").is_err());
 }

@@ -1012,6 +1012,12 @@ pub(crate) struct PermissionPromptState {
     /// still beats them, and they never become durable.
     operator_venv_grants: std::collections::BTreeSet<(newt_policy::DenialKind, String)>,
     pub(crate) durable_grants: newt_core::durable_grants::GrantSet,
+    /// Offer each kind of review once. Dismissing a command denial must
+    /// not hide a later, actionable report about a missing write root.
+    #[cfg(feature = "rich-tui")]
+    pub(crate) denial_review_offered: bool,
+    #[cfg(feature = "rich-tui")]
+    pub(crate) missing_review_offered: bool,
     /// Invalid recalled approvals stay quarantined until the next session.
     rejected_durable_grants: std::cell::RefCell<newt_core::durable_grants::GrantSet>,
     session_denials: std::collections::BTreeSet<(newt_policy::DenialKind, String)>,

@@ -131,8 +131,9 @@ impl Launch<'_> {
                                 .join(", ")
                         ),
                         crate::ResumeNameResolve::NotFound => anyhow::bail!(
-                            "no conversation titled \"{name}\" in this workspace — \
-                         run newt and /resume to browse"
+                            "No conversation matches {name:?} in this workspace. \
+                             If you changed Git branches, resume on the branch where you started. \
+                             Run newt and use /resume to browse this workspace."
                         ),
                     };
                     Some(resume_exact_conversation(&mut resume_ctx, &id)?)

@@ -161,10 +161,19 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
         ..newt_core::Caveats::top()
     };
     denied_parent_keeps_child_authority(&repo, &tool, &authority).await;
+    // Ground commit-grant narrowing with a real signed commit after a
+    // different worktree named in an earlier approval has been removed.
+    let mut recalled = authority.clone();
+    let roots = newt_core::Scope::only([
+        repo.to_string_lossy().into_owned(),
+        root.join("removed-worktree").to_string_lossy().into_owned(),
+    ]);
+    recalled.fs_read = roots.clone();
+    recalled.fs_write = roots;
     let output = execute(
         &repo,
         &tool,
-        &authority,
+        &recalled,
         "git add .gitignore && git commit -m 'Ignore Python bytecode'",
     )
     .await;

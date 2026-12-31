@@ -3122,14 +3122,19 @@ pub(crate) fn run_chat(
 
         // Propagate a session panic rather than swallowing it into a silent
         // clean exit — the operator must not be told "goodbye" by a crash.
-        let resume_id = match session.join() {
+        let resume = match session.join() {
             Ok(result) => result?,
             Err(panic) => std::panic::resume_unwind(panic),
         };
         // The cockpit has restored the terminal. Leave the command in shell
         // scrollback, outside the transcript and the alternate screen.
-        if let Some(id) = resume_id {
-            println!("To resume from the workspace directory, run\n  newt --resume {id} code .");
+        if let Some((id, branch)) = resume {
+            let scope = branch
+                .map(|name| format!(" on branch {name:?}"))
+                .unwrap_or_default();
+            println!(
+                "To resume from the workspace directory{scope}, run\n  newt --resume {id} code ."
+            );
         }
         Ok(())
     })
@@ -3159,7 +3164,7 @@ fn session_body(
     // renderers (live/completed spill) — see each site.
     terminal_owns_turn: bool,
     to_ui: std::sync::mpsc::SyncSender<crate::session_worker::SurfaceRequest>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<(String, Option<String>)>> {
     let command_budget = newt_core::RunCommandBudget::from_env();
     let shell_dialect = newt_core::agentic::run_command_dialect_sentence();
     // ENTER the runtime on this thread before anything else runs.
@@ -3276,6 +3281,10 @@ fn session_body(
     } else {
         Some(conversation_store_for(workspace, &cfg)?)
     };
+    let resume_branch = conversation_store
+        .as_ref()
+        .and_then(|store| store.workspace_branch())
+        .map(str::to_owned);
     // A session always has a conversation id, assigned up front so the
     // per-session plan path (`.scratch/sessions/<id>/plan.md`, issue #220) is
     // stable from the first turn. The durable conversation record adopts this
@@ -3650,6 +3659,7 @@ fn session_body(
         members,
     }
     .run()
+    .map(|resume| resume.map(|id| (id, resume_branch)))
 }
 
 #[cfg(test)]

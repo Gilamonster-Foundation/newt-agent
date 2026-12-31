@@ -245,6 +245,7 @@ pub struct ConversationStore {
     conn: Arc<Mutex<Connection>>,
     workspace: PathBuf,
     workspace_id: String,
+    workspace_branch: Option<String>,
     writer_fingerprint: String,
     max_per_workspace: usize,
     /// `Some(captured sqlite error)` when WAL was refused and the store fell
@@ -269,6 +270,11 @@ pub struct ConversationStore {
 }
 
 impl ConversationStore {
+    /// The branch this store was opened on, if the workspace key includes one.
+    pub fn workspace_branch(&self) -> Option<&str> {
+        self.workspace_branch.as_deref()
+    }
+
     /// Open (creating if needed) the store at `<root>/conversations.db`,
     /// scoped to `workspace`. `max_per_workspace` is the create-time prune
     /// cap (0 = no pruning), identical to the JSON backend.
@@ -279,7 +285,8 @@ impl ConversationStore {
     ) -> anyhow::Result<Self> {
         let root = root.as_ref().to_path_buf();
         let workspace = std::fs::canonicalize(workspace.as_ref())?;
-        let workspace_id = crate::workspace_key::workspace_key_v2(&workspace)?;
+        let (workspace_id, workspace_branch) =
+            crate::workspace_key::workspace_key_and_branch(&workspace)?;
         std::fs::create_dir_all(&root)?;
         let writer_fingerprint = resolve_writer_fingerprint(&root)?;
 
@@ -334,6 +341,7 @@ impl ConversationStore {
             conn: Arc::new(Mutex::new(conn)),
             workspace,
             workspace_id,
+            workspace_branch,
             writer_fingerprint,
             max_per_workspace,
             wal_fallback,

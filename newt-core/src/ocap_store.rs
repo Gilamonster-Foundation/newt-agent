@@ -39,6 +39,14 @@ use newt_policy::permissions::DenialKind;
 /// Shared recovery nudge for startup grant/protection diagnostics.
 pub const REPAIR_HINT: &str = "run `newt doctor` to inspect and repair";
 
+/// Evidence for withholding or reviewing a missing filesystem approval.
+/// Relative names, dangling links and inspection errors are ambiguous.
+pub fn missing_fs_target(target: &str) -> bool {
+    Path::new(target).is_absolute()
+        && std::fs::symlink_metadata(target)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// The four verdicts in load order — every store read walks exactly these.
 pub const VERDICTS: [Verdict; 4] = [
     Verdict::Deny,

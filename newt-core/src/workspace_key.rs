@@ -72,17 +72,26 @@ const KEY_V2_PATH_PREFIX: &[u8] = b"newt-workspace-key:v2:path";
 /// remote, unreadable config) degrades to the path-keyed fallback instead
 /// of erroring: a broken repo must never block opening the store.
 pub fn workspace_key_v2(dir: impl AsRef<Path>) -> anyhow::Result<String> {
+    Ok(workspace_key_and_branch(dir)?.0)
+}
+
+/// Return the branch used to scope the key in the same read. HEAD can
+/// change during a session, so an exit hint cannot look it up again.
+pub(crate) fn workspace_key_and_branch(
+    dir: impl AsRef<Path>,
+) -> anyhow::Result<(String, Option<String>)> {
     let canonical = std::fs::canonicalize(dir.as_ref())?;
     if let Some((url, branch)) = git_identity(&canonical) {
-        return Ok(domain_hash(
-            KEY_V2_GIT_PREFIX,
-            &[url.as_bytes(), branch.as_bytes()],
-        ));
+        let key = domain_hash(KEY_V2_GIT_PREFIX, &[url.as_bytes(), branch.as_bytes()]);
+        return Ok((key, Some(branch)));
     }
     // Match the UUIDv5 derivation's separator normalization so the same
     // Windows path always hashes identically regardless of spelling.
     let normalized = canonical.to_string_lossy().replace('\\', "/");
-    Ok(domain_hash(KEY_V2_PATH_PREFIX, &[normalized.as_bytes()]))
+    Ok((
+        domain_hash(KEY_V2_PATH_PREFIX, &[normalized.as_bytes()]),
+        None,
+    ))
 }
 
 /// `(origin URL, branch)` when `start` is inside a git work tree with both;

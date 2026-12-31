@@ -181,6 +181,67 @@ fn fs_state(toml: &str) -> (tempfile::TempDir, PermissionPromptState, std::path:
     (dir, state, config)
 }
 
+#[cfg(feature = "rich-tui")]
+#[test]
+fn access_review_requires_an_explicit_yes_and_keeps_drives_by_default() {
+    use newt_policy::HumanQuestionOutcome::{
+        Answer, Cancelled, InputClosed, InputFailed, Unavailable,
+    };
+    for missing in [false, true] {
+        for (answer, open) in [
+            (Answer("yes".into()), true),
+            (Answer("no".into()), false),
+            (Answer(String::new()), false),
+            (Cancelled, false),
+            (InputClosed, false),
+            (InputFailed, false),
+            (Unavailable, false),
+        ] {
+            let review = ocap_audit::offer_review(
+                &|interaction| {
+                    assert_eq!(interaction.default_choice().unwrap().id.as_str(), "no");
+                    answer.clone()
+                },
+                missing,
+            );
+            assert_eq!(review, open);
+        }
+    }
+}
+
+/// A real signed store grounds the suggestion and the under-lock recheck.
+/// A volume that comes back during review must keep its approval.
+#[cfg(unix)]
+#[test]
+fn missing_approval_review_distinguishes_twins_and_rechecks_before_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().canonicalize().unwrap().join("worktree");
+    let (_d, mut state, config) = fs_state(&format!(
+        "[[fs]]\npath = {target:?}\n\n[[fs]]\npath = {target:?}\nwrite = true\n"
+    ));
+    let file = approve_file(&config);
+    let original = std::fs::read_to_string(&file).unwrap();
+    let listed = rows(&state, &config);
+    let rw = row_with(&listed, "fs rw");
+    let ro = row_with(&listed, "fs ro");
+    assert!(rw.note(None).contains("path missing"), "{}", rw.note(None));
+    assert!(rw.note(None).contains("Keep"), "{}", rw.note(None));
+    assert!(!rw.note(None).contains("removed at once"));
+    assert!(rw.missing_write());
+    assert!(!ro.missing_write());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::create_dir(&target).unwrap();
+    assert!(!row_with(&rows(&state, &config), "fs rw").missing_write());
+    let err = remove_via(&mut state, &original, &rw, None, None).unwrap_err();
+    assert!(err.contains("no longer missing"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(state.live_approvals().len(), 2);
+    std::fs::remove_dir(target).unwrap();
+    assert_eq!(rows(&state, &config), listed);
+    remove(&mut state, &config, &rw);
+    assert_eq!(rows(&state, &config), vec![ro]);
+}
+
 /// #3684: the clause for the session's own authority
 /// is said only when no earlier predicate matched. `/srv/data` ro beside rw:
 /// the read is covered by the two durable predicates and by nothing else.
@@ -364,8 +425,11 @@ fn a_saved_grant_in_a_raw_spelling_answers_its_own_spelling() {
 #[cfg(unix)]
 #[test]
 fn the_screen_before_and_after_a_removal() {
-    let (_dir, mut state, config, _key) =
-        signed_state("[[exec]]\ntarget = \"jq\"\n\n[[fs]]\npath = \"/srv/data\"\nwrite = true\n");
+    let live = tempfile::tempdir().unwrap();
+    let target = live.path().canonicalize().unwrap();
+    let (_dir, mut state, config, _key) = signed_state(&format!(
+        "[[exec]]\ntarget = \"jq\"\n\n[[fs]]\npath = {target:?}\nwrite = true\n"
+    ));
     state
         .session_grants
         .insert((DenialKind::Net, "example.org".into()));
@@ -377,7 +441,10 @@ fn the_screen_before_and_after_a_removal() {
     assert_eq!(before.len(), after.len() + 1);
     // The notes the plain listing exists to say.
     assert!(
-        before.contains(&"durable  fs rw    /srv/data   [removed at once]".to_owned()),
+        before.contains(&format!(
+            "durable  fs rw    {}   [removed at once]",
+            target.display()
+        )),
         "{before:?}"
     );
     assert!(

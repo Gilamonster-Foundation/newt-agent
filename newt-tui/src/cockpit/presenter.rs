@@ -111,6 +111,10 @@ struct WrapFence<W = File> {
 #[derive(Default)]
 struct FenceState {
     wrap_off: AtomicBool,
+    /// The reader may have borrowed the primary scrollbar column. Keep
+    /// autowrap on through the first paint, across every cloned writer,
+    /// so a host reflow cannot truncate earlier lines in scrollback.
+    reflowing: AtomicBool,
     /// A lent-out modal or panel is writing; keep autowrap off until released.
     held: AtomicBool,
     /// An open frame (#3011): every clone's bytes collect here and reach the
@@ -197,7 +201,9 @@ impl WrapFence {
 
 impl<W: Write> Write for WrapFence<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.turn_off()?;
+        if !self.state.reflowing.load(Ordering::Relaxed) {
+            self.turn_off()?;
+        }
         if self.frame().is_some() {
             self.emit(buf)?;
             return Ok(buf.len());
@@ -354,6 +360,7 @@ struct Screen<W: Write = File> {
     /// Rows that have left the front of `tail`: `tail[i]` is row `tail_base + i` of
     /// every row this screen has inserted.
     tail_base: u64,
+    pending_view: Option<PendingView>,
     /// Spill excerpts unfolded on the screen; see `presenter_folds.rs`.
     #[cfg(feature = "live-spill")]
     open: Vec<folds_on_screen::OpenFold>,
@@ -899,7 +906,12 @@ impl<W: Write> Screen<W> {
         // got shorter) and its reflow grew it upward, as tmux and libghostty-vt both do. The
         // erase and the new block start at its top; putting the block back at the old top left
         // the lifted rows blank above the prompt (#3041).
-        let measured_top = measured_top.zip(self.caret_frame).and_then(|(top, frame)| {
+        let measured_top = measured_top.and_then(|top| {
+            // A parked primary has no painted editor to reflow. Its cursor
+            // already marks the first free row below the transcript.
+            let Some(frame) = self.caret_frame else {
+                return Some(top);
+            };
             let row = usize::from(frame.y.saturating_sub(frame.top)).min(self.painted_widths.len());
             let own = caret_row_wrap(
                 frame.x,
@@ -922,7 +934,10 @@ impl<W: Write> Screen<W> {
                 .saturating_sub(painted.saturating_add(growth(&self.painted_widths)))
         });
         let mut buf = Vec::new();
-        if self.banner.height() > 0 || self.padding > 0 {
+        // Before the first prompt the reader parked the entire header and
+        // spacer. Anything above the restored cursor came from scrollback.
+        let pulled = self.anchor_footer && self.top == 0 && old_top > 0;
+        if self.banner.height() > 0 || self.padding > 0 || pulled {
             erase_block(&mut buf, old_top, rows.max(1))?;
             self.detach_resized_banner(&mut buf, cols.max(1), rows.max(1), old_top)?;
         }
@@ -1473,6 +1488,14 @@ fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
     held
 }
 
+/// A local reader takes stdin only after the event dispatcher releases it.
+#[derive(Debug, PartialEq, Eq)]
+enum PendingView {
+    Agent(u64),
+    #[cfg(feature = "live-spill")]
+    Spill(String),
+}
+
 /// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
@@ -1511,11 +1534,6 @@ pub(crate) struct Presenter {
     /// True only while a blocking window owns the keyboard. The editor draft
     /// stays mounted in memory and takes no keys until the window closes.
     chat_inactive: bool,
-    /// #3334: a sub-agent whose log the operator asked to see. Opened by
-    /// `poll_keys` once it has released stdin, never from inside the key
-    /// dispatch that asked: the view reads keys itself, and reading them
-    /// while the dispatcher still owns stdin deadlocks.
-    pending_agent_view: Option<u64>,
     /// #3569: whether the prompt is `main`'s or a durable sub-agent's.
     switch: crate::flock_view::Switch,
     dirty: bool,
@@ -1692,6 +1710,7 @@ impl Presenter {
             painted_widths: Vec::new(),
             tail: VecDeque::new(),
             tail_base: 0,
+            pending_view: None,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
             #[cfg(feature = "live-spill")]
@@ -1728,7 +1747,6 @@ impl Presenter {
             was_suspended: false,
             serving_command: false,
             chat_inactive: false,
-            pending_agent_view: None,
             switch: crate::flock_view::Switch::default(),
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
@@ -2332,12 +2350,17 @@ impl Presenter {
                 continue;
             }
             self.on_event(evt)?;
+            if self.screen.pending_view.is_some() {
+                break;
+            }
         }
-        // #3334: a view the keys above asked for opens only now, with the
-        // watcher token released, for the reason F4 releases it above.
+        // #3334: a viewer would deadlock if the dispatcher still held stdin.
         drop(input);
-        if let Some(id) = self.pending_agent_view.take() {
-            self.view_agent(id)?;
+        match self.screen.pending_view.take() {
+            Some(PendingView::Agent(id)) => self.view_agent(id)?,
+            #[cfg(feature = "live-spill")]
+            Some(PendingView::Spill(handle)) => self.view_spill(&handle)?,
+            None => {}
         }
         Ok(())
     }
@@ -2900,14 +2923,14 @@ impl Presenter {
                 roster.stop_all();
             }
             // Only noted here. `poll_keys` opens it after it lets go of stdin.
-            ListAction::View(id) => self.pending_agent_view = Some(id),
+            ListAction::View(id) => self.screen.pending_view = Some(PendingView::Agent(id)),
             // #3569: a durable sub-agent takes the prompt; `main` runs on.
             ListAction::SwitchIn(id) => {
                 let rows = self.switch.switch_in(&roster, id);
                 if rows.is_empty() {
                     // The list is a frame old: a member that ended since is
                     // viewed rather than switched into.
-                    self.pending_agent_view = Some(id);
+                    self.screen.pending_view = Some(PendingView::Agent(id));
                 }
                 self.show_rows(rows)?;
             }
@@ -2936,6 +2959,18 @@ impl Presenter {
         let Some(row) = roster.row(id) else {
             return Ok(());
         };
+        self.view_held(|output| {
+            crate::transcript_pager::run_lines_view(
+                &row.role,
+                CLOCK_TICK,
+                |width| crate::agent_list::view(&roster, id, width),
+                output,
+            )
+        })
+    }
+
+    /// Lend the terminal to a local viewer while retaining incoming output.
+    fn view_held(&mut self, show: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
         let output = self.screen.tty.try_clone()?;
         let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
         // The session goes on printing while the view is open: a run's line
@@ -2956,12 +2991,7 @@ impl Presenter {
                 let _stop = crate::RestoreOnDrop {
                     restore: || stop.store(true, Ordering::Release),
                 };
-                crate::transcript_pager::run_lines_view(
-                    &row.role,
-                    CLOCK_TICK,
-                    |width| crate::agent_list::view(&roster, id, width),
-                    output,
-                )
+                show(output)
             };
             let held = hold.and_then(|hold| hold.join().ok()).unwrap_or_default();
             (result, held)
@@ -3182,6 +3212,9 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        if let Some(cols) = self.screen.primary_growth() {
+            self.resize_to(cols, self.screen.rows, Some(self.screen.top))?;
+        }
         // Show settled reports and plans even if no more PTY bytes arrive.
         #[cfg(feature = "live-spill")]
         if self.session.as_ref().is_some_and(Session::transcript_ready) {
@@ -3580,6 +3613,7 @@ mod tests {
             painted_widths: widths.to_vec(),
             tail: VecDeque::new(),
             tail_base: 0,
+            pending_view: None,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
             #[cfg(feature = "live-spill")]
@@ -4718,6 +4752,27 @@ mod tests {
         fence.flush().unwrap();
         fence.flush().unwrap();
         assert_eq!(fence.file, b"\x1b[?7lab\x1b[?7h");
+    }
+
+    /// A host returning its scrollbar can resize the primary in the middle
+    /// of this frame. Disabling wrap at that moment clips native history.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn primary_repaint_preserves_reflow_until_the_width_is_confirmed() {
+        let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+        s.anchor_footer = true;
+        s.tty.state.reflowing.store(true, Ordering::Relaxed);
+        let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "");
+        let before = log.text().len();
+        s.draw(&editor, test_chrome(), false, None).unwrap();
+        let frame = log.text();
+        assert!(
+            !frame[before..].contains("\x1b[?7l"),
+            "wrap went off during reflow"
+        );
+        s.tty.state.reflowing.store(false, Ordering::Relaxed);
+        s.draw(&editor, test_chrome(), false, None).unwrap();
+        assert!(log.text()[frame.len()..].contains("\x1b[?7l"));
     }
 
     /// #3011: a frame's writes and flushes, from any clone, reach the terminal

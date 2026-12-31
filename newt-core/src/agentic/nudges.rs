@@ -1,5 +1,6 @@
 //! Turn nudges, recovery messages and final replies after the tool budget runs out.
 
+use super::responses_loop::dispatch_with_decoder;
 use super::*;
 
 /// Max "you ended while a plan still has open steps" nudges per turn. This is
