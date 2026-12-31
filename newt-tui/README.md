@@ -353,7 +353,8 @@ on the build lane your own builds use, without network. A step that lands
 writes where it landed under that step in the plan; the planner is given a turn
 only when a step is blocked, and a plan it submits then asks for approval
 again. A run you approve after one stopped continues it from the last commit
-that run landed.
+that run landed. The planner can read the setting and ask you to change it with
+its `shepherd_mode` tool; nothing changes unless you answer yes.
 
 For a plan with an explicit file list, check that list and the exact
 commands before approving. F7 and Right show the running command.

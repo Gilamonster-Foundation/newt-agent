@@ -126,45 +126,7 @@ pub(super) fn execute_propose_config_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A gate whose operator gives one scripted outcome to `ask_choice`.
-    struct ChoiceGate {
-        outcome: HumanQuestionOutcome,
-        asked: Vec<(String, Vec<&'static str>)>,
-    }
-
-    impl PermissionGate for ChoiceGate {
-        fn ask_dependency_fetch(
-            &mut self,
-            _prepared: &newt_policy::caveats::Caveats,
-            _request: &newt_policy::permissions::PermissionRequest,
-        ) -> newt_policy::permissions::PermissionDecision {
-            newt_policy::permissions::PermissionDecision::Deny
-        }
-        fn ask(
-            &mut self,
-            _: &[newt_policy::permissions::PermissionRequest],
-        ) -> newt_policy::permissions::PermissionDecision {
-            newt_policy::permissions::PermissionDecision::Deny
-        }
-        fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
-            panic!("a config edit is a choice, not free text")
-        }
-        fn ask_choice(&mut self, question: &str, options: &[ChoiceSpec]) -> HumanQuestionOutcome {
-            self.asked.push((
-                question.to_string(),
-                options.iter().map(|option| option.id).collect(),
-            ));
-            self.outcome.clone()
-        }
-    }
-
-    fn gate(outcome: HumanQuestionOutcome) -> ChoiceGate {
-        ChoiceGate {
-            outcome,
-            asked: Vec::new(),
-        }
-    }
+    use crate::agentic::plan_mode::tests::operator as gate;
 
     const ORIGINAL: &str =
         "# mine\napi_secret_note = \"s3cret\"\n[shell]\nenv_passthrough = [\"PATH\"]\n";

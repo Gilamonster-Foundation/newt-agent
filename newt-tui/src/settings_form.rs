@@ -1677,11 +1677,20 @@ pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
 /// `/flock shepherd on|off` (#3370) and the `/psyche` panel's toggle: the session
 /// override the next plan approval reads, recorded like any other setting.
 pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting, via: &str) -> String {
-    recorded_values("shepherding", shepherding().as_str().into(), via, || {
+    record_shepherding(shepherding(), to, via).map_or_else(|never| never, |(message, _)| message)
+}
+
+/// Record the setting the operator was shown, including when the planner
+/// proposed the change using the configuration accepted for this turn.
+pub(crate) fn record_shepherding(
+    from: newt_core::config::ShepherdSetting,
+    to: newt_core::config::ShepherdSetting,
+    via: &str,
+) -> Result<(String, Option<SettingChange>), String> {
+    recorded_values("shepherding", from.as_str().into(), via, || {
         newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, to.as_str());
         Ok((format!("shepherding → {to}"), to.as_str().into()))
     })
-    .map_or_else(|never| never, |(message, _)| message)
 }
 
 /// The runtime write for cognition, and the posture mark that must accompany

@@ -84,6 +84,7 @@ fn is_workspace_inert_tool(name: &str) -> bool {
             | "select_operating_mode"
             | "enter_plan_mode"
             | "exit_plan_mode"
+            | "shepherd_mode"
     ) || tools::is_context_remaining_call(name)
 }
 

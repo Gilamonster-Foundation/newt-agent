@@ -339,6 +339,15 @@ impl Session<'_> {
                 .conversation_mode_states
                 .plan
                 .set_implementing_approved(implements_approved_plan(&model_input_origin));
+            self.preferences
+                .conversation_mode_states
+                .plan
+                .start_shepherd_turn(
+                    self.members
+                        .shepherd_host
+                        .as_ref()
+                        .map(|_| newt_core::config::ShepherdSetting::configured(&self.env.cfg)),
+                );
 
             // #1749: the deterministic detector says a decision MIGHT
             // exist; one bounded, tool-less side call says whether the

@@ -476,6 +476,8 @@ pub fn tool_allowed(disposition: PromptDisposition, name: &str) -> bool {
             // Human/model Plan mode is deliberately offline. Do not advertise
             // `web_fetch` when the matching plan caveat always denies network.
             (name != "web_fetch" && common_read_only_tool_allowed(name))
+                // The planner may ask, but only a human can change this setting.
+                || name == "shepherd_mode"
                 // `update_plan` changes only the harness-owned session ledger
                 // (and its derived audit artifact), never workspace or external
                 // state. `exit_plan_mode` removes only the model-entered
@@ -916,6 +918,11 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         name: "exit_plan_mode",
         definition: super::super::scheduled::exit_plan_mode_tool_definition,
         gate: Gate::PlanMode,
+    },
+    ToolSpec {
+        name: "shepherd_mode",
+        definition: super::super::plan_mode::shepherd_mode_tool_definition,
+        gate: Gate::ScheduledPlanMode,
     },
     ToolSpec {
         name: "devops_pane",
