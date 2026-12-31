@@ -868,6 +868,13 @@ struct PlanApprovalEffects {
 }
 
 impl PlanApprovalEffects {
+    /// #3674: the question ended and nothing follows from it: declined,
+    /// cancelled, unanswered, or closed before it could be asked. A plan sent
+    /// back to the planner, or about to be asked again, is still moving.
+    fn undecided(&self) -> bool {
+        !self.approved && !self.abandoned && self.queued.is_none() && self.shepherding.is_none()
+    }
+
     /// Apply a decision both at turn end and during immediate re-approval.
     fn apply_abandonment(
         &self,
@@ -886,6 +893,16 @@ impl PlanApprovalEffects {
             }
         }
         Ok(())
+    }
+}
+
+/// What the session announces when the human has the floor: plain waiting, or
+/// blocked on a plan nobody decided (#3674).
+fn floor_event(plan: &PlanModeState) -> newt_core::lifecycle::LifecycleEvent {
+    if plan.is_undecided() {
+        newt_core::lifecycle::LifecycleEvent::AwaitingDecision
+    } else {
+        newt_core::lifecycle::LifecycleEvent::Waiting
     }
 }
 
@@ -958,6 +975,25 @@ struct PlanApprovalRequest<'a> {
 /// on cancellation. Only an approval may consume a continuation or queue
 /// work, and an approved flock takes the snapshot shown before the question.
 fn finish_plan_approval(
+    gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
+    request: PlanApprovalRequest<'_>,
+    route: PlanApprovalRoute,
+    prepare_checkout: impl FnOnce() -> Result<crate::shepherd_run::ApprovedCheckout, String>,
+    acting_caveats: impl FnOnce() -> newt_core::Caveats,
+) -> (
+    PlanApprovalEffects,
+    Option<crate::shepherd_run::ShepherdStart>,
+) {
+    let states = request.states;
+    let (effects, start) =
+        decide_plan_approval(gate, request, route, prepare_checkout, acting_caveats);
+    // #3674: every way the question can end passes here.
+    states.plan.set_undecided(effects.undecided());
+    (effects, start)
+}
+
+/// [`finish_plan_approval`] before its outcome is recorded.
+fn decide_plan_approval(
     gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
     request: PlanApprovalRequest<'_>,
     route: PlanApprovalRoute,

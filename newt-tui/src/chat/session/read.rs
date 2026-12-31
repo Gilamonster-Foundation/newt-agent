@@ -126,12 +126,20 @@ impl Session<'_> {
                 let degraded = crate::tab_switch::degraded_turn_refusal(
                     self.history.tabs.active().pin_degraded.as_ref(),
                 )
-                .is_some()
-                    || self.backend.choice.unserved.is_some();
+                .is_some();
+                // #3503: no server lists the configured model.
+                // #3674: under an undecided plan the task could only read.
+                let hold = degraded
+                    || self.backend.choice.unserved.is_some()
+                    || self
+                        .preferences
+                        .conversation_mode_states
+                        .plan
+                        .is_undecided();
                 self.history.conversation_store.as_ref().map(|s| {
                     self.members
                         .flock_gate
-                        .poll(s, &self.history.active_conversation_id, degraded)
+                        .poll(s, &self.history.active_conversation_id, hold)
                 })
             })
             .flatten()
@@ -259,8 +267,9 @@ impl Session<'_> {
                     parent: pending.parent.clone(),
                 },
             );
-            // The human has the floor: not "blocked", just waiting.
-            newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Waiting);
+            newt_core::lifecycle::emit(floor_event(
+                &self.preferences.conversation_mode_states.plan,
+            ));
             // #2524 item 7: while a clarification is pending, the very next
             // read IS the operator's answer to it — route through the
             // composed surface method so RichTUI can draw it inside modal

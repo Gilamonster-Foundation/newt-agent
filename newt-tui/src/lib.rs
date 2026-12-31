@@ -1477,6 +1477,9 @@ struct PlanModeState {
     /// approval seeded, so the executor must not ask about that plan again.
     /// Set at prompt comprehension from the input's origin, every turn.
     implementing_approved: std::sync::atomic::AtomicBool,
+    /// #3674: the last plan question ended without a decision. The session
+    /// reports itself blocked and takes no flock task until one is made.
+    undecided: std::sync::atomic::AtomicBool,
     /// #3440: what `shepherd_mode` works from. Replaced at the start of every
     /// turn, beside `implementing_approved`.
     shepherd: std::sync::Mutex<ShepherdTurn>,
@@ -1503,6 +1506,24 @@ impl PlanModeState {
 
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn is_undecided(&self) -> bool {
+        self.undecided.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn set_undecided(&self, undecided: bool) {
+        self.undecided
+            .store(undecided, std::sync::atomic::Ordering::Release);
+    }
+
+    /// A turn is starting. One that may act is new work the operator chose
+    /// over the undecided plan. Any other leaves the decision owed: a carried
+    /// clamp has already narrowed the turn to Plan by now.
+    fn begin_turn(&self, disposition: newt_core::agentic::PromptDisposition) {
+        if disposition == newt_core::agentic::PromptDisposition::Act {
+            self.set_undecided(false);
+        }
     }
 
     fn set_implementing_approved(&self, seeded_by_approval: bool) {
@@ -1547,6 +1568,7 @@ impl PlanModeState {
             .store(false, std::sync::atomic::Ordering::Release);
         self.implementing_approved
             .store(false, std::sync::atomic::Ordering::Release);
+        self.set_undecided(false);
     }
 }
 

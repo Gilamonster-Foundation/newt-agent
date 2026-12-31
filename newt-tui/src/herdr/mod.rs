@@ -338,6 +338,11 @@ impl Adapter {
                 LifecycleEvent::Waiting | LifecycleEvent::TurnCompleted => {
                     inner.machine.set((PaneAgentState::Idle, None));
                 }
+                LifecycleEvent::AwaitingDecision => {
+                    inner
+                        .machine
+                        .set((PaneAgentState::Blocked, Some("plan not approved".into())));
+                }
                 LifecycleEvent::TurnStarted => {
                     inner.machine.set((PaneAgentState::Working, None));
                 }
@@ -922,6 +927,26 @@ mod tests {
             ],
             "tool activity and turn outcome ride along as status tokens"
         );
+    }
+
+    // #3674: a declined plan leaves the session at its prompt but blocked, and
+    // the next turn's own state replaces it.
+    #[test]
+    fn an_undecided_plan_reports_blocked_until_the_next_turn() {
+        let sink = FakeSink::new();
+        let (adapter, mut reporter) = harness(sink.clone());
+        for event in [
+            LifecycleEvent::TurnCompleted,
+            LifecycleEvent::AwaitingDecision,
+            LifecycleEvent::TurnStarted,
+            LifecycleEvent::Waiting,
+        ] {
+            adapter.on_bare(None, event);
+            assert!(eventually(|| worker_is_idle(&reporter.inner)));
+        }
+        reporter.shutdown();
+        assert_eq!(sink.states(), ["idle", "blocked", "working", "idle"]);
+        assert_eq!(sink.messages()[1].as_deref(), Some("plan not approved"));
     }
 
     // Req #7: `/commands`, `!shell`, help, and `exit` are NOT model turns.
