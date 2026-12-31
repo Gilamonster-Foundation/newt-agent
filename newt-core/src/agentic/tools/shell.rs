@@ -1477,6 +1477,13 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
     } else {
         engine
     };
+    let mut bindings = crate::launch_authority::LaunchFsBindings::current();
+    bindings.retain(caveats);
+    let dispatch_caveats = if command_broker.is_some() {
+        bindings.for_broker_spawn(dispatch_caveats)
+    } else {
+        bindings.for_spawn(dispatch_caveats)
+    };
     let registry = bridle_registry(
         engine,
         policy,
@@ -1486,9 +1493,7 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
         execution_lease.clone(),
         command_broker,
     );
-    let mut bindings = crate::launch_authority::LaunchFsBindings::current();
-    bindings.retain(caveats);
-    let grant = registry.mint_grant(bindings.for_spawn(dispatch_caveats));
+    let grant = registry.mint_grant(dispatch_caveats);
     // The selected budget is engine configuration, not an extra model field in
     // Brush/Host's private shell schema. SafeSubset uses the same configured default.
     if let Some(args) = args.as_object_mut() {

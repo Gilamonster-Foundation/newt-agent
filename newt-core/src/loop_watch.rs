@@ -195,6 +195,35 @@ pub struct RepeatedFailureWatch {
 }
 
 impl RepeatedFailureWatch {
+    /// A second typed shell denial for the same call in the current window.
+    /// Only a fresh denial triggers review. Once the command actually runs,
+    /// even a nonzero exit clears its streak. Cached results do not count.
+    pub fn repeated_denial(&self) -> bool {
+        let mut denied = std::collections::BTreeMap::new();
+        for event in self
+            .window
+            .iter()
+            .flatten()
+            .filter(|event| !event.from_cache)
+        {
+            let key = (&event.tool, &event.args_digest);
+            if !event.ok && event.execution == Some(crate::ExecOutcome::Denied) {
+                *denied.entry(key).or_insert(0) += 1;
+            } else {
+                denied.remove(&key);
+            }
+        }
+        self.window.last().is_some_and(|turn| {
+            turn.iter().any(|event| {
+                !event.from_cache
+                    && event.execution == Some(crate::ExecOutcome::Denied)
+                    && denied
+                        .get(&(&event.tool, &event.args_digest))
+                        .is_some_and(|n| *n >= 2)
+            })
+        })
+    }
+
     /// Record one completed turn's events; `Some` the first time a digest
     /// crosses the threshold.
     pub fn observe_turn(&mut self, events: &[ToolEvent]) -> Option<RepeatedFailure> {
@@ -297,6 +326,47 @@ mod loop_watch_tests {
     }
 
     // ---- #1946: cross-run repeated failure ------------------------------
+
+    #[test]
+    fn repeated_denial_is_typed_recent_and_cleared_by_success() {
+        let mut watch = RepeatedFailureWatch::default();
+        let fail = ev("run_command", "one", false, 50);
+        let denied = ToolEvent {
+            execution: Some(crate::ExecOutcome::Denied),
+            ..fail.clone()
+        };
+        let other = ToolEvent {
+            args_digest: "two".into(),
+            ..denied.clone()
+        };
+        let success = ev("run_command", "one", true, 10);
+        watch.observe_turn(&[fail.clone(), fail, other, denied.clone()]);
+        assert!(!watch.repeated_denial());
+        watch.observe_turn(&[success.clone(), denied.clone()]);
+        assert!(!watch.repeated_denial());
+        watch.observe_turn(std::slice::from_ref(&denied));
+        assert!(watch.repeated_denial());
+        watch.observe_turn(&[]);
+        assert!(!watch.repeated_denial());
+        watch.observe_turn(&[denied.clone(), success]);
+        assert!(!watch.repeated_denial());
+        // An approved retry can run and still fail, e.g. on a syntax error.
+        // The permission problem no longer holds in that case.
+        let ran = ToolEvent {
+            execution: Some(crate::ExecOutcome::Failed),
+            ..denied.clone()
+        };
+        watch.observe_turn(&[denied.clone(), denied.clone(), ran]);
+        assert!(!watch.repeated_denial());
+        let cached = ToolEvent {
+            from_cache: true,
+            ..denied.clone()
+        };
+        watch.observe_turn(&[denied.clone(), cached]);
+        assert!(!watch.repeated_denial());
+        watch.observe_turn(&[denied.clone(), denied]);
+        assert!(watch.repeated_denial());
+    }
 
     /// The planted thrash pattern: one digest failing across successive runs,
     /// each failure actually executed.
