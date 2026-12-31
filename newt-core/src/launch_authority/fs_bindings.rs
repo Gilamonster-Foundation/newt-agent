@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use newt_policy::caveats::{canonical_grant_root, Caveats, Scope};
 
@@ -11,6 +15,7 @@ type Targets = BTreeMap<String, String>;
 pub struct LaunchFsBindings {
     read: Targets,
     write: Targets,
+    missing_write: Arc<AtomicBool>,
 }
 
 tokio::task_local! {
@@ -40,7 +45,11 @@ impl LaunchFsBindings {
         let read = resolve(&launch.fs_read, &Targets::new());
         let mut write = resolve(&launch.fs_write, &read);
         write.retain(|name, target| name != target);
-        Self { read, write }
+        Self {
+            read,
+            write,
+            ..Self::default()
+        }
     }
 
     /// Forget a launch root when the session drops it. A later approval for
@@ -119,11 +128,78 @@ impl LaunchFsBindings {
         Self::project(&mut effective.fs_write, &self.write);
         effective
     }
+
+    /// The native broker must check every granted write against its helpers.
+    /// Withhold vanished names before minting the worker grant. Never skip
+    /// the overlap check on a write the worker can actually make.
+    #[cfg(any(feature = "confine", test))]
+    pub(crate) fn for_broker_spawn(&self, effective: Caveats) -> Caveats {
+        let mut grant = self.for_spawn(effective);
+        if let Scope::Only(roots) = &mut grant.fs_write {
+            let before = roots.len();
+            roots.retain(|path| !crate::ocap_store::missing_fs_target(path));
+            if roots.len() < before {
+                self.missing_write.store(true, Ordering::Relaxed);
+            }
+        }
+        grant
+    }
+
+    /// Whether a broker launch in this session withheld a missing write
+    /// since the last check. Informational only, never a grant decision.
+    pub fn take_missing_write(&self) -> bool {
+        self.missing_write.swap(false, Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ground broker preflight against real disappearing and returning paths.
+    /// On Unix a dangling link and an invalid path must still reach validation.
+    #[test]
+    fn broker_withholds_only_absent_writes_and_can_report_the_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dunce::canonicalize(dir.path()).unwrap();
+        let gone = live.join("gone");
+        let present = live.join("present");
+        std::fs::create_dir(&present).unwrap();
+        let file = live.join("file");
+        std::fs::write(&file, "").unwrap();
+        let named = |p: &std::path::Path| p.to_str().unwrap().to_owned();
+        let kept = [
+            named(&present),
+            named(&file),
+            #[cfg(unix)]
+            {
+                let link = live.join("link");
+                std::os::unix::fs::symlink(&gone, &link).unwrap();
+                named(&link)
+            },
+            #[cfg(unix)]
+            named(&file.join("not-a-directory")),
+        ];
+        let roots = Scope::only(kept.iter().cloned().chain([named(&gone)]));
+        let grant = Caveats {
+            fs_read: roots.clone(),
+            fs_write: roots,
+            ..Caveats::top()
+        };
+        let bindings = LaunchFsBindings::default();
+        assert_eq!(bindings.for_spawn(grant.clone()), grant);
+        let mut expected = grant.clone();
+        expected.fs_write = Scope::only(kept);
+        let actual =
+            bindings.scope_sync(|| LaunchFsBindings::current().for_broker_spawn(grant.clone()));
+        assert_eq!(actual, expected);
+        assert!(bindings.take_missing_write());
+        assert!(!bindings.take_missing_write());
+        std::fs::create_dir(gone).unwrap();
+        assert_eq!(bindings.for_broker_spawn(grant.clone()), grant);
+        assert!(!bindings.take_missing_write());
+        assert_eq!(bindings.for_broker_spawn(Caveats::top()), Caveats::top());
+    }
 
     /// Ground the missing-name fallback in a root created after the grant.
     #[test]

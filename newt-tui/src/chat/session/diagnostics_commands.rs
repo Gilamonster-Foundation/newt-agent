@@ -17,6 +17,92 @@ fn switch_docking(
 }
 
 impl Session<'_> {
+    /// Offer one local review after a completed turn. The model cannot
+    /// choose a row, accept a removal, or retry a failed operation here.
+    #[cfg(feature = "rich-tui")]
+    pub(super) fn offer_access_review(&mut self, local: bool) {
+        let skipped = self.permissions.cap.fs_bindings.take_missing_write();
+        let state = &mut self.permissions.permission_state;
+        if !local
+            || !self.ui.interactive
+            || !self.ui.surface_is_rich
+            || !self.permissions.prompt_permissions_enabled
+            || state.web_store.is_some()
+        {
+            return;
+        }
+        let missing = skipped
+            && !state.missing_review_offered
+            && newt_core::ocap_store_remove::removal_unavailable_reason().is_none()
+            && crate::ocap_audit::listing(state)
+                .0
+                .iter()
+                .any(crate::ocap_audit::AuditRow::missing_write);
+        if missing {
+            state.missing_review_offered = true;
+        } else if !state.denial_review_offered && self.plans.repeated_failures.repeated_denial() {
+            state.denial_review_offered = true;
+        } else {
+            return;
+        }
+        if !crate::ocap_audit::offer_review(self.ui.ask_surface, missing) {
+            return;
+        }
+        if missing {
+            self.audit_approvals(true);
+        } else {
+            for line in crate::permissions_command_lines(
+                state,
+                self.permissions.prompt_permissions_enabled,
+                self.permissions.permission_log_path.as_deref(),
+                newt_policy::posture::active_posture().as_ref(),
+            ) {
+                print_newt(&line, self.ui.color, self.ui.verbose);
+            }
+            print_newt("Use /ocap audit to review saved approvals or newt doctor to inspect missing paths.", self.ui.color, self.ui.verbose);
+        }
+    }
+
+    fn audit_approvals(&mut self, missing_only: bool) {
+        #[cfg(not(feature = "rich-tui"))]
+        let _ = missing_only;
+        let holders = crate::ocap_audit::holders(
+            self.tools.mcp.has_stdio_server(),
+            self.members
+                .flock
+                .as_ref()
+                .is_some_and(|f| !f.list().is_empty()),
+        );
+        #[cfg(feature = "rich-tui")]
+        let lines = crate::ocap_audit::lines(
+            &mut self.permissions.permission_state,
+            &crate::ocap_audit::Journal {
+                path: self.permissions.permission_log_path.as_deref(),
+                conversation: &self.history.active_conversation_id,
+            },
+            &crate::ocap_audit::Session {
+                holders,
+                base: self.permissions.cap.caveats(),
+                ceiling: self.permissions.cap.delegation().map(|d| d.caveats()),
+                saved: crate::ocap_audit::SavedStore {
+                    config: self.permissions.permission_config_path.as_deref(),
+                    key: self.permissions.key_path.as_deref(),
+                    workspace: std::path::Path::new(self.env.workspace),
+                },
+            },
+            self.ui.interactive,
+            missing_only,
+            self.ui.ask_surface,
+            |height| self.ui.surface.open_panel(PanelMode::Inline(height)),
+        );
+        #[cfg(not(feature = "rich-tui"))]
+        let lines = crate::ocap_audit::lines(&self.permissions.permission_state, holders.as_ref());
+        for line in lines {
+            print_newt(&line, self.ui.color, self.ui.verbose);
+        }
+        println!();
+    }
+
     pub(super) fn diagnostics(&mut self, command: Command<'_>) -> CommandResult {
         if command.body == "doctor" {
             if self.backend.inf_kind != newt_core::BackendKind::Openai
@@ -256,43 +342,7 @@ impl Session<'_> {
             let save = match crate::parse_ocap_command(command.body) {
                 Some(crate::OcapCommand::Propose { save }) => save,
                 Some(crate::OcapCommand::Audit) => {
-                    let holders = crate::ocap_audit::holders(
-                        self.tools.mcp.has_stdio_server(),
-                        self.members
-                            .flock
-                            .as_ref()
-                            .is_some_and(|f| !f.list().is_empty()),
-                    );
-                    #[cfg(feature = "rich-tui")]
-                    let lines = crate::ocap_audit::lines(
-                        &mut self.permissions.permission_state,
-                        &crate::ocap_audit::Journal {
-                            path: self.permissions.permission_log_path.as_deref(),
-                            conversation: &self.history.active_conversation_id,
-                        },
-                        &crate::ocap_audit::Session {
-                            holders,
-                            base: self.permissions.cap.caveats(),
-                            ceiling: self.permissions.cap.delegation().map(|d| d.caveats()),
-                            saved: crate::ocap_audit::SavedStore {
-                                config: self.permissions.permission_config_path.as_deref(),
-                                key: self.permissions.key_path.as_deref(),
-                                workspace: std::path::Path::new(self.env.workspace),
-                            },
-                        },
-                        self.ui.interactive,
-                        self.ui.ask_surface,
-                        |height| self.ui.surface.open_panel(PanelMode::Inline(height)),
-                    );
-                    #[cfg(not(feature = "rich-tui"))]
-                    let lines = crate::ocap_audit::lines(
-                        &self.permissions.permission_state,
-                        holders.as_ref(),
-                    );
-                    for line in lines {
-                        print_newt(&line, self.ui.color, self.ui.verbose);
-                    }
-                    println!();
+                    self.audit_approvals(false);
                     return Ok(Some(Step::Prompt));
                 }
                 None => {
