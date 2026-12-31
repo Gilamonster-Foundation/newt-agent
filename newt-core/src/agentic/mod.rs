@@ -293,8 +293,7 @@ pub use display::{
 };
 pub use driver::{
     DrivenTurn, HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, SharedMcp, TurnDriver,
-    TurnDriverConfig,
-    TurnDriverError, TurnOutcome, TurnStatus,
+    TurnDriverConfig, TurnDriverError, TurnOutcome, TurnStatus,
 };
 pub use experiential::{
     experience_block, ExperienceStore, SessionExperienceStore, EXPERIENCE_TOP_K,
