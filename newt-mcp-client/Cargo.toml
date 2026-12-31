@@ -40,7 +40,7 @@ reqwest.workspace = true
 # scripts/relax_agent_stack_versions.py rewrite the version by regex.
 agent-bridle = { version = "=0.8.0", features = ["spawn-tokio", "os-sandbox"], optional = true }
 # The throwaway `Tool` used to mint the spawn `ToolContext` through the gate (`confine` only).
-async-trait = { workspace = true, optional = true }
+async-trait = { workspace = true }
 
 # The advisory stdio spawn closes the descriptors the parent left inheritable, as the
 # confined spawn does (#3160). newt-core depends on it already: no new package.
@@ -52,7 +52,7 @@ default = ["confine"]
 # The confinement layer (#3160): every use of agent-bridle in this crate. On by default.
 # `newt-core/confine` is newt-core's own, a no-op while newt-core is built with its
 # default features, which every dependent takes.
-confine = ["dep:agent-bridle", "dep:async-trait", "newt-core/confine"]
+confine = ["dep:agent-bridle", "newt-core/confine"]
 
 # What this test proves is the confined spawn.
 [[test]]

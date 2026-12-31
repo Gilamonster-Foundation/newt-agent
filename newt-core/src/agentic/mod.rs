@@ -292,8 +292,8 @@ pub use display::{
     Hidden, Recovery, ThinkingFold, NEWT_ORANGE_CT, REPLY_MARKER,
 };
 pub use driver::{
-    DrivenTurn, HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, TurnDriver, TurnDriverConfig,
-    TurnDriverError, TurnOutcome, TurnStatus,
+    DrivenTurn, HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, SharedMcp, TurnDriver,
+    TurnDriverConfig, TurnDriverError, TurnOutcome, TurnStatus,
 };
 pub use experiential::{
     experience_block, ExperienceStore, SessionExperienceStore, EXPERIENCE_TOP_K,

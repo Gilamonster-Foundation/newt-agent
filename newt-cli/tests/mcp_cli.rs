@@ -92,7 +92,7 @@ mod composed_private_mcp_uat {
     use super::*;
     use std::ffi::OsString;
 
-    use newt_core::agentic::{LeasedMcpCall, McpTools, PromptIntake};
+    use newt_core::agentic::PromptIntake;
     use newt_core::{ChatCtx, MemMessage, ToolEvent};
     use newt_mcp_client::McpToolset;
     use wiremock::matchers::{body_string_contains, header, method, path};
@@ -238,25 +238,6 @@ mod composed_private_mcp_uat {
     }
 
     /// The production client pool behind the core loop's dependency-cycle seam.
-    struct LiveImportedMcp {
-        toolset: McpToolset,
-    }
-
-    #[async_trait::async_trait]
-    impl McpTools for LiveImportedMcp {
-        fn handles(&self, name: &str) -> bool {
-            self.toolset.handles(name)
-        }
-
-        fn tool_defs(&self) -> Vec<serde_json::Value> {
-            self.toolset.tool_defs()
-        }
-
-        async fn call(&mut self, leased: &LeasedMcpCall<'_>) -> String {
-            self.toolset.call(leased.tool(), leased.args()).await
-        }
-    }
-
     async fn mount_review_mcp(server: &MockServer) {
         Mock::given(method("GET"))
             .and(path("/reviews/42"))
@@ -426,7 +407,7 @@ mod composed_private_mcp_uat {
             toolset.handles(REVIEW_TOOL),
             "hyphenated imported server is exposed under its canonical namespace"
         );
-        let mut mcp = LiveImportedMcp { toolset };
+        let mut mcp = toolset;
 
         let model = MockServer::start().await;
         Mock::given(method("POST"))

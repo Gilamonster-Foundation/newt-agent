@@ -62,8 +62,8 @@ use super::run_allowance::RunAllowance;
 use super::tools::exposure::member_brief::Brief;
 pub use super::tools::exposure::LoadoutReceipt;
 use super::{
-    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, NoMcp, PromptDisposition,
-    ScratchpadStore, SemanticIndex,
+    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, McpTools, NoMcp,
+    PromptDisposition, ScratchpadStore, SemanticIndex,
 };
 use crate::{BackendKind, CompactionTriggerPolicy, MemMessage, TokenUsage};
 
@@ -110,6 +110,22 @@ impl std::fmt::Debug for LiveHooks {
         // The sinks are not `Debug`; the derived `Debug` on
         // `TurnDriverConfig` still has to compile.
         f.debug_struct("LiveHooks").finish_non_exhaustive()
+    }
+}
+
+/// A live MCP pool shared across the turns of one driver.
+#[derive(Clone)]
+pub struct SharedMcp(pub Arc<tokio::sync::Mutex<Box<dyn McpTools>>>);
+
+impl SharedMcp {
+    pub fn new(mcp: Box<dyn McpTools>) -> Self {
+        Self(Arc::new(tokio::sync::Mutex::new(mcp)))
+    }
+}
+
+impl std::fmt::Debug for SharedMcp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedMcp")
     }
 }
 
@@ -233,6 +249,12 @@ pub struct TurnDriverConfig {
     pub run_allowance: Option<u32>,
     /// #2937: session-owned prompt-report capture sink. `None` disables capture.
     pub report_sink: Option<Arc<super::request_report::ReportSink>>,
+    /// A live MCP pool shared across the turns of one driver. `None` ⇒ the loop
+    /// advertises only the built-in tools; `Some` ⇒ the pool's tools are
+    /// advertised and, once granted, executable on every turn. Cloned per turn
+    /// (the `Arc` is cheap) and locked per dispatch, so it stays shared rather
+    /// than shared-once-per-turn.
+    pub mcp: Option<SharedMcp>,
     /// One-shot member's private recording, only when its operator opted in.
     pub recording: Option<super::context_history::ContextHistory>,
     /// #3370: who hears this turn's progress while it runs. `None`, the
@@ -299,6 +321,7 @@ impl TurnDriverConfig {
             overflow_retry: Default::default(),
             run_allowance: None,
             report_sink: None,
+            mcp: None,
             recording: None,
             live: None,
         }
@@ -973,9 +996,18 @@ async fn run_one_turn(
         reader_source: Some(&crate::commit_review::HostReaders),
     };
     let features = InstantiatedFeatures::of(&ctx);
-    // NoMcp: the cowork driver advertises only the built-in tools. A consumer
-    // that wants live MCP tools assembles its own ChatCtx.
-    let mut mcp = NoMcp;
+    // With no pool configured the driver still advertises only the built-in
+    // tools. A consumer that wants live MCP tools supplies `config.mcp`, and
+    // this borrow resolves to that pool instead.
+    let mut no_mcp = NoMcp;
+    let mut held;
+    let mcp: &mut dyn McpTools = match &config.mcp {
+        Some(shared) => {
+            held = shared.0.lock().await;
+            &mut **held
+        }
+        None => &mut no_mcp,
+    };
     // ONE dispatch owner. `chat_complete` routes openai-vs-ollama AND, for an
     // openai backend, responses-vs-chat from the captured typed API. The headless driver goes through the SAME entry the
     // interactive TUI does, so the wire-format decision lives in exactly one
@@ -983,7 +1015,7 @@ async fn run_one_turn(
     // branch that called `openai_chat_complete` directly, bypassing the
     // responses check — which is exactly why a responses-only model like
     // gpt-5.6-sol was mis-routed to /v1/chat/completions.)
-    let dispatch = config.fs_bindings.scope(chat_complete(ctx, &mut mcp)).await;
+    let dispatch = config.fs_bindings.scope(chat_complete(ctx, mcp)).await;
     let (attempts, attempt_lines) = {
         let ledger = attempt_ledger
             .lock()
@@ -2165,6 +2197,150 @@ mod tests {
         // The user message that started it survives for a clean retry.
         assert_eq!(driver.transcript().len(), 1);
         assert_eq!(driver.transcript()[0].content, "start a slow turn");
+    }
+
+    /// The driver advertises a configured MCP tool in the turn's first request,
+    /// even though no one calls it: headless MCP offers tools but never runs
+    /// them. A single fake tool named `noca__ping` carries the call counter.
+    #[tokio::test]
+    async fn driver_advertises_a_configured_mcp_tool() {
+        struct OneToolMcp {
+            name: &'static str,
+            result: &'static str,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl McpTools for OneToolMcp {
+            fn handles(&self, name: &str) -> bool {
+                name == self.name
+            }
+            fn tool_defs(&self) -> Vec<serde_json::Value> {
+                vec![serde_json::json!({
+                    "name": self.name,
+                    "description": "noca probe",
+                    "input_schema": { "type": "object" }
+                })]
+            }
+            async fn call(&mut self, _leased: &crate::agentic::LeasedMcpCall<'_>) -> String {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.result.to_string()
+            }
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mcp = SharedMcp::new(Box::new(OneToolMcp {
+            name: "noca__ping",
+            result: "pong",
+            calls: calls.clone(),
+        }));
+
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(mcp);
+        let mut driver = TurnDriver::new(config);
+        driver.submit("ping the noca server").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        let received = server.received_requests().await.expect("journal");
+        let first = String::from_utf8_lossy(&received[0].body);
+        assert!(
+            first.contains("noca__ping"),
+            "the advertised MCP tool is sent in the first request body: {first}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the tool is advertised but never run"
+        );
+    }
+
+    /// A headless run advertises the MCP tool, and when the model tries to call
+    /// it there is no permission gate to answer, so the call is denied and the
+    /// tool never runs: headless offers tools, never authorizes them.
+    #[tokio::test]
+    async fn headless_mcp_call_is_denied_without_a_gate() {
+        struct OneToolMcp {
+            name: &'static str,
+            result: &'static str,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl McpTools for OneToolMcp {
+            fn handles(&self, name: &str) -> bool {
+                name == self.name
+            }
+            fn tool_defs(&self) -> Vec<serde_json::Value> {
+                vec![serde_json::json!({
+                    "name": self.name,
+                    "description": "noca probe",
+                    "input_schema": { "type": "object" }
+                })]
+            }
+            async fn call(&mut self, _leased: &crate::agentic::LeasedMcpCall<'_>) -> String {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.result.to_string()
+            }
+        }
+        let server = MockServer::start().await;
+        // The first request is answered with a tool call to noca__ping.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "role": "assistant", "content": "", "tool_calls": [
+                    { "id": "c1", "type": "function", "function": {
+                        "name": "noca__ping", "arguments": "{}" } },
+                ] },
+                "done": true,
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        // Everything after is a plain answer, so the turn completes.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": { "content": "done" }
+            })))
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mcp = SharedMcp::new(Box::new(OneToolMcp {
+            name: "noca__ping",
+            result: "pong",
+            calls: calls.clone(),
+        }));
+
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(mcp);
+        let mut driver = TurnDriver::new(config);
+        driver.submit("run noca__ping").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the call is denied by the absence of a gate, never run"
+        );
+
+        let received = server.received_requests().await.expect("journal");
+        assert!(
+            received
+                .iter()
+                .any(|r| { String::from_utf8_lossy(&r.body).contains("requires OCAP permission") }),
+            "the model was shown the refusal text in a later request"
+        );
     }
 }
 

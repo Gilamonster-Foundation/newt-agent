@@ -245,6 +245,7 @@ async fn fire_solve(
         member_context: false,
         member_durable: false,
         member: false,
+        mcp: false,
     };
     crate::headless::run(args).await
 }
