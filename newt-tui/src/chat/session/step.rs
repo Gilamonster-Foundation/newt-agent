@@ -275,12 +275,7 @@ impl Session<'_> {
                 // the session runs now.
                 routes,
                 still_on: Box::new(move || {
-                    std::env::var(newt_core::config::SHEPHERD_ENV)
-                        .ok()
-                        .as_deref()
-                        .and_then(newt_core::config::ShepherdSetting::parse)
-                        .unwrap_or(configured)
-                        != newt_core::config::ShepherdSetting::Off
+                    configured.live() != newt_core::config::ShepherdSetting::Off
                 }),
             };
             let mut end = tokio::task::block_in_place(|| {

@@ -119,6 +119,25 @@ fn a_question_is_not_echoed_on_its_tool_call_line() {
     assert_eq!((name.as_str(), detail.as_str()), ("request_user_input", ""));
 }
 
+/// #3440: the tool-call line names the value the model asked for, so the
+/// operator sees what is being proposed before the question opens. The call
+/// changes a session setting and never the workspace.
+#[test]
+fn a_shepherd_mode_call_names_the_value_it_asks_for_and_is_no_workspace_change() {
+    let args = serde_json::json!({"set": "on"});
+    let (name, detail) = tool_presentation(
+        "shepherd_mode",
+        &args,
+        std::path::Path::new("ws"),
+        &newt_policy::caveats::Scope::All,
+    );
+    assert_eq!((name.as_str(), detail.as_str()), ("shepherd_mode", "on"));
+    assert!(!crate::agentic::may_change_workspace(
+        "shepherd_mode",
+        &args
+    ));
+}
+
 #[test]
 fn audit_preserves_whitespace_in_real_paths() {
     let ws = tempfile::TempDir::new().unwrap();

@@ -9,6 +9,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Added
+
+- The planner can read the shepherd setting and ask to change it for this
+  session (#3440). Only an explicit yes changes it. Use `/flock shepherd`
+  to inspect the result and `/flock shepherd off` to turn it off.
+
 ### Changed
 
 - `newt_core::{mcp, mcp_catalog, mcp_probe}` are gone, with no re-export. Import
@@ -25,6 +31,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - A Plan turn can now record and clear session notes with `state_set` and
   `state_clear`. The planner used to see only `state_get` even when the turn
   instructions asked it to save a decision (#3440).
+
+- A command addressed to another pane, host or person is no longer a required
+  check for this workspace (#3577).
 
 - `--backend-model` now takes precedence over the saved model in `settings.toml`
   when starting or resuming a conversation.

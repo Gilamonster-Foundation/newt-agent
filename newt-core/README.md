@@ -54,6 +54,12 @@ reminders show progress and step indexes as agent-maintained, advisory state.
 Step descriptions remain in the source plan rather than being repeated as host
 claims about tool availability or operator decisions.
 
+To customize publication advice for the parent agent, put the reminder in
+`guidance/publication.md` under `$NEWT_CONFIG_DIR` (default `~/.newt`).
+Remove the file to restore the built-in advice. Blank or unreadable files
+also use the default. Members keep their assigned brief. This setting
+changes reminder text and grants no permission to publish.
+
 Recovered capability claims are historical context, not current observations.
 Explicit claims of freshly completed toolchain probes or CI attempts receive one
 bounded correction when this turn has no returned execution attempt. The correction

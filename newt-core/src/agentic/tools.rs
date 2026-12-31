@@ -3199,6 +3199,7 @@ fn tool_call_detail(name: &str, args: &serde_json::Value, workspace: &std::path:
         "request_permissions" => string("capability", ""),
         "propose_config_edit" => string("key", ""),
         "select_operating_mode" => string("mode", ""),
+        "shepherd_mode" => string("set", ""),
         "prompt_read" | "artifact_read" => string("address", "current"),
         "tool_search" | "recall" | "code_search" | "experience_recall" => string("query", ""),
         "where_is" => string("symbol", ""),
@@ -4124,8 +4125,12 @@ async fn execute_authorized_tool(
     }
 
     // Explicit Plan retains its no-grant boundary. Inferred response style
-    // cannot disable an operator's permission decision.
-    if disposition == PromptDisposition::Plan && name != "request_user_input" && !remote_call {
+    // cannot disable an operator's permission decision. The two tools kept
+    // here ask the operator a question and can be handed no grant.
+    if disposition == PromptDisposition::Plan
+        && !matches!(name, "request_user_input" | "shepherd_mode")
+        && !remote_call
+    {
         permission_gate = None;
     }
 
@@ -4670,6 +4675,15 @@ async fn execute_authorized_tool(
             },
             None => {
                 "unknown tool: exit_plan_mode (no session Plan-mode control is available)"
+                    .to_string()
+            }
+        },
+        "shepherd_mode" => match plan_mode_control {
+            Some(control) => {
+                super::plan_mode::execute_shepherd_mode(args, control, permission_gate)
+            }
+            None => {
+                "unknown tool: shepherd_mode (no session Plan-mode control is available)"
                     .to_string()
             }
         },

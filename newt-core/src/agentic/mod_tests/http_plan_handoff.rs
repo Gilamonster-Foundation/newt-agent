@@ -251,3 +251,97 @@ async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 19:56 EST | Date: 2026-12-25
+
+/// Run `kind` with an unfinished plan against a model that answers nothing.
+/// With `recovers`, it answers once the request carries harness guidance.
+async fn run_empty_reply_with_open_plan(
+    kind: BackendKind,
+    recovers: bool,
+) -> (String, Vec<serde_json::Value>) {
+    let _settings = default_loop_settings();
+    let ledger = SessionStepLedger::default();
+    ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
+        target: None,
+        target_paths: None,
+        steps: vec![Step {
+            role: None,
+            result: None,
+            verify: None,
+            description: "add tests".to_string(),
+            status: StepStatus::Active,
+        }],
+    });
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let nudged = body_json(req)["messages"]
+                .to_string()
+                .contains(compress::LOOP_GUIDANCE_PREFIX);
+            let content = if recovers && nudged {
+                "The active step is now complete."
+            } else {
+                ""
+            };
+            let message = serde_json::json!({ "content": content });
+            if kind == BackendKind::Openai {
+                scripted_openai_response(req, message)
+            } else if is_stream(req) {
+                ndjson(&[serde_json::json!({"message": message, "done": true})])
+            } else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"message": message}))
+            }
+        })
+        .mount(&server)
+        .await;
+    let (messages, caveats, uri) = (msgs(), Caveats::top(), server.uri());
+    let mut c = ctx(&uri, &messages, &caveats);
+    c.kind = kind;
+    c.step_ledger = Some(&ledger);
+    let (reply, ..) = chat_complete(c, &mut NoMcp).await.expect("dispatch");
+    let requests = server.received_requests().await.unwrap();
+    (reply, requests.iter().map(body_json).collect())
+}
+
+/// #3652: an empty reply skipped the unfinished-plan nudge, so an unattended
+/// session stopped with steps left.
+#[tokio::test]
+async fn an_empty_reply_with_an_open_plan_is_nudged_and_continues() {
+    for kind in [BackendKind::Openai, BackendKind::Ollama] {
+        let (reply, requests) = run_empty_reply_with_open_plan(kind, true).await;
+        assert!(reply.contains("now complete"), "{kind:?}: {reply}");
+        let sent = requests
+            .iter()
+            .map(|r| r["messages"].as_array().unwrap())
+            .find(|m| {
+                m.last().unwrap()["content"]
+                    .to_string()
+                    .contains("Active step 1.")
+            })
+            .expect("the plan nudge was sent");
+        assert!(
+            !sent
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == ""),
+            "{kind:?}: no empty assistant message is replayed: {sent:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_reply_after_the_plan_nudge_is_spent_ends_the_turn() {
+    for kind in [BackendKind::Openai, BackendKind::Ollama] {
+        let (reply, requests) = run_empty_reply_with_open_plan(kind, false).await;
+        assert!(
+            reply.contains("model returned an empty response"),
+            "{kind:?}: {reply}"
+        );
+        let last = requests.last().unwrap()["messages"].to_string();
+        assert_eq!(
+            last.matches("Active step 1.").count(),
+            1,
+            "{kind:?}: {last}"
+        );
+    }
+}

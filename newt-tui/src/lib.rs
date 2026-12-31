@@ -1476,6 +1476,19 @@ struct PlanModeState {
     /// approval seeded, so the executor must not ask about that plan again.
     /// Set at prompt comprehension from the input's origin, every turn.
     implementing_approved: std::sync::atomic::AtomicBool,
+    /// #3440: what `shepherd_mode` works from. Replaced at the start of every
+    /// turn, beside `implementing_approved`.
+    shepherd: std::sync::Mutex<ShepherdTurn>,
+}
+
+/// What one turn's `shepherd_mode` calls read and remember.
+#[derive(Debug, Default)]
+struct ShepherdTurn {
+    /// `[tui] shepherd` in the config this session last accepted, or `None`
+    /// in a session with no member host.
+    configured: Option<newt_core::config::ShepherdSetting>,
+    /// Changes the operator declined during this turn.
+    declined: Vec<newt_core::config::ShepherdSetting>,
 }
 
 impl PlanModeState {
@@ -1494,6 +1507,33 @@ impl PlanModeState {
     fn set_implementing_approved(&self, seeded_by_approval: bool) {
         self.implementing_approved
             .store(seeded_by_approval, std::sync::atomic::Ordering::Release);
+    }
+
+    fn shepherd_turn(&self) -> std::sync::MutexGuard<'_, ShepherdTurn> {
+        self.shepherd
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Every turn starts with nothing declined, whoever wrote its prompt.
+    fn start_shepherd_turn(&self, configured: Option<newt_core::config::ShepherdSetting>) {
+        *self.shepherd_turn() = ShepherdTurn {
+            configured,
+            declined: Vec::new(),
+        };
+    }
+
+    /// The control's `set_shepherd`, also handing back the change it
+    /// journalled so a test can see whose reading the receipt carries.
+    fn journalled_shepherd(
+        &self,
+        to: newt_core::config::ShepherdSetting,
+    ) -> Result<Option<newt_core::settings_receipt::SettingChange>, String> {
+        // The tool reads before it asks, so a session with no reading never
+        // gets here, and a receipt's `from` is never made up.
+        let from = newt_core::agentic::PlanModeControl::shepherd(self)
+            .ok_or("shepherd mode is not available")?;
+        settings_form::record_shepherding(from, to, "shepherd_mode").map(|(_, change)| change)
     }
 
     fn clear(&self) {
@@ -1542,6 +1582,26 @@ impl newt_core::agentic::PlanModeControl for PlanModeState {
     fn implementing_approved_plan(&self) -> bool {
         self.implementing_approved
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// #3440: what the next plan approval reads: the session override over
+    /// the config this session accepted. `None` in a session with no member
+    /// host.
+    fn shepherd(&self) -> Option<newt_core::config::ShepherdSetting> {
+        let configured = self.shepherd_turn().configured?;
+        Some(configured.live())
+    }
+
+    fn set_shepherd(&self, to: newt_core::config::ShepherdSetting) -> Result<(), String> {
+        self.journalled_shepherd(to).map(|_| ())
+    }
+
+    fn shepherd_declined(&self, to: newt_core::config::ShepherdSetting) -> bool {
+        self.shepherd_turn().declined.contains(&to)
+    }
+
+    fn decline_shepherd(&self, to: newt_core::config::ShepherdSetting) {
+        self.shepherd_turn().declined.push(to);
     }
 }
 
