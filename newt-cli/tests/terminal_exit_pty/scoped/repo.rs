@@ -180,7 +180,7 @@ net = []
             .lines()
             .filter_map(|s| s.strip_prefix("worktree "))
             .map(PathBuf::from)
-            .filter(|p| p.join("target/pending").is_file())
+            .filter(|p| fs::read(p.join("target/pending")).is_ok_and(|b| !b.is_empty()))
             .collect();
         if active.is_empty() {
             return None;
@@ -286,6 +286,23 @@ net = []
         );
         Some(trial)
     }
+}
+
+/// The shell creates the marker before it writes to it. Seen empty, the check
+/// has not started yet, and the caller polls again.
+#[test]
+fn an_empty_pending_marker_is_not_ready() {
+    let repo = Repo::new("http://127.0.0.1:9", "fixture", Case::Approve);
+    let workspace = repo.home().join("member");
+    let path = workspace.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "--detach", path]);
+    fs::write(workspace.join("src/parser.rs"), "edited").unwrap();
+    fs::create_dir(workspace.join("target")).unwrap();
+    let marker = workspace.join("target/pending");
+    fs::write(&marker, "").unwrap();
+    assert_eq!(repo.pending(), None);
+    fs::write(&marker, "pending\n").unwrap();
+    assert_eq!(repo.pending(), Some(workspace.join("target/release")));
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28
