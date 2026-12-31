@@ -57,6 +57,10 @@ async fn session(flags: &[&str]) -> (String, String) {
 /// [`session`] with `$SHELL` chosen; also returns what the first request told the model
 /// about `run_command` (the tool description and the system text).
 async fn session_with_shell(flags: &[&str], shell: &str) -> (String, String, String) {
+    run_probe(flags, shell, PROBE).await
+}
+
+async fn run_probe(flags: &[&str], shell: &str, probe: &'static str) -> (String, String, String) {
     let root = common::isolated_root();
     let config_dir = root.path().join(".newt");
     std::fs::create_dir_all(&config_dir).expect("isolated config dir");
@@ -107,7 +111,7 @@ async fn session_with_shell(flags: &[&str], shell: &str) -> (String, String, Str
                     "choices": [{"message": {"role": "assistant", "content": null,
                         "tool_calls": [{"id": "probe", "type": "function", "function": {
                             "name": "run_command",
-                            "arguments": json!({"command": PROBE}).to_string()}}]},
+                            "arguments": json!({"command": probe}).to_string()}}]},
                         "finish_reason": "tool_calls"}],
                     "usage": {"prompt_tokens": 32, "completion_tokens": 8}
                 }));
@@ -195,6 +199,85 @@ scheduled = false
     let seen = result.lock().expect("capture lock").clone();
     let told = guidance.lock().expect("capture lock").clone();
     (seen, shown, told)
+}
+
+/// Only Git 2.54 and newer understands additive hooks. Check the actual
+/// host shell's Git, which may differ from the one running the tests.
+fn host_trailer_count(result: &str) -> usize {
+    let (_, version) = result.split_once("git version ").expect("host Git version");
+    let mut parts = version.split('.').map(|s| s.parse::<u32>().unwrap());
+    usize::from((parts.next().unwrap(), parts.next().unwrap()) >= (2, 54))
+}
+
+/// Ground the host publication routing tests in the commit Git actually creates.
+/// The real CLI supplies its ledger. The fixture's Git identity stays local.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn yolo_keeps_credit_on_host_commit_and_amend() {
+    let (result, shown, _) = run_probe(
+        &["--yolo"],
+        "/bin/bash",
+        "git version && git init -q -b topic && git config trailer.co-authored-by.ifExists replace && \
+         echo note > note && git add note && \
+         git commit -q -m 'A literal git commit' -m 'Co-authored-by: Other <other@example.org>' && \
+         git commit --amend --no-edit -q && git log -1 --format='author=%an <%ae>%ncommitter=%ce%n%B'",
+    )
+    .await;
+    assert!(result.contains("A literal git commit"), "{result}\n{shown}");
+    assert!(
+        result.contains(&format!("committer={}", common::GIT_FIXTURE_EMAIL)),
+        "{result}"
+    );
+    let agent = newt_core::agent_identity::DEFAULT_AGENT_EMAIL;
+    assert!(
+        result.contains(&format!("author=newt-agent <{agent}>")),
+        "{result}"
+    );
+    assert_eq!(
+        result
+            .matches("Co-authored-by: Other <other@example.org>")
+            .count(),
+        1,
+        "{result}"
+    );
+    let expected = host_trailer_count(&result);
+    for line in [
+        format!("Co-authored-by: {MODEL} (v"),
+        format!(
+            "Co-authored-by: {} <{}>",
+            common::GIT_FIXTURE_NAME,
+            common::GIT_FIXTURE_EMAIL
+        ),
+        "Harness: newt-agent v".into(),
+    ] {
+        assert_eq!(result.matches(&line).count(), expected, "{line}: {result}");
+    }
+}
+
+/// Exercise the same host defaults with an explicit author and stdin.
+/// A byline alone must never turn a blank message into another commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_credit_respects_explicit_authors_and_empty_messages() {
+    let (result, shown, _) = run_probe(
+        &["--disable-ocap", "--full-access"],
+        "/bin/bash",
+        "git version && git init -q -b topic && printf '%s\\n' '#123: fixture' | \
+         git -C . commit -q --allow-empty --author='Guest <guest@example.org>' -F - && \
+         git commit -q --allow-empty -m '' 2>/dev/null; git log --format='author=%ae%n%B'",
+    )
+    .await;
+    assert!(
+        result.contains("author=guest@example.org"),
+        "{result}\n{shown}"
+    );
+    assert_eq!(result.matches("author=").count(), 1, "{result}");
+    assert!(result.contains("#123: fixture"), "{result}");
+    assert_eq!(
+        result
+            .matches(&format!("Co-authored-by: {MODEL} (v"))
+            .count(),
+        host_trailer_count(&result),
+        "{result}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

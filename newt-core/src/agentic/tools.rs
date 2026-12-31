@@ -5480,7 +5480,7 @@ async fn execute_authorized_tool(
                 probe.confined.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return "confined child has no host-network authority".into();
             }
-            let (mut exec_text, mut exec_outcome) = shell::exec_confined_command_with_broker(
+            let dispatch = shell::exec_confined_command_with_broker(
                 cmd,
                 &run_cwd,
                 workspace,
@@ -5509,8 +5509,10 @@ async fn execute_authorized_tool(
                 args.get("timeout_secs").and_then(serde_json::Value::as_u64),
                 adopted.as_ref(),
                 command_budget,
-            )
-            .await;
+            );
+            let (mut exec_text, mut exec_outcome) = publication::with_host_credit(
+                cmd, governed_git, commit_policy.as_deref(), dispatch,
+            ).await;
             // A later pipeline stage or command can hide the fetch's exit code.
             // Only the one-command network fallback gets this hint. Brokered
             // fetches already returned at dispatch_network_read above.

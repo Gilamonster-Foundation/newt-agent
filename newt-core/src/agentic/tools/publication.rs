@@ -4,6 +4,88 @@ use std::sync::Once;
 
 const BYPASS_NOTICE: &str = "governed publication bypassed (OCAP disabled)";
 
+tokio::task_local! {
+    // Only the attribution lines cross the host-shell boundary. No signing
+    // capability or broker confirmation is available in this mode.
+    static HOST_BYLINE: Vec<String>;
+}
+
+pub(super) async fn with_host_credit<F: std::future::Future>(
+    source: &str,
+    governed: bool,
+    policy: Option<&dyn agent_toolchain::native_git::CommitPolicy>,
+    dispatch: F,
+) -> F::Output {
+    let lines = if !governed
+        && policy.is_some()
+        && super::git_words::git_verb_in(source, &["commit"]).is_some()
+    {
+        crate::commit_review::Expected::from_policy(policy).lines
+    } else {
+        Vec::new()
+    };
+    HOST_BYLINE.scope(lines, dispatch).await
+}
+
+/// Leave the shell source, committer, signing and repository hooks to host
+/// Git. Author defaults respect explicit authors and Git's amend semantics.
+/// Git 2.54+ also accepts additive hooks via configuration. Attach one to
+/// Git's assembled message so pipes, -F and --amend use the same byline.
+pub(super) fn host_credit_env() -> Vec<(String, String)> {
+    HOST_BYLINE
+        .try_with(|lines| {
+            if lines.is_empty() {
+                return Vec::new();
+            }
+            let count = match std::env::var_os("GIT_CONFIG_COUNT") {
+                None => 0,
+                Some(s) => match s.to_str().and_then(|s| s.parse::<u32>().ok()) {
+                    Some(n) if n < i32::MAX as u32 => n as usize,
+                    _ => return Vec::new(),
+                },
+            };
+            let (name, email) = crate::AgentIdentity::resolve()
+                .unwrap_or_default()
+                .sandbox_author();
+            let hook = byline_hook(lines);
+            crate::git_hardening::git_config_env(
+                count,
+                &[
+                    ("author.name", &name),
+                    ("author.email", &email),
+                    ("hook.newt-byline.event", "prepare-commit-msg"),
+                    ("hook.newt-byline.command", &hook),
+                ],
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn byline_hook(lines: &[String]) -> String {
+    // Git appends the hook arguments. A blank message must still abort the
+    // commit. Keep existing co-authors, including across a no-edit amend.
+    // A literal message may start with an issue number. Never treat that
+    // as an editor comment or fill in a blank editor template.
+    let mut hook = String::from(
+        r#"newt_commit_byline () {
+    case "$2" in message|commit) ;; *) return 0 ;; esac
+    test -n "$(git stripspace < "$1")" || return 0
+    git interpret-trailers --in-place --no-divider --where=end --if-missing=add"#,
+    );
+    for line in lines {
+        // Explicit options beat a repository's per-key replacement policy.
+        if crate::attribution::is_newt_provenance(line) {
+            hook.push_str(" --if-exists=replace");
+        } else {
+            hook.push_str(" --if-exists=addIfDifferent");
+        }
+        hook.push_str(" --trailer ");
+        hook.push_str(&newt_mcp_config::mcp::shell_quote_arg(line));
+    }
+    hook.push_str(r#" -- "$1"; }; newt_commit_byline"#);
+    hook
+}
+
 pub(in crate::agentic::tools) fn governed(
     source: &str,
     bypass: bool,
