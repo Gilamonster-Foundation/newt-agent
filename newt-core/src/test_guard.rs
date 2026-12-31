@@ -161,6 +161,21 @@ pub fn recv_guarded<T>(rx: &std::sync::mpsc::Receiver<T>, what: &str) -> T {
     }
 }
 
+/// An owner-only fixture directory whose parents pass newt's trust checks too.
+///
+/// Those checks refuse a path below a group-writable directory, which `$TMPDIR`
+/// is when it was made under umask 002, and an owner-only directory inside it is
+/// still refused (#3695). `/tmp` is root-owned and sticky, which they accept. It
+/// is resolved first because it is a symlink on macOS.
+#[cfg(unix)]
+pub fn owner_only_tempdir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
+        .unwrap()
+}
+
 /// A kernel session config for the unit tier, with the navigation elapsed-time
 /// budget out of reach.
 ///

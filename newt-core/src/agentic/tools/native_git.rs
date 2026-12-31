@@ -3918,13 +3918,7 @@ mod governed_push_tests {
         ok
     }
 
-    /// `tempfile::tempdir()` honours the umask (0775 under this host's
-    /// 002); trust-checked fixtures need an owner-only directory.
-    fn tempdir() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        dir
-    }
+    use crate::test_guard::owner_only_tempdir as tempdir;
 
     fn git(cwd: &Path, args: &[&str]) -> String {
         let output = crate::git_hardening::hardened_git(cwd, args)
