@@ -9,9 +9,11 @@ itself carries the shared configuration
 model (`~/.newt/config.toml`; a project `.newt/config.toml` cannot set
 inference endpoints, credentials or other control-plane keys; the MCP servers
 it declares are kept but marked untrusted, which does not let them connect),
-session and memory types, MCP server
-resolution and metrics used across the workspace. The capability caveat
-extensions moved to `newt-policy` (#3160).
+session and memory types and metrics used across the workspace. The capability
+caveat extensions moved to `newt-policy` (#3160). MCP server configuration is
+the `newt-mcp-config` crate. Terminal capabilities, widths and frames are in
+`newt-tty`, and the pure OCAP verification and disclosure types are in
+`newt-ocap`.
 
 The `confine` feature enables the confinement backend and is on by default.
 Consumers disabling defaults must request `features = ["confine"]` to retain it.

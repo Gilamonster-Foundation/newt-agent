@@ -2025,12 +2025,12 @@ fn third(z: u32) -> u32 {
     fn a_mid_block_page_of_the_real_file_lists_every_real_fn() {
         const MOD_RS: &str = include_str!("agentic/mod.rs");
         let path = "newt-core/src/agentic/mod.rs";
+        // Anchor to the function the page must cut, so moving unrelated
+        // helpers to another module cannot remove our fixture.
         let anchor = MOD_RS
-            .find("\nfn strip_trailing_nudge_exchange(")
-            .expect("fixture function");
-        // The tail of the nearest preceding `workflow_guidance(…, exposure)`
-        // call: an unmatched `)` then the fn's closing brace, so the page
-        // opens mid-block.
+            .find("\nasync fn openai_chat_complete_with_prompt_and_artifacts(")
+            .expect("trailing function");
+        // Start at the preceding unmatched `)` and closing brace.
         let start = MOD_RS[..anchor]
             .rfind("\n    )\n}\n")
             .expect("preceding unmatched-delimiter tail")
