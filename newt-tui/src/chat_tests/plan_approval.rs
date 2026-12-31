@@ -1601,7 +1601,21 @@ fn an_undecided_plan_holds_the_floor_as_blocked_until_it_is_settled() {
     states.plan.set_undecided(true);
     states.plan.begin_turn(PromptDisposition::Plan);
     assert_eq!(floor_event(&states.plan), LifecycleEvent::AwaitingDecision);
+    // #3440: the operator's answer about shepherd mode, in a turn that refines
+    // the plan, decides nothing about the plan itself.
+    {
+        use newt_core::agentic::PlanModeControl as _;
+        use newt_core::config::ShepherdSetting::{Off, On};
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        states.plan.start_shepherd_turn(Some(Off));
+        states.plan.decline_shepherd(On);
+        assert_eq!(floor_event(&states.plan), LifecycleEvent::AwaitingDecision);
+        states.plan.set_shepherd(On).unwrap();
+        assert_eq!(floor_event(&states.plan), LifecycleEvent::AwaitingDecision);
+    }
     states.plan.begin_turn(PromptDisposition::Act);
+    assert_eq!(floor_event(&states.plan), LifecycleEvent::Waiting);
+    states.plan.start_shepherd_turn(None);
     assert_eq!(floor_event(&states.plan), LifecycleEvent::Waiting);
     // An explicit `/mode` or a new conversation clears the plan state.
     states.plan.set_undecided(true);

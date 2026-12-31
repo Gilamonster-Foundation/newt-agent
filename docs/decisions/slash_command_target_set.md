@@ -239,6 +239,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/transcript` | — | `/` command | Session | keep — it performs | — read-only |
 | `/tree` | — | retired → `/roadmap tree` | Session | keep — it performs | — read-only |
 | `/undo-lock` | — | retired → `/settings permissions decisions reopen` | Session | keep — it performs | — read-only |
+| `/venv` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/cognition` | — | retired → `/settings cognition` | Tuning | absorb → `/settings cognition` | `~/.newt/receipts.jsonl` |
 | `/detail` | — | retired → `/settings detail` | Tuning | absorb → `/settings detail` | `~/.newt/receipts.jsonl` |
 | `/settings dialog-layout` | — | field of `/settings` | Tuning | absorb → `/settings dialog-layout` | `~/.newt/receipts.jsonl` |
@@ -268,7 +269,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**98 registered, 34 of them typed as `/` commands (43 tokens).** Absorb 30 · keep 64 · panel 4. Receipts: settings 31 · events 9 · workspace policies 1 · read-only 39 · **missing 18**.
+**99 registered, 35 of them typed as `/` commands (44 tokens).** Absorb 30 · keep 65 · panel 4. Receipts: settings 31 · events 10 · workspace policies 1 · read-only 39 · **missing 18**.
 
 <!-- END GENERATED -->
 

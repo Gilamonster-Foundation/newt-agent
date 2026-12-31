@@ -241,6 +241,13 @@ bare-name system grants still resolve through the sandbox's trusted system
 directories. These grants do not add filesystem or network access, resolve
 arbitrary programs from ambient PATH, or make interpreter approval permanent.
 
+On Unix, type `/venv` to list virtual environments under the workspace.
+`/venv use .venv` selects the environment for this session and requests
+execution of every executable directly in its `bin` directory. Choose
+only an environment you trust. Existing denials and workspace protections
+still apply. `/venv off` removes the selection and its grants. The original
+launch environment and any independent grants remain in effect.
+
 ### One-shot native filesystem grants
 
 For a native command that needs filesystem access, declare the exact absolute
@@ -353,7 +360,8 @@ on the build lane your own builds use, without network. A step that lands
 writes where it landed under that step in the plan; the planner is given a turn
 only when a step is blocked, and a plan it submits then asks for approval
 again. A run you approve after one stopped continues it from the last commit
-that run landed.
+that run landed. The planner can read the setting and ask you to change it with
+its `shepherd_mode` tool; nothing changes unless you answer yes.
 
 For a plan with an explicit file list, check that list and the exact
 commands before approving. F7 and Right show the running command.
@@ -632,12 +640,14 @@ Newt checks the snapshot again after approval and binds a deferred one-time
 retry to the reviewed content.
 
 Interpreter approval defaults to one invocation. To offer **Session allow**
-for a named interpreter, set `session_interpreters = ["python3"]` under
-`[tui.permissions]` in trusted user configuration. This also matches
-`python3.13`. The setting grants nothing by itself. A session approval
-can run arbitrary code through the approved executable for the rest of
-that session. The high-danger warning stays visible and the grant cannot
-be saved as permanent. An untrusted project cannot enable this option.
+for a named interpreter in the terminal, set
+`session_interpreters = ["python3"]` under `[tui.permissions]` in trusted
+user configuration. This also matches `python3.13`. The web never offers
+this choice, and neither does the terminal while web decisions are on.
+The setting grants nothing by itself. A session approval can run arbitrary
+code through the approved executable for the rest of that session. The
+high-danger warning stays visible and the grant cannot be saved as
+permanent. An untrusted project cannot enable this option.
 
 Newt can also ask to run a read-only Git inventory loop such as
 `for d in */; do git -C "$d" worktree list --porcelain; done`. The prompt

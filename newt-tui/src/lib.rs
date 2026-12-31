@@ -92,6 +92,7 @@ pub mod herdr;
 /// the cursor?" when the terminal will not say.
 #[cfg(feature = "rich-tui")]
 mod inline_viewport;
+mod venv;
 // C2 (#1876): the RichTUI renderer for one interaction. Rich-only — the pure
 // view model it draws lives in `newt_core::interaction_view`, where ratatui is
 // not a dependency, so "no renderer in the model" is a compile error.
@@ -1062,7 +1063,6 @@ fn null_device_path() -> &'static str {
 /// `[tui.permissions] extra_exec` in the config file.
 #[cfg(unix)]
 fn scan_cli_exec_grants() -> Vec<String> {
-    use std::os::unix::fs::PermissionsExt;
     let mut dirs: Vec<String> = Vec::new();
     if let Ok(venv) = std::env::var("NEWT_VENV") {
         dirs.push(format!("{venv}/bin"));
@@ -1074,6 +1074,14 @@ fn scan_cli_exec_grants() -> Vec<String> {
             }
         }
     }
+    executables_in(&dirs)
+}
+
+/// The absolute paths of the executables directly in `dirs`, symlink spellings
+/// kept: what `--venv`, `--exec-path` and `/venv use` grant.
+#[cfg(unix)]
+pub(crate) fn executables_in(dirs: &[String]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
     dirs.iter()
         .flat_map(|dir| std::fs::read_dir(dir).ok().into_iter().flatten())
         .flatten()
@@ -1096,6 +1104,11 @@ fn scan_cli_exec_grants() -> Vec<String> {
 
 #[cfg(not(unix))]
 fn scan_cli_exec_grants() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn executables_in(_dirs: &[String]) -> Vec<String> {
     Vec::new()
 }
 
@@ -1463,6 +1476,19 @@ struct PlanModeState {
     /// #3674: the last plan question ended without a decision. The session
     /// reports itself blocked and takes no flock task until one is made.
     undecided: std::sync::atomic::AtomicBool,
+    /// #3440: what `shepherd_mode` works from. Replaced at the start of every
+    /// turn, beside `implementing_approved`.
+    shepherd: std::sync::Mutex<ShepherdTurn>,
+}
+
+/// What one turn's `shepherd_mode` calls read and remember.
+#[derive(Debug, Default)]
+struct ShepherdTurn {
+    /// `[tui] shepherd` in the config this session last accepted, or `None`
+    /// in a session with no member host.
+    configured: Option<newt_core::config::ShepherdSetting>,
+    /// Changes the operator declined during this turn.
+    declined: Vec<newt_core::config::ShepherdSetting>,
 }
 
 impl PlanModeState {
@@ -1499,6 +1525,33 @@ impl PlanModeState {
     fn set_implementing_approved(&self, seeded_by_approval: bool) {
         self.implementing_approved
             .store(seeded_by_approval, std::sync::atomic::Ordering::Release);
+    }
+
+    fn shepherd_turn(&self) -> std::sync::MutexGuard<'_, ShepherdTurn> {
+        self.shepherd
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Every turn starts with nothing declined, whoever wrote its prompt.
+    fn start_shepherd_turn(&self, configured: Option<newt_core::config::ShepherdSetting>) {
+        *self.shepherd_turn() = ShepherdTurn {
+            configured,
+            declined: Vec::new(),
+        };
+    }
+
+    /// The control's `set_shepherd`, also handing back the change it
+    /// journalled so a test can see whose reading the receipt carries.
+    fn journalled_shepherd(
+        &self,
+        to: newt_core::config::ShepherdSetting,
+    ) -> Result<Option<newt_core::settings_receipt::SettingChange>, String> {
+        // The tool reads before it asks, so a session with no reading never
+        // gets here, and a receipt's `from` is never made up.
+        let from = newt_core::agentic::PlanModeControl::shepherd(self)
+            .ok_or("shepherd mode is not available")?;
+        settings_form::record_shepherding(from, to, "shepherd_mode").map(|(_, change)| change)
     }
 
     fn clear(&self) {
@@ -1548,6 +1601,26 @@ impl newt_core::agentic::PlanModeControl for PlanModeState {
     fn implementing_approved_plan(&self) -> bool {
         self.implementing_approved
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// #3440: what the next plan approval reads: the session override over
+    /// the config this session accepted. `None` in a session with no member
+    /// host.
+    fn shepherd(&self) -> Option<newt_core::config::ShepherdSetting> {
+        let configured = self.shepherd_turn().configured?;
+        Some(configured.live())
+    }
+
+    fn set_shepherd(&self, to: newt_core::config::ShepherdSetting) -> Result<(), String> {
+        self.journalled_shepherd(to).map(|_| ())
+    }
+
+    fn shepherd_declined(&self, to: newt_core::config::ShepherdSetting) -> bool {
+        self.shepherd_turn().declined.contains(&to)
+    }
+
+    fn decline_shepherd(&self, to: newt_core::config::ShepherdSetting) {
+        self.shepherd_turn().declined.push(to);
     }
 }
 

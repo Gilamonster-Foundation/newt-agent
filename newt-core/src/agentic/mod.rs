@@ -389,15 +389,15 @@ pub use send_budget::{initial_context_input_budget, is_truncation_suspect};
 pub use steering::{ReplaceRejected, Rev, SessionSteeringInbox, SteeringInbox};
 pub use tools::member_hook::{MemberToolAction, MemberToolHook};
 pub use tools::{
-    ambient_interpreter_description, build_check_argv, builtin_tool_names, execute_tool,
-    execute_tool_quiet, execute_tool_with_offload,
+    active_venv, ambient_interpreter_description, build_check_argv, builtin_tool_names,
+    execute_tool, execute_tool_quiet, execute_tool_with_offload,
     execute_tool_with_offload_and_prompt_and_artifacts, exit_plan_mode_result,
     filter_advertised_tools, filter_tools_for_disposition, full_access_requested, ocap_disabled,
     persona_tool_allowed, plan_phase_clamp, preserve_mcp_resource_url_affinity, read_only_clamp,
-    read_only_hidden_tool, run_command_dialect_sentence, set_max_output_tokens,
-    set_output_cap_chars_per_token, set_output_head_tokens, shell_dialect_sentence, tool_allowed,
-    tool_definitions, venv_cmd_prefix, ExposureSettings, CHILD_STRIPPED_AUTHORITY_ENV,
-    CHILD_TMPDIR_ENV, MCP_RESOURCE_URL_PREFIXES_META_KEY,
+    read_only_hidden_tool, run_command_dialect_sentence, selected_venv, set_max_output_tokens,
+    set_output_cap_chars_per_token, set_output_head_tokens, set_session_venv,
+    shell_dialect_sentence, tool_allowed, tool_definitions, venv_cmd_prefix, ExposureSettings,
+    CHILD_STRIPPED_AUTHORITY_ENV, CHILD_TMPDIR_ENV, MCP_RESOURCE_URL_PREFIXES_META_KEY,
 };
 pub use transcript::{
     transcript_lines, transcript_lines_styled, TranscriptLine, TranscriptRole, TranscriptStyle,
@@ -3144,6 +3144,34 @@ async fn run_chat_turn(
                     overflow_retries += 1;
                     continue 'round_loop;
                 }
+                // #3652: an empty reply is not a final answer while the plan
+                // has steps left. Same nudge and cap as a non-empty one.
+                if action_nudges
+                    && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+                    && workflow_runtime.has_next_round(
+                        round,
+                        current_tool_round_limit,
+                        workflow_grace_rounds,
+                    )
+                {
+                    if let Some(nudge) =
+                        pending_plan_completion_nudge(step_ledger, false, None, &exposure)
+                    {
+                        if debug {
+                            print_debug(
+                                "empty reply with an unfinished plan — nudging before giving up",
+                                color,
+                            );
+                        }
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)
+                        }));
+                        pending_plan_nudges += 1;
+                        accumulated_usage = merged;
+                        continue 'round_loop;
+                    }
+                }
                 // Phase 20 §2.2: persistent empties past the retry budget
                 // at ≥85% of the safe window are silent-overflow evidence
                 // — reported at the exit, with the merged prompt figure,
@@ -4838,11 +4866,24 @@ fn workflow_guidance(
     direction: impl std::fmt::Display,
     exposure: &tools::ExposureSettings,
 ) -> String {
+    workflow_guidance_with(direction, exposure, || {
+        crate::config::guidance::GuidanceStore::from_user_config().map_or_else(
+            || REFACTOR_PUBLISH_GUIDANCE.to_owned(),
+            |store| store.get("publication").prose,
+        )
+    })
+}
+
+fn workflow_guidance_with(
+    direction: impl std::fmt::Display,
+    exposure: &tools::ExposureSettings,
+    publication: impl FnOnce() -> String,
+) -> String {
     let member = exposure.member_grant.is_some() || exposure.member_writes.is_some();
     let workflow = if member {
-        "Follow the assigned brief."
+        "Follow the assigned brief.".to_owned()
     } else {
-        REFACTOR_PUBLISH_GUIDANCE
+        publication()
     };
     let reconcile = if !member && exposure.operator_visible("update_plan") {
         "Reconcile changed plans with update_plan"
@@ -7159,8 +7200,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 unverified_exec_blocker_nudges += 1;
                 continue 'round_loop;
             }
-            if !content.is_empty()
-                && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+            // An empty reply is nudged too (#3652): it is not a final answer.
+            if pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
                 && workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
@@ -7183,7 +7224,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             color,
                         );
                     }
-                    messages.push(serde_json::json!({ "role": "assistant", "content": content }));
+                    if !content.is_empty() {
+                        messages
+                            .push(serde_json::json!({ "role": "assistant", "content": content }));
+                    }
                     messages.push(serde_json::json!({
                         "role": "user",
                         "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)
@@ -10231,8 +10275,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 unverified_exec_blocker_nudges += 1;
                 continue 'round_loop;
             }
-            if !content.is_empty()
-                && pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
+            // An empty reply is nudged too (#3652): it is not a final answer.
+            if pending_plan_nudges < PENDING_PLAN_NUDGE_CAP
                 && workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
@@ -10255,7 +10299,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                             color,
                         );
                     }
-                    messages.push(serde_json::json!({ "role": "assistant", "content": content }));
+                    if !content.is_empty() {
+                        messages
+                            .push(serde_json::json!({ "role": "assistant", "content": content }));
+                    }
                     messages.push(serde_json::json!({
                         "role": "user",
                         "content": format!("{} {}", compress::LOOP_GUIDANCE_PREFIX, nudge)

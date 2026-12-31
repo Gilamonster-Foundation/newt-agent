@@ -2635,3 +2635,54 @@ async fn a_recovered_call_replays_as_tool_use_with_a_derived_id() {
         .expect("a tool_result block");
     assert_eq!(result_id, use_id, "the result answers the derived id");
 }
+
+/// #3652: this loop skipped the unfinished-plan nudge on an empty reply too.
+#[tokio::test]
+#[serial_test::serial(anthropic_loop_env)]
+async fn an_empty_reply_with_an_open_plan_is_nudged_once() {
+    use crate::agentic::scheduled::StepLedger as _;
+    let _settings = super::http_loop_tests::default_loop_settings();
+    let _env = test_env(false);
+    for (recovers, expected) in [
+        (true, "now complete"),
+        (false, "model returned an empty response"),
+    ] {
+        let ledger = SessionStepLedger::default();
+        ledger.restore(&PlanSnapshot {
+            cwd: None,
+            base_ref: None,
+            target: None,
+            target_paths: None,
+            steps: vec![Step {
+                role: None,
+                result: None,
+                verify: None,
+                description: "add tests".to_string(),
+                status: StepStatus::Active,
+            }],
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(move |req: &Request| {
+                let nudged = body_json(req)["messages"].to_string().contains(compress::LOOP_GUIDANCE_PREFIX);
+                let content = if recovers && nudged {
+                    serde_json::json!([{"type": "text", "text": "The active step is now complete."}])
+                } else {
+                    serde_json::json!([])
+                };
+                json_reply("end_turn", content, 3, 2)
+            })
+            .mount(&server)
+            .await;
+        let (messages, caveats, uri) = (msgs(), Caveats::top(), server.uri());
+        let mut c = ctx(&uri, &messages, &caveats);
+        c.step_ledger = Some(&ledger);
+        let (reply, ..) = chat_complete(c, &mut NoMcp).await.expect("dispatch");
+        assert!(reply.contains(expected), "{reply}");
+        let requests = server.received_requests().await.unwrap();
+        let second = body_json(&requests[1])["messages"].to_string();
+        assert_eq!(second.matches("Active step 1.").count(), 1, "{second}");
+        assert!(recovers || requests.len() == 2, "the nudge is sent once");
+    }
+}

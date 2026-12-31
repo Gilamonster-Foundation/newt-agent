@@ -604,3 +604,51 @@ fn live_session_control_prompt_composes_mode_and_posture_without_stale_state() {
         "legacy Plan must not be paired with conflicting Dev instructions: {overridden}"
     );
 }
+
+/// #3440: a change the model proposed and the operator agreed to goes through
+/// the settings door. The session override `/flock shepherd` writes then
+/// holds it, which is where the next plan approval reads it. The reading is
+/// the approval's own: that override over the config the session accepted,
+/// and nothing where the session cannot start members. The receipt carries
+/// that reading as what the setting was, and names the tool as its route. A
+/// change the operator declined is remembered for the turn it was asked in,
+/// and no longer.
+#[test]
+fn the_plan_control_reads_and_writes_the_shepherd_setting_through_the_settings_door() {
+    use newt_core::agentic::PlanModeControl as _;
+    use newt_core::config::{ShepherdSetting, SHEPHERD_ENV};
+    // The guard restores the override when the test ends.
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let plan = PlanModeState::default();
+    assert_eq!(plan.shepherd(), None, "no member can start here");
+    assert!(plan.set_shepherd(ShepherdSetting::On).is_err());
+    plan.start_shepherd_turn(Some(ShepherdSetting::Off));
+    for to in ShepherdSetting::ALL {
+        plan.set_shepherd(to).unwrap();
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok(to.as_str()));
+        assert_eq!(plan.shepherd(), Some(to));
+    }
+    // The loop left the override at `on`, over a config that says `off`.
+    let change = plan.journalled_shepherd(ShepherdSetting::Off).unwrap();
+    let change = change.expect("shepherd is a journalled setting");
+    assert_eq!(change.setting, "shepherding");
+    assert_eq!(change.via, "shepherd_mode");
+    assert_eq!(change.from.to_string(), "on");
+    assert_eq!(change.to.to_string(), "off");
+    newt_core::process_env::set_var(SHEPHERD_ENV, "sideways");
+    assert_eq!(plan.shepherd(), Some(ShepherdSetting::Off));
+    // A malformed override falls back to the configuration accepted for this turn.
+    let change = plan.journalled_shepherd(ShepherdSetting::On).unwrap();
+    assert_eq!(change.expect("journalled").from.to_string(), "off");
+
+    plan.decline_shepherd(ShepherdSetting::On);
+    assert!(plan.shepherd_declined(ShepherdSetting::On));
+    assert!(!plan.shepherd_declined(ShepherdSetting::Off));
+    plan.decline_shepherd(ShepherdSetting::Off);
+    assert!(
+        plan.shepherd_declined(ShepherdSetting::On),
+        "a second no keeps the first"
+    );
+    plan.start_shepherd_turn(Some(ShepherdSetting::Off));
+    assert!(!plan.shepherd_declined(ShepherdSetting::On));
+}

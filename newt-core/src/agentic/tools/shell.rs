@@ -19,14 +19,46 @@ use crate::ExecOutcome;
 use newt_policy::permissions::PermissionDecision;
 use newt_policy::permissions::{DenialKind, PermissionGate, PermissionRequest};
 
+/// The operator's `/venv use` choice for this session, which wins over the
+/// launch-time `NEWT_VENV` / `$VIRTUAL_ENV`. Process-wide, like the
+/// environment it overrides: one newt process runs one operator's session.
+static SESSION_VENV: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Select (`Some`) or clear (`None`) the session venv. Clearing falls back to
+/// the launch-time venv, which `/venv off` does not revoke: that one was a
+/// per-invocation operator grant.
+pub fn set_session_venv(venv: Option<&std::path::Path>) {
+    let venv = venv.map(|path| path.to_string_lossy().into_owned());
+    *SESSION_VENV
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = venv;
+}
+
+/// The venv `/venv use` selected, if any.
+#[must_use]
+pub fn selected_venv() -> Option<String> {
+    SESSION_VENV
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The venv this session's commands run in: `/venv use`, then `NEWT_VENV`
+/// (`--venv`), then an already-activated `$VIRTUAL_ENV`. The one reader, so
+/// the confined env, the host prefix and the ambient route cannot disagree.
+#[must_use]
+pub fn active_venv() -> Option<String> {
+    selected_venv()
+        .or_else(|| std::env::var("NEWT_VENV").ok())
+        .or_else(|| std::env::var("VIRTUAL_ENV").ok())
+}
+
 pub fn venv_cmd_prefix() -> Option<String> {
     #[cfg(test)]
     if super::command_probe::with_io(|_| ()).is_some() {
         return venv_prefix(None, None, None);
     }
-    let venv = std::env::var("NEWT_VENV")
-        .or_else(|_| std::env::var("VIRTUAL_ENV"))
-        .ok();
+    let venv = active_venv();
     let exec_paths = std::env::var("NEWT_EXEC_PATHS").ok();
     venv_prefix(
         venv.as_deref(),
@@ -221,9 +253,7 @@ fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String
     // shell (e.g. `SHELL=safe-subset` / `brush` / `host`), not the login shell.
     map.insert("SHELL".to_string(), shell_engine().as_str().to_string());
 
-    let venv = std::env::var("NEWT_VENV")
-        .or_else(|_| std::env::var("VIRTUAL_ENV"))
-        .ok();
+    let venv = active_venv();
     let exec_paths = std::env::var("NEWT_EXEC_PATHS").ok();
 
     // Dirs to prepend to PATH (venv/bin first, then any exec-paths, then the carried
@@ -3000,9 +3030,7 @@ fn host_shell_command_at(
         let mut paths = vec![crate::ambient_brush::tools_dir(executable)];
         // Windows PATH uses semicolons, not a POSIX export prefix. Preserve
         // the operator's virtualenv using the native executable directory.
-        if let Some(venv) =
-            std::env::var_os("NEWT_VENV").or_else(|| std::env::var_os("VIRTUAL_ENV"))
-        {
+        if let Some(venv) = active_venv() {
             paths.push(std::path::Path::new(&venv).join(if cfg!(windows) {
                 "Scripts"
             } else {

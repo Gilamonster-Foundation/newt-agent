@@ -69,6 +69,7 @@ mod api_surface;
 mod backend;
 mod context;
 mod dropin;
+pub mod guidance;
 mod layering;
 mod loadout;
 mod memory;
@@ -1626,7 +1627,7 @@ impl Default for Config {
 
 impl Config {
     /// Default model name handed to the discovered Ollama backend when no
-    /// backend specifies one. Matches `newt-acp-worker::run_with_io` so both
+    /// backend specifies one. `newt-acp-worker` reads this constant too, so both
     /// surfaces drive the same model by default.
     pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
 
