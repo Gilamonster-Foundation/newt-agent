@@ -50,6 +50,9 @@ struct Frame {
 enum Kind {
     /// A committed excerpt, naming its spill handle.
     Committed(String),
+    /// An Observed report belongs to a reflowable reply. Replacing it
+    /// in place would move the explanation in the same document.
+    Report(String),
     /// A session entry whose preview has been committed.
     Entry(Disclosure),
     /// An entry of `Screen::open`.
@@ -104,15 +107,37 @@ impl<W: Write> Screen<W> {
                 }
             })
             .collect();
+        let visible = |at: u64| {
+            at.checked_sub(self.tail_base)
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|i| *i >= first && *i < self.tail.len())
+        };
+        for doc in &self.scrollback.documents {
+            let Some(idx) = visible(doc.start) else {
+                continue;
+            };
+            let Some(id) = doc.report_spill() else {
+                continue;
+            };
+            let len = self
+                .tail
+                .range(idx..)
+                .take(doc.count)
+                .take_while(|line| !line.is_empty())
+                .count();
+            frames.push(Frame {
+                idx,
+                len,
+                y: ys[idx - first],
+                height: height(idx, len),
+                kind: Kind::Report(id.to_owned()),
+            });
+        }
         for (at, entry) in &self.disclosures {
             if self.open.iter().any(|o| o.at == *at) {
                 continue;
             }
-            if let Some(idx) = at
-                .checked_sub(self.tail_base)
-                .and_then(|i| usize::try_from(i).ok())
-                .filter(|i| *i >= first && *i < self.tail.len())
-            {
+            if let Some(idx) = visible(*at) {
                 frames.push(Frame {
                     idx,
                     len: 1,
@@ -374,6 +399,10 @@ impl<W: Write> Screen<W> {
                 Some(lines) => self.unfold(frame, Lines::Spill(lines)),
                 None => Ok(false),
             },
+            Kind::Report(id) => {
+                self.pending_view = Some(PendingView::Spill(id.clone()));
+                Ok(true)
+            }
             Kind::Entry(Disclosure::Initialization | Disclosure::Activity(_)) => Ok(false),
             Kind::Entry(Disclosure::Prompt(tail)) => {
                 let width = usize::from(self.cols.saturating_sub(5).max(1));
@@ -450,13 +479,11 @@ impl<W: Write> Screen<W> {
     /// The reader reserves a column, so a spill can wrap differently
     /// there. Resolve it by the original transcript rows before returning
     /// to the live fold. Never match an old click by screen position.
-    fn reader_spill(&self, y: u16) -> Option<std::ops::Range<u64>> {
-        let at = self.scrollback.page.iter().find(|p| p.0 == y)?.3;
-        self.frames().into_iter().find_map(|frame| {
-            let start = self.tail_base + frame.idx as u64;
-            let range = start..start + frame.len as u64;
-            (matches!(frame.kind, Kind::Committed(_)) && range.contains(&at)).then_some(range)
-        })
+    fn reader_spill(&self, y: u16) -> Option<&reader::ReaderSpill> {
+        self.scrollback
+            .spills
+            .iter()
+            .find(|(range, ..)| range.contains(&y))
     }
 
     /// Screen rows a click on row `y` would act on (#3474): every row of a
@@ -467,13 +494,8 @@ impl<W: Write> Screen<W> {
             if self.scrollback.targets.iter().any(|(line, _)| *line == y) {
                 return vec![y];
             }
-            if let Some(range) = self.reader_spill(y) {
-                return self
-                    .scrollback
-                    .page
-                    .iter()
-                    .filter_map(|p| range.contains(&p.3).then_some(p.0))
-                    .collect();
+            if let Some((range, ..)) = self.reader_spill(y) {
+                return range.clone().collect();
             }
             return Vec::new();
         }
@@ -594,12 +616,50 @@ impl Presenter {
         Ok(())
     }
 
+    /// A historical excerpt cannot expand on the primary screen. Borrow
+    /// the same viewer as /spill open, without submitting the draft or
+    /// closing the reader's saved position.
+    pub(super) fn view_spill(&mut self, handle: &str) -> io::Result<()> {
+        let Some(archive) = &self.spills else {
+            return Ok(());
+        };
+        let spill = match archive.find(handle) {
+            Ok(spill) => spill,
+            Err(error) => {
+                return self
+                    .screen
+                    .insert_rows(vec![format!("spill viewer: {error}").into_bytes()])
+            }
+        };
+        self.screen.primary()?;
+        self.view_held(|output| {
+            let guard = crate::transcript_pager::AltScreenGuard::enter_on(
+                crate::inline_viewport::PanelOut::Tty(output),
+                None,
+            )?;
+            crate::transcript_pager::view_output(&spill, guard)
+        })
+    }
+
     /// F4: unfold and focus the newest excerpt on the screen, where it sits,
     /// or fold the window that has the keys. With nothing to unfold it says
     /// where the rest is, and changes nothing else.
     pub(super) fn fold_gesture(&mut self) -> io::Result<()> {
         if self.chat_inactive {
             return Ok(());
+        }
+        if self.screen.scrollback.active {
+            // An empty page is no reason to jump back to the live tail.
+            let last = self
+                .screen
+                .scrollback
+                .spills
+                .iter()
+                .max_by_key(|(range, ..)| range.start);
+            if self.screen.scrollback.reading() || matches!(last, Some((_, None, _))) {
+                self.screen.pending_view = last.map(|(_, _, id)| PendingView::Spill(id.clone()));
+                return Ok(());
+            }
         }
         self.resume_folds()?;
         if self.screen.fold_focused() {
@@ -665,11 +725,15 @@ impl Presenter {
                         return Ok(());
                     }
                     if self.screen.scrollback.active && row < self.screen.top {
-                        if let Some(range) = self.screen.reader_spill(row) {
+                        if let Some((_, at, handle)) = self.screen.reader_spill(row).cloned() {
+                            if self.screen.scrollback.reading() || at.is_none() {
+                                self.screen.pending_view = Some(PendingView::Spill(handle));
+                                return Ok(());
+                            }
                             self.resume_folds()?;
                             if let Some(frame) = self.screen.frames().into_iter().find(|frame| {
                                 matches!(frame.kind, Kind::Committed(_))
-                                    && self.screen.tail_base + frame.idx as u64 == range.start
+                                    && Some(self.screen.tail_base + frame.idx as u64) == at
                             }) {
                                 let lines = self.spill_lines();
                                 self.screen.focus(&frame, &lines)?;

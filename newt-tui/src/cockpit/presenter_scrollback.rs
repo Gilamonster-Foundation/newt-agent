@@ -22,6 +22,9 @@ const SYMBOLS: Symbols = Symbols {
 // Preserve the authored cell range independently of the ANSI styling.
 type PageRow = (u16, Row, Join, u64, Option<std::ops::Range<usize>>);
 
+// Visible rows, original tool excerpt (if any), retained output handle.
+pub(super) type ReaderSpill = (std::ops::Range<u16>, Option<u64>, String);
+
 #[derive(Default)]
 pub(super) struct Scrollback {
     pub(super) documents: VecDeque<crate::cockpit::documents::Published>,
@@ -52,6 +55,7 @@ pub(super) struct Scrollback {
     // navigation turns it into a reading position that survives folding.
     expanded_from_live: bool,
     pub(super) targets: Vec<(u16, u64)>,
+    pub(super) spills: Vec<ReaderSpill>,
     pub(super) page: Vec<PageRow>,
     /// Rows at the foot of the window lent to a blocking dialog, as of this
     /// paint ([`Session::lent`]). The page ends above them.
@@ -304,6 +308,22 @@ impl<W: Write> Screen<W> {
             emit((base - 1, 0), note, Join::Newline, false, None);
         }
         let mut skip_to = base;
+        // Seek by the same (occurrence, column) anchor as the reader. A tool
+        // excerpt can span several transcript rows. An Observed report spans
+        // only the first paragraph of one reflowed document.
+        let mut spills = crate::cockpit::folds::excerpts(
+            self.scrollback
+                .older
+                .iter()
+                .chain(&self.tail)
+                .map(Vec::as_slice),
+        )
+        .into_iter()
+        .map(|e| {
+            let at = base + e.start as u64;
+            ((at, 0)..(at + e.len as u64, 0), Some(at), e.handle)
+        })
+        .collect::<Vec<_>>();
         let mut documents = self.scrollback.documents.iter_mut().peekable();
         for (i, row) in self.scrollback.older.iter().chain(&self.tail).enumerate() {
             let at = base + i as u64;
@@ -312,9 +332,16 @@ impl<W: Write> Screen<W> {
             }
             if let Some(document) = documents.next_if(|doc| doc.start == at) {
                 skip_to = at + document.count as u64;
+                let mut end = usize::MAX;
                 document.visit(width, |offset, bytes, join, cells| {
+                    if bytes.is_empty() {
+                        end = end.min(offset);
+                    }
                     emit((at, offset), bytes, join, false, cells);
                 });
+                if let Some(id) = document.report_spill() {
+                    spills.push(((at, 0)..(at, end), None, id.to_owned()));
+                }
                 continue;
             }
             let entry = self
@@ -399,6 +426,14 @@ impl<W: Write> Screen<W> {
         } else {
             start
         };
+        r.spills = spills
+            .into_iter()
+            .filter_map(|(range, at, handle)| {
+                let from = lines.partition_point(|row| row.0 < range.start);
+                let to = lines.partition_point(|row| row.0 < range.end);
+                (from < to).then_some((first + from as u16..first + to as u16, at, handle))
+            })
+            .collect();
         for (y, ((at, _), row, continues, target, cells)) in (first..foot).zip(lines) {
             if target {
                 r.targets.push((y, at));
@@ -427,6 +462,7 @@ impl<W: Write> Screen<W> {
     ) -> io::Result<()> {
         if session.reading_history() {
             let view = self.viewport_rect();
+            self.scrollback.spills.clear();
             let page = &mut self.scrollback.page;
             page.clear();
             session.inspection_rows(view, |y, row, prompt| {
@@ -675,6 +711,7 @@ impl Presenter {
             screen.scrollback.close();
             screen.scrollback.resize();
             screen.scrollback.page.clear();
+            screen.scrollback.spills.clear();
             screen.scrollback.targets.clear();
         }
         screen.scrollback.active = active;
@@ -757,6 +794,7 @@ impl Presenter {
                     KeyCode::PageUp => self.screen.scrollback.step(-page),
                     KeyCode::PageDown => self.screen.scrollback.step(page),
                     KeyCode::Home => self.screen.scrollback.seek(0),
+                    KeyCode::F(4) => return Ok(false),
                     KeyCode::Esc | KeyCode::End => self.screen.scrollback.close(),
                     _ => {
                         self.screen.scrollback.close();
