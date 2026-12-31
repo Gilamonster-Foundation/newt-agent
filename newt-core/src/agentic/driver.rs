@@ -57,6 +57,7 @@ use tokio::sync::oneshot;
 use std::sync::Arc;
 
 use super::observation::ShellObservation;
+use super::responses_loop::responses_api_selected;
 use super::run_allowance::RunAllowance;
 use super::tools::exposure::member_brief::Brief;
 pub use super::tools::exposure::LoadoutReceipt;
@@ -260,7 +261,7 @@ impl TurnDriverConfig {
             api_key: None,
             chat_completions_capability: Default::default(),
             responses_capability: Default::default(),
-            openai_api: if super::responses_api_selected() {
+            openai_api: if responses_api_selected() {
                 crate::OpenAiApi::Responses
             } else {
                 crate::OpenAiApi::ChatCompletions

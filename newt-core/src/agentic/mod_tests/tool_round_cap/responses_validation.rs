@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::responses_loop::{dispatch_responses_json, tools_to_responses};
 
 // -----------------------------------------------------------------------
 // #1528 B5 — strict Responses wire validation. Every dispatch goes through
@@ -131,7 +132,7 @@ async fn assert_validation_blocks_dispatch(
     // The type system requires a ValidatedResponsesRequest to dispatch; a
     // rejected validation can never construct one, so dispatch is unreachable.
     if let Ok(validated) = responses_wire_validation::validate_responses_request(&body, &policy) {
-        let _ = super::dispatch_responses_json(
+        let _ = dispatch_responses_json(
             &client,
             &url,
             None,
@@ -263,7 +264,7 @@ async fn responses_valid_request_dispatches_exactly_once() {
         responses_wire_validation::validate_responses_request(&b5_valid_body(), &policy)
             .expect("a well-formed body validates");
     let client = reqwest::Client::new();
-    super::dispatch_responses_json(
+    dispatch_responses_json(
         &client,
         &url,
         None,
