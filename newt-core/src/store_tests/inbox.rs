@@ -627,3 +627,43 @@ fn concurrent_openers_of_a_fresh_database_all_succeed() {
         }
     }
 }
+
+/// Review of #3928: a dock peer could queue without limit, and rows it queued
+/// before the share stopped still ran afterwards.
+#[test]
+fn dock_prompts_are_capped_and_a_stopped_share_leaves_none_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let store = ConversationStore::new(root.path(), root.path(), 100).unwrap();
+    let conv = store.create("session", None).unwrap();
+    let sender = |share| DockSender {
+        share,
+        agent_fp: Some("peer".into()),
+    };
+    let dock = |share| {
+        store
+            .inject_dock_prompt(&conv, "remote", &sender(share))
+            .unwrap()
+    };
+    assert_eq!(dock(false), InjectOutcome::Enqueued);
+    for _ in 1..DOCK_PENDING_LIMIT {
+        assert_eq!(dock(true), InjectOutcome::Enqueued);
+    }
+    assert_eq!(dock(true), InjectOutcome::Full);
+    assert_eq!(dock(false), InjectOutcome::Full);
+    assert_eq!(
+        store.inject_prompt(&conv, "local web", None).unwrap(),
+        InjectOutcome::Enqueued,
+        "the cap is for dock peers only"
+    );
+
+    assert_eq!(
+        store.reject_shared_prompts(&conv).unwrap(),
+        DOCK_PENDING_LIMIT - 1
+    );
+    let kept = store.take_injected_prompt(&conv).unwrap().unwrap();
+    assert_eq!(kept.dock, Some(sender(false)));
+    let web = store.take_injected_prompt(&conv).unwrap().unwrap();
+    assert_eq!((web.body.as_str(), web.dock), ("local web", None));
+    assert_eq!(store.take_injected_prompt(&conv).unwrap(), None);
+    assert_eq!(dock(true), InjectOutcome::Enqueued, "the cap frees up");
+}

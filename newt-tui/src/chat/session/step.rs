@@ -3,6 +3,8 @@ use super::*;
 impl Session<'_> {
     pub(in crate::chat) fn run(mut self) -> anyhow::Result<Option<String>> {
         let stop = run_until_exit(|| self.step());
+        #[cfg(feature = "mesh")]
+        self.stop_dock();
         // The CLI can start another session in this process. Leave its
         // launch environment intact even after an error in the prompt loop.
         newt_core::agentic::set_session_venv(None);
@@ -25,6 +27,20 @@ impl Session<'_> {
     }
 
     fn step(&mut self) -> anyhow::Result<Step> {
+        #[cfg(feature = "mesh")]
+        if self
+            .tools
+            .dock
+            .as_ref()
+            .is_some_and(|dock| dock.conversation != self.history.active_conversation_id)
+        {
+            self.stop_dock();
+            print_newt(
+                "Agent Mesh stopped on session change",
+                self.ui.color,
+                self.ui.verbose,
+            );
+        }
         self.stores
             .context_recorder
             .bind(&self.history.active_conversation_id);
@@ -110,6 +126,14 @@ impl Session<'_> {
             // drain ran before this refresh).
             tool.contributors_consumed
                 .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        // #3503: every route here (startup, `/backends`, a persona) lands on
+        // the same picker `/model` opens, with the same save choices.
+        #[cfg(feature = "rich-tui")]
+        if self.ui.interactive && self.backend.choice.take_model_offer() {
+            if let Some(step) = self.model_panels(&["model"], false)? {
+                return Ok(step);
+            }
         }
         // #1668: the ONE preference-pin persistence site. Every operator
         // posture ACTION marked since the last pass — a successful

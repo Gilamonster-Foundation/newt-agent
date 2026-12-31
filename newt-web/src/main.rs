@@ -598,7 +598,7 @@ fn store_paths() -> (std::path::PathBuf, std::path::PathBuf) {
 /// hardening; the mechanism (the peer refusing to be docked) is proven here.
 fn dock_exposure_disabled() -> bool {
     let (state, _) = store_paths();
-    state.join("dock-exposure-disabled").exists()
+    newt_core::dock_registry::exposure_disabled(&state)
 }
 
 /// `GET /api/sessions` — this cockpit's sessions as JSON, the machine-readable

@@ -13,7 +13,7 @@
 //! Direction is not authority (K8.2): the hub is still the requester and the
 //! host the authorizer. The hub's identity is the pubkey the host dialed, and
 //! the bus only delivers a poll's reply signed by that key; the host checks it
-//! against its own dock registry on every request ([`crate::dock::serve_dock`],
+//! against its own dock registry on every request (`crate::dock::serve_dock`,
 //! the same path as the direct responder).
 //!
 //! Delivery is at most once per request, never exactly once:
@@ -360,7 +360,8 @@ async fn run(
                     // Not raced against `stopped`: a started operation
                     // runs to completion.
                     state.send_replace(UplinkState::Serving);
-                    let reply = serve_dock(state_dir.clone(), hub_fp.clone(), Ok(request)).await;
+                    let reply =
+                        serve_dock(state_dir.clone(), hub_fp.clone(), Ok(request), None).await;
                     answer = Some((id, reply));
                 }
             }

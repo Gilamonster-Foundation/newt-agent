@@ -1,4 +1,4 @@
-//! dock — the agent-mesh transport for newt-web docking (requirement 2).
+//! Agent Mesh transport for Newt session sharing and newt-web docking.
 //!
 //! A hub asks a peer newt-agent to LIST its sessions, MIRROR one session's
 //! transcript, or ENQUEUE a prompt, carried over the bus's request/reply on the
@@ -12,21 +12,23 @@
 //! handshake proves the caller shares the operator `UserKey`, but the responder
 //! still resolves the VERIFIED caller agent fingerprint (from
 //! [`RequestContext`], the envelope signer) against its OWN signed dock registry
-//! and enforces the approved [`DockScope`] per operation — so a sibling agent the
+//! and enforces the approved [`DockScope`](newt_core::dock_registry::DockScope) per operation — so a sibling agent the
 //! operator never approved is refused here, at the resource owner, not merely on
 //! the bypassable dialer. Fail-closed by default; `NEWT_INSECURE_DOCK_NO_APPROVAL`
-//! is the named unsafe opt-out. **D2 across the mesh:** `Inject` enqueues into the
+//! applies only to the legacy store-wide responder. **D2 across the mesh:** `Inject` enqueues into the
 //! peer's own store inbox via `ConversationStore::inject_prompt`; the peer's own
 //! REPL consumes it and stays the sole writer — the hub never writes a remote
 //! transcript.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use agent_mesh_bus::{Bus, BusOptions, PeerEndpoint, RequestContext, SequenceReservations, Topic};
 use agent_mesh_core::{
     AgentKey, AgentMetadata, Caveats, Fingerprint, RevocationGuard, RevocationLog, UserKey,
 };
+use anyhow::Context;
 use newt_core::dock_registry::PairingStep;
 use serde::{Deserialize, Serialize};
 
@@ -80,9 +82,13 @@ impl DockRole {
 #[must_use]
 pub fn dock_agent(user: &UserKey, role: DockRole, instance: &str) -> AgentKey {
     let label = format!("newt/dock/v1/{}/{instance}", role.name());
+    derive_agent(user, role, instance, &label)
+}
+
+fn derive_agent(user: &UserKey, role: DockRole, instance: &str, label: &str) -> AgentKey {
     AgentKey::issue_derived(
         user,
-        &label,
+        label,
         AgentMetadata {
             role: format!("newt-dock-{}", role.name()),
             host: instance.to_string(),
@@ -92,6 +98,54 @@ pub fn dock_agent(user: &UserKey, role: DockRole, instance: &str) -> AgentKey {
             caveats: Caveats::top(),
         },
     )
+}
+
+/// Load the existing operator identity and installation name.
+///
+/// # Errors
+/// Refuses a missing or unreadable operator key or an invalid instance file.
+pub fn dock_identity(state_dir: &Path) -> anyhow::Result<(UserKey, String)> {
+    let user =
+        UserKey::load(&state_dir.join("identity.pem")).context("load the operator identity")?;
+    Ok((
+        user,
+        dock_instance(state_dir).context("read the dock instance name")?,
+    ))
+}
+
+/// Use a separate endpoint for each live session, stable on resume. The
+/// private derivation label includes the conversation id, the certificate
+/// advertises only the usual installation name.
+///
+/// # Errors
+/// Propagates errors from [`dock_identity`].
+pub fn session_identity(
+    state_dir: &Path,
+    role: DockRole,
+    id: &str,
+) -> anyhow::Result<(UserKey, AgentKey)> {
+    let (user, instance) = dock_identity(state_dir)?;
+    let label = format!("newt/dock/v1/session/{}/{instance}/{id}", role.name());
+    let agent = derive_agent(&user, role, &instance, &label);
+    Ok((user, agent))
+}
+
+/// Parse the direct dial endpoint used by both Newt terminals and uplinks.
+///
+/// # Errors
+/// A dial needs a full public key and numeric socket address.
+pub fn parse_endpoint(spec: &str) -> anyhow::Result<PeerEndpoint> {
+    let (key, addr) = spec
+        .split_once('@')
+        .context("expected <public-key>@<ip>:<port>")?;
+    let key = newt_core::dock_registry::decode_agent_pubkey(key)
+        .context("the public key must be 64 hex characters")?;
+    let addr: std::net::SocketAddr = addr.parse().context("expected <ip>:<port>")?;
+    anyhow::ensure!(
+        addr.port() != 0 && !addr.ip().is_unspecified(),
+        "use a reachable address and a nonzero port"
+    );
+    Ok(PeerEndpoint::new(key, addr))
 }
 
 /// The file, in a state dir, naming this installation for [`dock_agent`].
@@ -148,6 +202,8 @@ pub fn dock_instance(state_dir: &Path) -> std::io::Result<String> {
 
 const DOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_LIMIT: usize = 30;
+/// The longest prompt a peer may queue.
+const PROMPT_LIMIT_BYTES: usize = 64 * 1024;
 
 /// A dock request from a hub to a peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +280,10 @@ fn authorize_caller(state_dir: &Path, caller_agent_fp: &str) -> Result<Authz, Do
     if dock_approval_disabled() {
         return Ok(None);
     }
+    require_approval(state_dir, caller_agent_fp)
+}
+
+fn require_approval(state_dir: &Path, caller_agent_fp: &str) -> Result<Authz, DockReply> {
     match approved_record(state_dir, caller_agent_fp) {
         Some(record) => Ok(Some(record.scope)),
         None => Err(refused(&format!(
@@ -244,6 +304,29 @@ fn approved_record(
     let (registry, _warnings) =
         newt_core::dock_registry::load_docks_with_identity(&config, &identity);
     registry.approved(agent_fp)
+}
+
+/// Recheck the local approval before each direct terminal request. The
+/// responder independently checks its approval of the caller.
+///
+/// # Errors
+/// Refuses disabled docking and unapproved or revoked peers.
+pub fn server_scope(
+    state_dir: &Path,
+    peer: &PeerEndpoint,
+) -> anyhow::Result<newt_core::dock_registry::DockScope> {
+    anyhow::ensure!(
+        !disabled(state_dir),
+        "docking disabled, use `/dock enable` first"
+    );
+    let fp = newt_core::dock_registry::agent_fingerprint_of_pubkey(&peer.agent_pubkey);
+    let record = approved_record(state_dir, &fp)
+        .context("unapproved server, compare the six words and run `newt dock approve` locally")?;
+    anyhow::ensure!(
+        record.scope.allows_read(),
+        "server scope does not permit reading"
+    );
+    Ok(record.scope)
 }
 
 /// Admit the host that sent `host`: promoted if this hub's own signed registry
@@ -300,10 +383,7 @@ fn admit_host(
     }
 }
 
-/// The marker file, in a state dir, that is the operator's dock kill switch
-/// (`/dock disable`): while it exists, every dock request is refused and every
-/// uplink closes.
-pub const DOCK_DISABLED_MARKER: &str = "dock-exposure-disabled";
+pub use newt_core::dock_registry::{exposure_disabled as disabled, DOCK_DISABLED_MARKER};
 
 /// Where a hub stands with this host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,7 +402,7 @@ pub enum HubStanding {
 /// does not approve a hub.
 #[must_use]
 pub fn hub_standing(state_dir: &Path, hub_fp: &str) -> HubStanding {
-    if state_dir.join(DOCK_DISABLED_MARKER).exists() {
+    if disabled(state_dir) {
         HubStanding::Disabled
     } else if approved_record(state_dir, hub_fp).is_some() {
         HubStanding::Approved
@@ -332,12 +412,18 @@ pub fn hub_standing(state_dir: &Path, hub_fp: &str) -> HubStanding {
 }
 
 /// Synchronous (SQLite); the async handler runs it on a blocking thread.
-fn handle_dock(state_dir: &Path, authz: Authz, req: DockRequest) -> DockReply {
+fn handle_scoped(
+    state_dir: &Path,
+    caller_agent_fp: &str,
+    authz: Authz,
+    req: DockRequest,
+    session: Option<&str>,
+) -> DockReply {
     // The operator's dock-exposure kill-switch (requirement 7): a marker file in
     // the state dir. Fail-closed — while present, every dock request is refused
     // over the MESH too, not only over HTTP, so a forcible undock is complete
     // across transports.
-    if state_dir.join(DOCK_DISABLED_MARKER).exists() {
+    if disabled(state_dir) {
         return refused("dock exposure disabled by the operator");
     }
     // Per-operation scope enforcement (skipped only under the unsafe opt-out):
@@ -361,13 +447,36 @@ fn handle_dock(state_dir: &Path, authz: Authz, req: DockRequest) -> DockReply {
     // `list_all` is cross-workspace, so the workspace arg here is irrelevant; the
     // transcript/inject paths re-open FENCED at the conversation's own workspace.
     let open = |ws: &Path| ConversationStore::new(state_dir, ws, 1000);
+    if let Some(id) = session {
+        match &req {
+            DockRequest::Transcript { conv }
+            | DockRequest::Evidence { conv }
+            | DockRequest::Inject { conv, .. }
+                if conv != id =>
+            {
+                return DockReply::NotFound
+            }
+            _ => {}
+        }
+        // Releasing or transferring the claim immediately ends access, even
+        // before the terminal returns to its prompt to close the bus.
+        if !open(state_dir).is_ok_and(|s| {
+            s.live_owner(id)
+                .ok()
+                .flatten()
+                .is_some_and(|owner| s.owns_claim(&owner))
+        }) {
+            return DockReply::NotFound;
+        }
+    }
     match req {
-        DockRequest::Attention => evidence::attention(state_dir),
+        DockRequest::Attention => evidence::attention(state_dir, session),
         DockRequest::Evidence { conv } => evidence::evidence(state_dir, &conv),
         DockRequest::ListSessions => match open(state_dir).and_then(|s| {
             let list = s.list_all()?;
             Ok(list
                 .into_iter()
+                .filter(|(c, _)| session.is_none() || session == Some(c.id.as_str()))
                 .take(SESSION_LIMIT)
                 .map(|(c, workspace)| {
                     let live = s
@@ -405,10 +514,22 @@ fn handle_dock(state_dir: &Path, authz: Authz, req: DockRequest) -> DockReply {
                 Err(_) => DockReply::NotFound,
             },
         },
+        DockRequest::Inject { text, .. } if text.len() > PROMPT_LIMIT_BYTES => refused(&format!(
+            "the prompt is longer than {PROMPT_LIMIT_BYTES} bytes"
+        )),
         DockRequest::Inject { conv, text } => match resolve_ws(state_dir, &conv) {
             None => DockReply::NotFound,
             Some(ws) => {
-                match open(Path::new(&ws)).and_then(|s| s.inject_prompt(&conv, &text, None)) {
+                let sender = newt_core::DockSender {
+                    share: session.is_some(),
+                    agent_fp: authz.map(|_| caller_agent_fp.to_string()),
+                };
+                match open(Path::new(&ws)).and_then(|s| s.inject_dock_prompt(&conv, &text, &sender))
+                {
+                    Ok(newt_core::InjectOutcome::Full) => refused(&format!(
+                        "{} remote prompts already wait in this session",
+                        newt_core::DOCK_PENDING_LIMIT
+                    )),
                     Ok(_) => DockReply::Injected,
                     Err(e) => DockReply::Error(e.to_string()),
                 }
@@ -427,16 +548,39 @@ pub(crate) async fn serve_dock(
     state_dir: PathBuf,
     caller_agent_fp: String,
     request: Result<DockRequest, String>,
+    session: Option<Weak<SessionShare>>,
 ) -> DockReply {
     tokio::task::spawn_blocking(move || {
-        let authz = match authorize_caller(&state_dir, &caller_agent_fp) {
+        let authorize = if session.is_some() {
+            require_approval
+        } else {
+            authorize_caller
+        };
+        let authz = match authorize(&state_dir, &caller_agent_fp) {
             Ok(authz) => authz,
             Err(deny) => return deny,
         };
-        match request {
-            Ok(req) => handle_dock(&state_dir, authz, req),
-            Err(e) => DockReply::Error(format!("bad dock request: {e}")),
+        let share = match session {
+            Some(weak) => match weak.upgrade() {
+                Some(active) => Some(active),
+                None => return DockReply::NotFound,
+            },
+            None => None,
+        };
+        let reply = match request {
+            Ok(req) => handle_scoped(
+                &state_dir,
+                &caller_agent_fp,
+                authz,
+                req,
+                share.as_ref().map(|s| s.id.as_str()),
+            ),
+            Err(e) => return DockReply::Error(format!("bad dock request: {e}")),
+        };
+        if let (DockReply::Injected, Some(active)) = (&reply, share) {
+            (active.wake)();
         }
+        reply
     })
     .await
     .unwrap_or_else(|e| DockReply::Error(format!("dock handler panicked: {e}")))
@@ -454,16 +598,24 @@ fn resolve_ws(state_dir: &Path, conv: &str) -> Option<String> {
         .map(|(_, w)| w)
 }
 
+/// The listener holds the only long-lived reference. Its handler must never
+/// keep a session shared after the terminal drops it.
+pub(crate) struct SessionShare {
+    id: String,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
 /// The dock **responder**: binds a bus and answers dock requests over
 /// `newt/dock/v1` from the store at `state_dir`. Mirrors `NewtMeshService`.
 pub struct NewtDockService {
     bus: Bus,
     agent_pubkey: [u8; 32],
+    session: Option<Arc<SessionShare>>,
 }
 
 impl NewtDockService {
     /// Bind on `port` (0 = ephemeral) and serve docks from `state_dir`, where
-    /// its envelope sequences are also reserved ([`dock_sequences`]).
+    /// its envelope sequences are also reserved (`dock_sequences`).
     ///
     /// # Errors
     /// Propagates a bus bind failure, or a revocation log in `state_dir` that
@@ -474,6 +626,47 @@ impl NewtDockService {
         state_dir: PathBuf,
         port: u16,
     ) -> anyhow::Result<Self> {
+        Self::bind_scoped(user, agent, state_dir, port, None).await
+    }
+
+    /// Share only the terminal's live conversation. A signed approval is
+    /// always required. Wake the local editor after enqueuing a prompt.
+    ///
+    /// # Errors
+    /// Returns an error if disabled, unclaimed, or unable to bind.
+    pub async fn bind_session(
+        user: &UserKey,
+        agent: AgentKey,
+        state_dir: PathBuf,
+        port: u16,
+        id: String,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !disabled(&state_dir),
+            "docking disabled, use `/dock enable` first"
+        );
+        let store = newt_core::ConversationStore::new(&state_dir, &state_dir, 1000)?;
+        anyhow::ensure!(
+            store
+                .live_owner(&id)?
+                .is_some_and(|owner| store.owns_claim(&owner)),
+            "this process does not own the session"
+        );
+        let share = Arc::new(SessionShare {
+            id,
+            wake: Box::new(wake),
+        });
+        Self::bind_scoped(user, agent, state_dir, port, Some(share)).await
+    }
+
+    async fn bind_scoped(
+        user: &UserKey,
+        agent: AgentKey,
+        state_dir: PathBuf,
+        port: u16,
+        session: Option<Arc<SessionShare>>,
+    ) -> anyhow::Result<Self> {
         let agent_pubkey = agent.verifying_key().to_bytes();
         let user_fp = user.fingerprint();
         let bus = bind_dock(user, agent, port, &state_dir).await?;
@@ -482,16 +675,22 @@ impl NewtDockService {
         // (the envelope signer), so the responder authorizes WHICH agent is
         // dialing against its own signed registry — complete mediation at the
         // resource owner, not merely on the (bypassable) dialer.
+        let active = session.as_ref().map(Arc::downgrade);
         bus.handle_requests_with_context(topic, move |ctx: RequestContext, body| {
+            let active = active.clone();
             let state_dir = state_dir.clone();
             let caller_agent_fp = ctx.caller_agent_fp.hex();
             async move {
                 let request = serde_json::from_slice(&body).map_err(|e| e.to_string());
-                let reply = serve_dock(state_dir, caller_agent_fp, request).await;
+                let reply = serve_dock(state_dir, caller_agent_fp, request, active).await;
                 Ok(serde_json::to_vec(&reply).unwrap_or_default())
             }
         });
-        Ok(Self { bus, agent_pubkey })
+        Ok(Self {
+            bus,
+            agent_pubkey,
+            session,
+        })
     }
 
     /// The raw agent pubkey a hub needs to build a [`PeerEndpoint`].
@@ -514,6 +713,7 @@ impl NewtDockService {
     /// # Errors
     /// Propagates a bus close failure.
     pub async fn close(self) -> anyhow::Result<()> {
+        drop(self.session);
         Ok(self.bus.close().await?)
     }
 }
@@ -589,7 +789,7 @@ fn create_genesis(log: &Path, user: &UserKey) -> anyhow::Result<()> {
 }
 
 /// Bind a dock bus on `port` (0 = ephemeral) under a derived dock key, its
-/// sequences reserved in `state_dir` ([`dock_sequences`]) and its peers checked
+/// sequences reserved in `state_dir` (`dock_sequences`) and its peers checked
 /// against the revocation log there ([`dock_revocation`]).
 async fn bind_dock(
     user: &UserKey,
@@ -619,7 +819,7 @@ pub struct DockClient {
 impl DockClient {
     /// Bind a hub-side dial bus (0 = ephemeral port), reserving its envelope
     /// sequences in `state_dir`, so hosts that outlive a hub restart still
-    /// admit it ([`dock_sequences`]).
+    /// admit it (`dock_sequences`).
     ///
     /// # Errors
     /// Propagates a bus bind failure, an unreadable sequence reservation, or a
@@ -706,10 +906,16 @@ impl DockClient {
             DockPeer::Direct(peer) => {
                 let topic = Topic::new(self.user_fp, DOCK_TOPIC);
                 let body = serde_json::to_vec(req)?;
-                let reply = self
-                    .bus
-                    .request_direct(peer, &topic, body, DOCK_TIMEOUT)
-                    .await?;
+                // The bus's reply timer starts after sending. Bound the
+                // entire dial too, including an offline peer's QUIC handshake.
+                let reply = tokio::time::timeout(
+                    DOCK_TIMEOUT,
+                    self.bus.request_direct(peer, &topic, body, DOCK_TIMEOUT),
+                )
+                .await
+                .map_err(|_| {
+                    DockError::Timeout(format!("no reply from the server in {DOCK_TIMEOUT:?}"))
+                })??;
                 Ok(serde_json::from_slice(&reply)?)
             }
             DockPeer::Uplink(host) => self.uplinks.request(host, req.clone()).await,
@@ -893,6 +1099,45 @@ mod tests {
             .expect("a derived dock key is a normal user-rooted cert");
     }
 
+    #[test]
+    fn session_keys_follow_the_conversation_without_advertising_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = UserKey::generate();
+        user.save(&dir.path().join("identity.pem")).unwrap();
+        let key = |id: &str, role| session_identity(dir.path(), role, id).unwrap().1;
+        let host = key("first", DockRole::Host);
+        assert_eq!(
+            host.public_bytes(),
+            key("first", DockRole::Host).public_bytes()
+        );
+        assert_ne!(
+            host.public_bytes(),
+            key("second", DockRole::Host).public_bytes()
+        );
+        assert_ne!(
+            host.public_bytes(),
+            key("first", DockRole::Hub).public_bytes()
+        );
+        assert_eq!(
+            host.cert().metadata.host,
+            dock_instance(dir.path()).unwrap()
+        );
+    }
+
+    #[test]
+    fn session_client_checks_the_exact_peer_and_current_local_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = UserKey::generate();
+        let host = dock_agent(&user, DockRole::Host, "test").public_bytes();
+        let peer = loopback(host, 7000);
+        assert!(server_scope(dir.path(), &peer).is_err());
+        approve_caller(&user, dir.path(), &host, DockScope::Mirror);
+        assert!(!server_scope(dir.path(), &peer).unwrap().allows_inject());
+        assert!(server_scope(dir.path(), &loopback([0; 32], 7000)).is_err());
+        std::fs::write(dir.path().join(DOCK_DISABLED_MARKER), "").unwrap();
+        assert!(server_scope(dir.path(), &peer).is_err());
+    }
+
     /// The instance name is created once, then read back; an operator-written
     /// name wins; an empty file is treated as absent.
     #[test]
@@ -954,6 +1199,10 @@ mod tests {
     /// transport is grounded by the ignored loopback-QUIC test below.
     use newt_core::dock_registry::DockScope;
     const MI: Authz = Some(DockScope::MirrorInject);
+
+    fn handle_dock(state_dir: &Path, authz: Authz, request: DockRequest) -> DockReply {
+        handle_scoped(state_dir, "caller", authz, request, None)
+    }
 
     #[test]
     fn a_hub_promotes_only_a_host_its_registry_approves_and_stages_the_rest() {
@@ -1154,6 +1403,49 @@ mod tests {
     }
 
     #[test]
+    fn session_dock_only_shares_the_selected_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = newt_core::ConversationStore::new(dir.path(), dir.path(), 100).unwrap();
+        let shared = store.create("Shared", None).unwrap();
+        store.claim(&shared).unwrap();
+        let other = store.create("Private", None).unwrap();
+        store.append_turn(&other, "not shared", "secret").unwrap();
+        let handle = |request| handle_scoped(dir.path(), "caller", MI, request, Some(&shared));
+        let DockReply::Sessions(list) = handle(DockRequest::ListSessions) else {
+            panic!("expected the selected session");
+        };
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, shared);
+        for request in [
+            DockRequest::Transcript {
+                conv: shared[..6].into(),
+            },
+            DockRequest::Transcript {
+                conv: other.clone(),
+            },
+            DockRequest::Evidence {
+                conv: other.clone(),
+            },
+            DockRequest::Inject {
+                conv: other.clone(),
+                text: "no".into(),
+            },
+        ] {
+            assert!(matches!(handle(request), DockReply::NotFound));
+        }
+        assert!(store.take_injected_prompt(&other).unwrap().is_none());
+        let DockReply::Attention(map) = handle(DockRequest::Attention) else {
+            panic!("expected the selected session's attention");
+        };
+        assert!(!map.contains_key(&other));
+        store.release(&shared).unwrap();
+        assert!(matches!(
+            handle(DockRequest::ListSessions),
+            DockReply::NotFound
+        ));
+    }
+
+    #[test]
     fn handle_dock_lists_mirrors_and_injects() {
         let dir = tempfile::tempdir().unwrap();
         let store = newt_core::ConversationStore::new(dir.path(), dir.path(), 100).unwrap();
@@ -1242,6 +1534,78 @@ mod tests {
             store.take_injected_prompt(&conv).unwrap().is_none(),
             "the refused inject must never reach the inbox"
         );
+    }
+
+    /// Review of #3928: the shared session's whole authorization path without a
+    /// bus, so it runs on every PR. The live test below grounds the transport.
+    #[tokio::test]
+    async fn a_shared_session_authorizes_every_request_against_its_own_registry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let user = UserKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = newt_core::ConversationStore::new(root, root, 100).unwrap();
+        let conv = store.create("Shared", None).unwrap();
+        store.claim(&conv).unwrap();
+        let key = [0x44u8; 32];
+        let fp = newt_core::dock_registry::agent_fingerprint_of_pubkey(&key);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let share = Arc::new(SessionShare {
+            id: conv.clone(),
+            wake: Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        });
+        let ask = |request| {
+            let weak = Some(Arc::downgrade(&share));
+            serve_dock(root.to_path_buf(), fp.clone(), Ok(request), weak)
+        };
+        let send = |text: String| {
+            ask(DockRequest::Inject {
+                conv: conv.clone(),
+                text,
+            })
+        };
+        let refused = |reply| matches!(DockError::unexpected(reply), DockError::Refused(_));
+
+        assert!(refused(ask(DockRequest::ListSessions).await), "unapproved");
+        approve_caller(&user, root, &key, DockScope::Mirror);
+        assert!(matches!(
+            ask(DockRequest::ListSessions).await,
+            DockReply::Sessions(_)
+        ));
+        assert!(refused(send("no".into()).await), "read only");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+
+        approve_caller(&user, root, &key, DockScope::MirrorInject);
+        assert!(refused(send("x".repeat(PROMPT_LIMIT_BYTES + 1)).await));
+        for _ in 0..newt_core::DOCK_PENDING_LIMIT {
+            assert!(matches!(send("go".into()).await, DockReply::Injected));
+        }
+        assert!(refused(send("one too many".into()).await), "capped");
+        assert_eq!(wakes.load(Ordering::SeqCst), newt_core::DOCK_PENDING_LIMIT);
+        let queued = store.take_injected_prompt(&conv).unwrap().unwrap();
+        assert_eq!(
+            queued.dock,
+            Some(newt_core::DockSender {
+                share: true,
+                agent_fp: Some(fp.clone()),
+            })
+        );
+
+        newt_core::dock_registry::revoke_dock_with_identity(
+            &root.join("config.toml"),
+            &root.join("identity.pem"),
+            &fp,
+        )
+        .unwrap();
+        assert!(refused(ask(DockRequest::ListSessions).await), "revoked");
+        approve_caller(&user, root, &key, DockScope::MirrorInject);
+        let ended = Some(Arc::downgrade(&share));
+        drop(share);
+        let reply = serve_dock(root.to_path_buf(), fp, Ok(DockRequest::ListSessions), ended);
+        assert!(matches!(reply.await, DockReply::NotFound), "share ended");
     }
 
     #[test]
@@ -1381,6 +1745,70 @@ mod tests {
 
         // The refused inject never reached the peer's inbox.
         assert!(store.take_injected_prompt(&conv).unwrap().is_none());
+    }
+
+    /// Ground the scoped dispatcher in a real QUIC exchange. A denied
+    /// prompt must not wake the editor. A stopped server must release an
+    /// interactive client even when the transport is still dialing.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "live transport — nightly/full mesh-integration tier only"]
+    async fn session_dock_wakes_only_its_tab_and_bounds_a_disconnected_dial() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let user = UserKey::generate();
+        user.save(&root.join("identity.pem")).unwrap();
+        let store = newt_core::ConversationStore::new(root, root, 100).unwrap();
+        let id = store.create("Shared", None).unwrap();
+        store.claim(&id).unwrap();
+        let other = store.create("Private", None).unwrap();
+        let (_, host) = session_identity(root, DockRole::Host, &id).unwrap();
+        let (_, hub) = session_identity(root, DockRole::Hub, "terminal").unwrap();
+        let caller = hub.public_bytes();
+        let (tx, mut wake) = tokio::sync::mpsc::unbounded_channel();
+        let server =
+            NewtDockService::bind_session(&user, host, root.to_owned(), 0, id.clone(), move || {
+                tx.send(()).unwrap();
+            })
+            .await
+            .unwrap();
+        let peer = loopback(server.agent_pubkey(), server.local_port());
+        let client = DockClient::bind(&user, hub, 0, root).await.unwrap();
+        assert!(matches!(
+            client.list_sessions(peer).await,
+            Err(DockError::Refused(_))
+        ));
+        approve_caller(&user, root, &caller, DockScope::Mirror);
+        let listed = client.list_sessions(peer).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        assert!(matches!(
+            client.inject(peer, &id, "no").await,
+            Err(DockError::Refused(_))
+        ));
+        approve_caller(&user, root, &caller, DockScope::MirrorInject);
+        assert!(matches!(
+            client.inject(peer, &other, "no").await,
+            Err(DockError::NotFound)
+        ));
+        assert!(wake.try_recv().is_err());
+        client.inject(peer, &id, "hello").await.unwrap();
+        wake.try_recv().unwrap();
+        assert!(wake.try_recv().is_err());
+        assert_eq!(
+            store.take_injected_prompt(&id).unwrap().unwrap().body,
+            "hello"
+        );
+        assert!(store.take_injected_prompt(&other).unwrap().is_none());
+        server.close().await.unwrap();
+        let result = tokio::time::timeout(
+            DOCK_TIMEOUT + Duration::from_secs(2),
+            client.list_sessions(peer),
+        )
+        .await;
+        client.close().await.unwrap();
+        assert!(result
+            .expect("a stopped server blocked the terminal past the deadline")
+            .is_err());
     }
 
     /// The full dock lifecycle over a REAL loopback bus (real envelopes,

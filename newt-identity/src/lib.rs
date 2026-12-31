@@ -49,8 +49,18 @@ use newt_core::Caveats;
 pub use agent_mesh_protocol::{AgentKey, AgentMetadata};
 
 mod delegation;
+#[cfg(feature = "mesh")]
+pub mod dock;
+#[cfg(feature = "mesh")]
+pub mod uplink;
+#[cfg(feature = "mesh")]
+pub use agent_mesh_bus::PeerEndpoint;
 pub use content_addressable::RawContentId;
 pub use delegation::{verify_delegation, DelegationError, VerifiedDelegation};
+#[cfg(feature = "mesh")]
+pub use dock::{DockError, NewtDockService};
+#[cfg(feature = "mesh")]
+pub use uplink::DockUplink;
 
 /// The debug-only "no caveats" lattice element used by the headless
 /// ACP worker's `--allow-no-key` fallback. Behaviorally identical to
@@ -227,7 +237,7 @@ impl From<MeshError> for EnvelopeError {
 /// Mint a delegated **plugin** [`AgentKey`] from `parent` with the requested
 /// `child_metadata`, then encode its cert chain as a base64-wrapped JSON
 /// string ready to drop into the
-/// [`AGENT_KEY_ENV`](plugins_protocol::AGENT_KEY_ENV) env var.
+/// `plugins_protocol::AGENT_KEY_ENV` env var.
 ///
 /// This is the *headless* counterpart of `newt_mesh::plugin_envelope::serialize_for_plugin`:
 /// `newt-mesh` is path-dep'd against the local `agent-mesh-core` workspace
