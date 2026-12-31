@@ -474,6 +474,7 @@ mod tests {
     use crate::agentic::content_spill::{
         SessionSpillStore, SpillProvenance, SpillRecordV1, SpillScope, SpillStore,
     };
+    use crate::agentic::responses_loop::tools_to_responses;
 
     const NONCE: [u8; 16] = [3u8; 16];
     const FOREIGN_NONCE: [u8; 16] = [9u8; 16];
@@ -688,9 +689,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("strict");
-        body["tools"] = serde_json::json!(super::super::tools_to_responses(&serde_json::json!([
-            definition
-        ])));
+        body["tools"] = serde_json::json!(tools_to_responses(&serde_json::json!([definition])));
         assert_eq!(
             validate_responses_request(&body, &base_policy()).unwrap_err(),
             WireValidationError::StrictSchemaLoss

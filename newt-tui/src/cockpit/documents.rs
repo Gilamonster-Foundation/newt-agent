@@ -66,6 +66,24 @@ impl Published {
         }
     }
 
+    /// The report is the first paragraph of a reply. Resolve its handle
+    /// from the source, before Markdown wraps the command across rows.
+    pub fn report_spill(&self) -> Option<&str> {
+        let Content::Markdown(body) = &self.content else {
+            return None;
+        };
+        if !body.document.reply {
+            return None;
+        }
+        let heading = body
+            .document
+            .source
+            .lines()
+            .next()?
+            .strip_prefix("▸ Observed · ")?;
+        super::folds::spill_handle(heading)
+    }
+
     pub fn prompt_at(&self, at: u64) -> Option<&PromptRow> {
         let Content::Prompt(rows) = &self.content else {
             return None;

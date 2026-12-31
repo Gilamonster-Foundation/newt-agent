@@ -32,6 +32,8 @@ pub(crate) enum AuditRow {
         sig: Option<String>,
         active: bool,
         unread: bool,
+        /// A verified path was absent when the operator was shown this row.
+        missing: bool,
         /// In force only because the last reload carried it over: that reload
         /// did not verify the entry (a snapshot; nothing re-checks it here).
         unverified: bool,
@@ -78,6 +80,18 @@ impl Holders {
 const NET_STANDING: &str = "MCP servers already connected keep this host until restarted";
 
 impl AuditRow {
+    #[cfg(any(feature = "rich-tui", test))]
+    pub(crate) fn missing_write(&self) -> bool {
+        matches!(
+            self,
+            Self::Durable {
+                missing: true,
+                write: true,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Session { kind, target } => format!("session  {:<8} {target}", kind.as_str()),
@@ -147,10 +161,17 @@ impl AuditRow {
             Self::Durable { active: false, .. } | Self::Saved { active: false, .. } => {
                 "inactive: grants nothing in this session; ".into()
             }
+            Self::Durable { missing: true, .. } => {
+                "Saved path missing. Keep this approval if the drive is offline. ".into()
+            }
             _ => String::new(),
         };
         if !self.is_net() {
-            note.push_str("removed at once");
+            note.push_str(if matches!(self, Self::Durable { missing: true, .. }) {
+                "Removal takes effect immediately."
+            } else {
+                "removed at once"
+            });
         }
         if let Some(keeps) = self.keeps(holders) {
             if !self.is_net() {
@@ -217,6 +238,10 @@ pub(crate) fn rows(
             sig: sig.clone(),
             active: active.is_some(),
             target: target.to_owned(),
+            missing: active.is_some()
+                && !unverified
+                && class == CapabilityClass::Fs
+                && newt_core::ocap_store::missing_fs_target(target),
             unread: false,
             unverified: active.is_some() && unverified,
         }
@@ -251,6 +276,7 @@ pub(crate) fn rows(
                 sig,
                 active: true,
                 unread: false,
+                missing: false,
                 unverified: false,
             }),
     );
@@ -393,6 +419,7 @@ pub(crate) fn remove(
             write,
             sig,
             active,
+            missing,
             ..
         } => {
             let config = state
@@ -403,7 +430,13 @@ pub(crate) fn remove(
                 &config,
                 reviewed,
                 &[(*class, *index)],
-                |_, _| Ok(()),
+                |_, name| {
+                    anyhow::ensure!(
+                        !missing || newt_core::ocap_store::missing_fs_target(name),
+                        "path is no longer missing or could not be checked; review it again"
+                    );
+                    Ok(())
+                },
                 newt_core::atomic_fs::sync_parent,
                 &WORDING,
             )
@@ -542,8 +575,8 @@ pub(crate) fn list_lines(state: &PermissionPromptState, holders: Option<&Holders
 
 #[cfg(feature = "rich-tui")]
 fn confirmed(ask: crate::SlashAsk<'_>, row: &AuditRow, holders: Option<&Holders>) -> bool {
-    use newt_core::interaction_surface::SurfaceInteraction;
-    let interaction = SurfaceInteraction::blocking(newt_core::interaction_form::confirm(
+    confirm(
+        ask,
         format!(
             "Remove this approval?\n\n{}\n\n{}",
             row.label(),
@@ -552,11 +585,45 @@ fn confirmed(ask: crate::SlashAsk<'_>, row: &AuditRow, holders: Option<&Holders>
         "Cancel is the default.",
         "Remove",
         "Cancel (default)",
-    ))
-    .with_default_option(
-        newt_interaction::OptionId::new(newt_core::interaction_form::NO)
-            .expect("constant option id"),
-    );
+    )
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn offer_review(ask: crate::SlashAsk<'_>, missing: bool) -> bool {
+    if missing {
+        confirm(
+            ask,
+            "Newt skipped a write permission for a missing path. Review missing approvals?",
+            "Keep approvals for paths you plan to reconnect or recreate. Newt asks before removal and keeps a backup.",
+            "Review",
+            "Keep (default)",
+        )
+    } else {
+        confirm(
+            ask,
+            "The same command was denied twice. Review recent permission decisions?",
+            "An approval may still need a retry. Review does not run commands or change permissions.",
+            "Review",
+            "Dismiss (default)",
+        )
+    }
+}
+
+#[cfg(feature = "rich-tui")]
+fn confirm(
+    ask: crate::SlashAsk<'_>,
+    body: impl Into<String>,
+    hint: &str,
+    yes: &str,
+    no: &str,
+) -> bool {
+    use newt_core::interaction_surface::SurfaceInteraction;
+    let interaction =
+        SurfaceInteraction::blocking(newt_core::interaction_form::confirm(body, hint, yes, no))
+            .with_default_option(
+                newt_interaction::OptionId::new(newt_core::interaction_form::NO)
+                    .expect("constant option id"),
+            );
     match ask(&interaction) {
         newt_policy::HumanQuestionOutcome::Answer(answer) => {
             newt_core::interaction_form::resolve(&interaction.definition, &answer)
@@ -572,6 +639,7 @@ pub(crate) fn run_panel(
     state: &mut PermissionPromptState,
     journal: &Journal<'_>,
     session: &Session<'_>,
+    missing_only: bool,
     ask: crate::SlashAsk<'_>,
     mut open: impl FnMut(u16) -> Option<crate::session_worker::PanelWindow>,
 ) -> Vec<String> {
@@ -580,7 +648,15 @@ pub(crate) fn run_panel(
     let mut panel = crate::ocap_audit_panel::OcapAuditPanel::new(Vec::new(), Vec::new(), holders);
     loop {
         // Re-read each round: the file the operator confirms is the file shown.
-        let (rows, reviewed, mut lines) = listing(state);
+        let (mut rows, reviewed, mut lines) = listing(state);
+        if missing_only {
+            rows.retain(AuditRow::missing_write);
+            if rows.is_empty() {
+                messages.extend(lines);
+                return messages;
+            }
+            lines.push("Missing write paths · Esc keeps the remaining approvals".into());
+        }
         if let Some(last) = messages.last() {
             lines.insert(0, last.clone());
         }
@@ -612,11 +688,12 @@ pub(crate) fn lines(
     journal: &Journal<'_>,
     session: &Session<'_>,
     interactive: bool,
+    missing_only: bool,
     ask: crate::SlashAsk<'_>,
     open: impl FnMut(u16) -> Option<crate::session_worker::PanelWindow>,
 ) -> Vec<String> {
     if interactive && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        run_panel(state, journal, session, ask, open)
+        run_panel(state, journal, session, missing_only, ask, open)
     } else {
         list_lines(state, session.holders.as_ref())
     }

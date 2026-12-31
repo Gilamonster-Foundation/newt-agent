@@ -568,6 +568,8 @@ impl TurnRows {
 pub(crate) use terminal::run_lines_view;
 #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
 pub(crate) use terminal::run_output_pager;
+#[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+pub(crate) use terminal::view_output;
 /// Re-exported for the cockpit presenter, which holds one while an operator's
 /// panel draws on the alternate screen (#3056), and for the real-PTY
 /// acceptance test (#1677), which drops it mid-unwind in a child process to
@@ -847,7 +849,14 @@ mod terminal {
         surface: &mut dyn InputSurface,
         terminal_owns_turn: bool,
     ) -> io::Result<()> {
-        let mut guard = AltScreenGuard::for_surface(surface, terminal_owns_turn)?;
+        view_output(
+            spill,
+            AltScreenGuard::for_surface(surface, terminal_owns_turn)?,
+        )
+    }
+
+    #[cfg(feature = "live-spill")]
+    pub(crate) fn view_output(spill: &CompletedSpill, mut guard: AltScreenGuard) -> io::Result<()> {
         #[cfg(unix)]
         let _mouse = guard.capture()?;
         let mut layout = Layout::viewer();

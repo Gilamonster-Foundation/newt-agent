@@ -12,6 +12,7 @@
 //! on the `anthropic_loop_env` lane.
 
 use super::*;
+use crate::agentic::responses_loop::dispatch_with_decoder;
 use crate::{BackendKind, MemMessage};
 use newt_policy::caveats::Caveats;
 use std::sync::{Arc, Mutex};

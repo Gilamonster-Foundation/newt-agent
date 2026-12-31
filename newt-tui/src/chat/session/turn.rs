@@ -461,6 +461,8 @@ impl Session<'_> {
                             &turn_capabilities,
                             cognition,
                         );
+                        #[cfg(feature = "rich-tui")]
+                        self.offer_access_review(turn.model_input_origin.is_operator());
                     }
                     Err(e) => {
                         let error = format!("{e:#}");

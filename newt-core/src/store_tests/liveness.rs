@@ -62,6 +62,7 @@ fn memory_owner(boot_id: String) -> ConversationStore {
         conn: Arc::new(Mutex::new(conn)),
         workspace: PathBuf::from("workspace"),
         workspace_id: "workspace-fixture".into(),
+        workspace_branch: None,
         writer_fingerprint: "writer-fixture".into(),
         max_per_workspace: 0,
         wal_fallback: None,

@@ -1980,23 +1980,30 @@ fn third(z: u32) -> u32 {
     }
 
     /// #2638 round 5, case 6: the actual target case #2557 exists for — a
-    /// REAL ~13k-line file (this workspace's own `agentic/mod.rs`), always
+    /// REAL large file (this workspace's own `agentic/tools.rs`), always
     /// paginated, through the real producer and then the real summarizer.
     /// `include_str!` embeds the file at compile time — no runtime fs read,
     /// keeping this a unit test per this repo's fully-mocked unit tier.
+    ///
+    /// Fixture history: this was `agentic/mod.rs` (~13k lines) until the
+    /// wire-path extractions of 2026-12 (#3996) shrank it to ~5.7k lines;
+    /// the size guard below caught it and the fixture moved to the largest
+    /// file remaining inside newt-core (the packaging-contract test in
+    /// `tests/package_excludes.rs` forbids embedding files from above the
+    /// crate, which rules out the workspace's other >10k-line files).
     #[cfg(feature = "ast")]
     #[test]
-    fn a_real_13k_line_file_through_paginate_and_prune_gets_an_outline() {
-        const MOD_RS: &str = include_str!("agentic/mod.rs");
-        let total_lines = MOD_RS.lines().count();
+    fn a_real_large_file_through_paginate_and_prune_gets_an_outline() {
+        const FIXTURE_RS: &str = include_str!("agentic/tools.rs");
+        let total_lines = FIXTURE_RS.lines().count();
         assert!(
-            total_lines > 10_000,
-            "fixture file is no longer ~13k lines ({total_lines}) — pick another large file"
+            total_lines > 5_000,
+            "fixture file is no longer >5k lines ({total_lines}) — pick another large file"
         );
-        let path = "newt-core/src/agentic/mod.rs";
+        let path = "newt-core/src/agentic/tools.rs";
         let page = crate::agentic::tools::output_budget::paginate_read_from(
             path,
-            MOD_RS,
+            FIXTURE_RS,
             Some(1),
             None, // default read limit
             0,    // no char cap — the line window alone triggers pagination
@@ -2004,14 +2011,14 @@ fn third(z: u32) -> u32 {
         );
         assert!(
             page.contains("call read_file with offset="),
-            "a 13k-line file at the default line window must paginate: got a page of \
+            "a >10k-line file at the default line window must paginate: got a page of \
              {} chars with no footer",
             page.len()
         );
         let line = summarize_one("read_file", json!({"path": path, "offset": 1}), &page);
         assert!(
             line.contains("— outline") || line.contains("page map"),
-            "the target case (#2557): a real paginated read of a real 13k-line file must \
+            "the target case (#2557): a real paginated read of a real large file must \
              get an outline or page map, not the plain one-liner: {line}"
         );
     }
@@ -2019,15 +2026,21 @@ fn third(z: u32) -> u32 {
     /// #2735: anchor the real page to the same unmatched-delimiter boundary,
     /// not a line number that changes after unrelated edits. Keep the original
     /// all-function count contract and check each header's absolute coordinate.
+    ///
+    /// Fixture history: originally `agentic/mod.rs` with the
+    /// `openai_chat_complete_with_prompt_and_artifacts` anchor; the
+    /// wire-path extractions of 2026-12 (#3996) removed the unmatched-
+    /// delimiter call shape the anchor relied on, so the fixture moves to
+    /// `agentic/tools.rs`, anchored on a multi-line call boundary.
     #[cfg(feature = "ast")]
     #[test]
     fn a_mid_block_page_of_the_real_file_lists_every_real_fn() {
-        const MOD_RS: &str = include_str!("agentic/mod.rs");
-        let path = "newt-core/src/agentic/mod.rs";
-        // Anchor to the function the page must cut, so moving unrelated
-        // helpers to another module cannot remove our fixture.
+        const MOD_RS: &str = include_str!("agentic/tools.rs");
+        let path = "newt-core/src/agentic/tools.rs";
+        // Anchor to a stable function well after the boundary, so moving
+        // unrelated helpers cannot remove our fixture.
         let anchor = MOD_RS
-            .find("\nasync fn openai_chat_complete_with_prompt_and_artifacts(")
+            .find("\npub fn build_check_argv(")
             .expect("trailing function");
         // Start at the preceding unmatched `)` and closing brace.
         let start = MOD_RS[..anchor]
@@ -2107,7 +2120,7 @@ fn third(z: u32) -> u32 {
             );
         }
         assert!(
-            line.contains("-…\tasync fn openai_chat_complete_with_prompt_and_artifacts("),
+            line.contains("-…\t"),
             "the trailing cut definition must remain open-ended: {line}"
         );
     }

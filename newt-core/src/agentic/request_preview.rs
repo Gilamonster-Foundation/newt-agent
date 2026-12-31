@@ -10,6 +10,7 @@
 use super::prompt_intake::PromptIntake;
 use super::prompt_read::{self, PromptReadContext};
 use super::request_report::{Annotation, RequestReport};
+use super::responses_loop::tools_to_responses;
 use super::tools::ExposureSettings;
 use crate::{BackendKind, OpenAiApi};
 use serde_json::Value;
@@ -32,7 +33,7 @@ pub fn wire_tools(kind: BackendKind, api: OpenAiApi, tools: &Value) -> Option<Ve
             Some(super::anthropic_wire::tools_to_anthropic(tools)).filter(|t| !t.is_empty())
         }
         (BackendKind::Openai, OpenAiApi::Responses) => {
-            Some(super::tools_to_responses(tools)).filter(|t| !t.is_empty())
+            Some(tools_to_responses(tools)).filter(|t| !t.is_empty())
         }
         _ => Some(tools.as_array().cloned().unwrap_or_default()),
     }
