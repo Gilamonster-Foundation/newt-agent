@@ -156,6 +156,19 @@ impl<W: Write> Screen<W> {
 }
 
 impl Screen {
+    /// A real grow can finish inside the alternate screen, with no second
+    /// resize event. A change of height still belongs to the resize handler.
+    pub(super) fn primary_growth(&mut self) -> Option<u16> {
+        if self.inspection.is_some()
+            || self.caret_frame.is_none()
+            || !self.tty.state.reflowing.swap(false, Ordering::Relaxed)
+        {
+            return None;
+        }
+        let (cols, rows) = self.terminal_size().ok()?;
+        (rows == self.rows && cols > self.cols).then_some(cols)
+    }
+
     /// A terminal can move visible rows to scrollback *before* delivering
     /// SIGWINCH. Park the header and spacer before opening a reader.
     /// Keep the live session, keys and editor with the same presenter.
@@ -168,6 +181,19 @@ impl Screen {
             let mut bytes = Vec::new();
             let parked = self.park_header(&mut bytes)?;
             erase_block(&mut bytes, self.top - parked, self.rows)?;
+            let primary_top = self.top - parked;
+            if self.anchor_footer && primary_top < self.rows - 1 {
+                // A multiplexer can reclaim a scrollbar column on entry and
+                // put it back after the first cursor report on exit. Keep
+                // the primary at full height across both reflows without
+                // moving the first free row below the transcript.
+                queue!(
+                    bytes,
+                    MoveTo(0, self.rows - 1),
+                    crossterm::style::Print(' '),
+                    MoveTo(0, primary_top)
+                )?;
+            }
             self.tty.write_all(&bytes)?;
             self.tty.flush()?;
             let out = crate::inline_viewport::PanelOut::Tty(self.tty.try_clone()?);
@@ -266,10 +292,16 @@ impl<W: Write> Screen<W> {
             // cursor at column zero just below the last transcript line.
             // A grow can pull rows back down from native scrollback.
             self.top -= saved.parked;
-            self.top = self.restored_top(rows);
+            let restored = self.restored_top(rows).min(rows - 1);
+            // The extra columns may belong only to the reader. Keep the
+            // first primary paint inside the width both buffers have seen.
+            // Once painted, accept a confirmed grow on the next frame.
+            let reflowing = self.anchor_footer && cols > self.cols;
+            self.tty.state.reflowing.store(reflowing, Ordering::Relaxed);
+            let cols = if reflowing { self.cols } else { cols };
             let status = self.status_rows.min(rows.saturating_sub(1));
             let editor = (self.block_h - self.status_rows).min(rows - status);
-            self.resize(cols, rows, editor, status, None)?;
+            self.resize(cols, rows, editor, status, Some(restored))?;
         } else if saved.parked > 0 {
             self.restore_footer(saved.top - saved.parked)?;
         }
@@ -284,7 +316,9 @@ impl<W: Write> Screen<W> {
     pub(super) fn primary_cursor(&mut self) -> Option<(u16, u16)> {
         if self.can_query_cursor {
             if let Some(_reader) = newt_core::tty::try_watch_stdin() {
-                match PtyCapture::query_cursor_on(&mut self.tty) {
+                // A cursor query emits no glyphs. Keep autowrap enabled
+                // if the host reflows the primary while answering it.
+                match PtyCapture::query_cursor_on(&mut self.tty.file) {
                     Ok(position) => return Some(position),
                     Err(_) => self.can_query_cursor = false,
                 }
@@ -412,6 +446,19 @@ mod tests {
         assert_eq!(screen.tail.back().unwrap(), b"D");
         assert!(!log.text().contains("past"));
         assert_eq!(screen.viewport_rect().bottom(), 8);
+    }
+
+    /// The ready screen parked only layout. The cursor moved down by
+    /// the number of rows the terminal pulled from native scrollback.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn growing_an_empty_primary_returns_shell_rows_to_history() {
+        let (mut screen, log) = screen_with_block(103, 40, 0, 3, &[], (0, 0));
+        screen.anchor_footer = true;
+        screen.forget_caret();
+        screen.resize(103, 57, 3, 0, Some(17)).unwrap();
+        assert_eq!(log.text().matches('\n').count(), 17, "{:?}", log.text());
+        assert_eq!(screen.padding, screen.top);
     }
 
     /// #3793. On return from a taller inspector the saved viewport can
