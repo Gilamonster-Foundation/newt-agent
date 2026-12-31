@@ -60,9 +60,13 @@ fn marker(rows: &[String]) -> Option<(String, usize)> {
         part = parts.next()?.strip_prefix("  ")?;
         text.to_mut().push_str(part);
     }
+    Some((spill_handle(&text)?.to_owned(), rows.len() - parts.len()))
+}
+
+pub(super) fn spill_handle(text: &str) -> Option<&str> {
     let (_, rest) = text.split_once("/spill open [")?;
     let (handle, _) = rest.split_once(']')?;
-    (!handle.is_empty()).then(|| (handle.to_owned(), rows.len() - parts.len()))
+    (!handle.is_empty()).then_some(handle)
 }
 
 /// Every committed excerpt in `rows`, top to bottom.

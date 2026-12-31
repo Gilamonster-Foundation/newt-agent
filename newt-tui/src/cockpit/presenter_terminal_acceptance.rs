@@ -52,11 +52,15 @@ pub(crate) fn flock_enter_ended_case() {
     cockpit
         .agent_action(crate::agent_list::ListAction::SwitchIn(id))
         .unwrap();
-    let view = cockpit.pending_agent_view;
+    let view = cockpit.screen.pending_view.take();
     let switched = cockpit.switch.name().map(str::to_string);
     drop(cockpit);
     drop(tty);
-    assert_eq!(view, Some(id), "Enter must open the ended member's log");
+    assert_eq!(
+        view,
+        Some(PendingView::Agent(id)),
+        "Enter must open the ended member's log"
+    );
     assert_eq!(switched, None, "an ended member must not be switched into");
 }
 

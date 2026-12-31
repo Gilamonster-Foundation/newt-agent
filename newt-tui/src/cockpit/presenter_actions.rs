@@ -352,6 +352,69 @@ pub(crate) fn inline_history_case() {
     );
     presenter.screen.scrollback.close();
     presenter.draw().unwrap();
+    // Ground the reader hit test with a real SGR click. A newer archive
+    // entry must not replace the selected one, even past the live tail.
+    let old = archive.retain("ARCHIVED_RESULT\n").unwrap().tail();
+    archive.retain("A_DIFFERENT_RESULT\n").unwrap();
+    let marker = format!("▲ 1 line hidden  [F4 unfolds · /spill open [{old}]]");
+    presenter
+        .screen
+        .insert_rows(vec![marker.into_bytes()])
+        .unwrap();
+    presenter
+        .screen
+        .insert_rows(vec![b"later".to_vec(); 80])
+        .unwrap();
+    presenter.draw().unwrap();
+    tty.type_bytes(b"keep draft\x1b[5~\x1b[H");
+    presenter.poll_keys().unwrap();
+    presenter.draw().unwrap();
+    let marker_row = |p: &Presenter| {
+        p.screen
+            .scrollback
+            .page
+            .iter()
+            .find(|r| String::from_utf8_lossy(&r.1).contains(&old))
+            .expect("the historical spill is in view")
+            .0
+            + 1
+    };
+    let y = marker_row(&presenter);
+    let close = tty.type_when_painted("ARCHIVED_RESULT", b"\x1b");
+    tty.type_bytes(format!("\x1b[<0;36;{y}M\x1b[<0;36;{y}m").as_bytes());
+    presenter.poll_keys().unwrap();
+    assert!(
+        close.join().unwrap(),
+        "click did not open the retained spill"
+    );
+    presenter.draw().unwrap();
+    assert_eq!(marker_row(&presenter), y, "lost the reader's position");
+    let before_key = tty.settled().len();
+    tty.type_bytes(b"\x1bOS\x1b");
+    presenter.poll_keys().unwrap();
+    presenter.draw().unwrap();
+    assert!(tty.settled()[before_key..].contains("ARCHIVED_RESULT"));
+    assert_eq!(marker_row(&presenter), y, "F4 lost the reader's position");
+    tty.type_bytes(b"\x1b[6~\x1b[6~");
+    presenter.poll_keys().unwrap();
+    presenter.draw().unwrap();
+    assert!(presenter.screen.scrollback.reading());
+    let first_row = presenter.screen.scrollback.page[0].3;
+    assert!(presenter
+        .screen
+        .scrollback
+        .page
+        .iter()
+        .all(|r| !String::from_utf8_lossy(&r.1).contains(&old)));
+    tty.type_bytes(b"\x1bOS");
+    presenter.poll_keys().unwrap();
+    presenter.draw().unwrap();
+    assert!(
+        presenter.screen.scrollback.reading(),
+        "F4 on a page without a spill must not jump to the end"
+    );
+    assert_eq!(presenter.screen.scrollback.page[0].3, first_row);
+    assert_eq!(presenter.editor.draft(), "keep draft");
     presenter.finish().unwrap();
     assert!(modes_equal(&before, &termios_of(0)));
 }

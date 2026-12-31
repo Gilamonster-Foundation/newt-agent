@@ -297,6 +297,43 @@ fn assistant_paragraph_reflows_from_source_and_has_just_one_marker() {
     }
 }
 
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_reflowed_report_opens_only_from_its_marker() {
+    use crate::completed_spill::CompletedSpillArchive;
+    let (mut s, _) = screen_with_block(104, 24, 21, 3, &[], (0, 21));
+    let mut session = Session::new(true);
+    let archive = Arc::new(CompletedSpillArchive::with_limits(8, 32768, 8192));
+    session.set_history(archive.enable_history());
+    session.transition(Phase::Ready);
+    session.measure(104, 24, 3);
+    session.finished_lines();
+    let reply =
+        "▸ Observed · 12 lines hidden  [F4 unfolds · /spill open [uljhqv2y]]\n\nExplanation";
+    assert!(archive.reply(reply, true));
+    s.commit_session(&mut session, "test").unwrap();
+    let first = s.top - s.tail.len() as u16;
+    assert_eq!(s.click_target(first), [first], "short transcript");
+    assert!(s.click_target(s.top - 1).is_empty());
+    s.scrollback.active = true;
+    for width in [103, 36, 24, 103] {
+        s.read_page(1, width);
+        let page = &s.scrollback.page;
+        let end = page
+            .iter()
+            .position(|r| visible_text(&r.1).contains("]]"))
+            .unwrap();
+        let expected: Vec<_> = page[..=end].iter().map(|r| r.0).collect();
+        for row in &page[..=end] {
+            assert_eq!(s.click_target(row.0), expected, "width {width}");
+        }
+        assert!(page[end + 1..]
+            .iter()
+            .all(|r| s.click_target(r.0).is_empty()));
+        assert!(visible_text(&page.last().unwrap().1).contains("Explanation"));
+    }
+}
+
 /// #3858: the command preview borrows three rows for a frame. A terminal
 /// can show every write, including an erase between two completed draws.
 #[test]
@@ -922,6 +959,37 @@ fn the_live_reader_keeps_spill_clicks_on_their_actual_rows() {
     s.read_page(4, 44);
     assert_eq!(s.click_target(10), [9, 10, 11]);
     assert!(s.click_target(12).is_empty());
+}
+
+/// A visible historical marker belongs to the page being read, even
+/// when the primary screen holds a different, newer result.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn scrolled_spill_keeps_a_click_target_across_wraps() {
+    let (mut s, _) = screen_with_block(38, 16, 13, 3, &[], (0, 13));
+    s.scrollback.older.extend([
+        b"intro".to_vec(),
+        "▲ 1 line hidden  [F4 unfolds · /spill open [uljhqv2y]]"
+            .as_bytes()
+            .to_vec(),
+        b"next row".to_vec(),
+    ]);
+    s.tail_base = 3;
+    s.tail
+        .extend((0..20).map(|i| format!("T{i:02}").into_bytes()));
+    s.tail.push_back(
+        "▲ 5 lines hidden  [/spill open [abcd2345]]"
+            .as_bytes()
+            .to_vec(),
+    );
+    s.scrollback.active = true;
+    s.read_page(4, 37);
+    s.scrollback.seek(0);
+    s.read_page(4, 37);
+    assert_eq!(s.click_target(5), [5, 6]);
+    assert_eq!(s.click_target(6), [5, 6]);
+    assert!(s.click_target(4).is_empty());
+    assert!(s.click_target(7).is_empty());
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 07:54 EST | Date: 2026-12-26

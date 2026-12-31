@@ -360,6 +360,7 @@ struct Screen<W: Write = File> {
     /// Rows that have left the front of `tail`: `tail[i]` is row `tail_base + i` of
     /// every row this screen has inserted.
     tail_base: u64,
+    pending_view: Option<PendingView>,
     /// Spill excerpts unfolded on the screen; see `presenter_folds.rs`.
     #[cfg(feature = "live-spill")]
     open: Vec<folds_on_screen::OpenFold>,
@@ -1487,6 +1488,14 @@ fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
     held
 }
 
+/// A local reader takes stdin only after the event dispatcher releases it.
+#[derive(Debug, PartialEq, Eq)]
+enum PendingView {
+    Agent(u64),
+    #[cfg(feature = "live-spill")]
+    Spill(String),
+}
+
 /// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
@@ -1525,11 +1534,6 @@ pub(crate) struct Presenter {
     /// True only while a blocking window owns the keyboard. The editor draft
     /// stays mounted in memory and takes no keys until the window closes.
     chat_inactive: bool,
-    /// #3334: a sub-agent whose log the operator asked to see. Opened by
-    /// `poll_keys` once it has released stdin, never from inside the key
-    /// dispatch that asked: the view reads keys itself, and reading them
-    /// while the dispatcher still owns stdin deadlocks.
-    pending_agent_view: Option<u64>,
     /// #3569: whether the prompt is `main`'s or a durable sub-agent's.
     switch: crate::flock_view::Switch,
     dirty: bool,
@@ -1706,6 +1710,7 @@ impl Presenter {
             painted_widths: Vec::new(),
             tail: VecDeque::new(),
             tail_base: 0,
+            pending_view: None,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
             #[cfg(feature = "live-spill")]
@@ -1742,7 +1747,6 @@ impl Presenter {
             was_suspended: false,
             serving_command: false,
             chat_inactive: false,
-            pending_agent_view: None,
             switch: crate::flock_view::Switch::default(),
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
@@ -2346,12 +2350,17 @@ impl Presenter {
                 continue;
             }
             self.on_event(evt)?;
+            if self.screen.pending_view.is_some() {
+                break;
+            }
         }
-        // #3334: a view the keys above asked for opens only now, with the
-        // watcher token released, for the reason F4 releases it above.
+        // #3334: a viewer would deadlock if the dispatcher still held stdin.
         drop(input);
-        if let Some(id) = self.pending_agent_view.take() {
-            self.view_agent(id)?;
+        match self.screen.pending_view.take() {
+            Some(PendingView::Agent(id)) => self.view_agent(id)?,
+            #[cfg(feature = "live-spill")]
+            Some(PendingView::Spill(handle)) => self.view_spill(&handle)?,
+            None => {}
         }
         Ok(())
     }
@@ -2914,14 +2923,14 @@ impl Presenter {
                 roster.stop_all();
             }
             // Only noted here. `poll_keys` opens it after it lets go of stdin.
-            ListAction::View(id) => self.pending_agent_view = Some(id),
+            ListAction::View(id) => self.screen.pending_view = Some(PendingView::Agent(id)),
             // #3569: a durable sub-agent takes the prompt; `main` runs on.
             ListAction::SwitchIn(id) => {
                 let rows = self.switch.switch_in(&roster, id);
                 if rows.is_empty() {
                     // The list is a frame old: a member that ended since is
                     // viewed rather than switched into.
-                    self.pending_agent_view = Some(id);
+                    self.screen.pending_view = Some(PendingView::Agent(id));
                 }
                 self.show_rows(rows)?;
             }
@@ -2950,6 +2959,18 @@ impl Presenter {
         let Some(row) = roster.row(id) else {
             return Ok(());
         };
+        self.view_held(|output| {
+            crate::transcript_pager::run_lines_view(
+                &row.role,
+                CLOCK_TICK,
+                |width| crate::agent_list::view(&roster, id, width),
+                output,
+            )
+        })
+    }
+
+    /// Lend the terminal to a local viewer while retaining incoming output.
+    fn view_held(&mut self, show: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
         let output = self.screen.tty.try_clone()?;
         let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
         // The session goes on printing while the view is open: a run's line
@@ -2970,12 +2991,7 @@ impl Presenter {
                 let _stop = crate::RestoreOnDrop {
                     restore: || stop.store(true, Ordering::Release),
                 };
-                crate::transcript_pager::run_lines_view(
-                    &row.role,
-                    CLOCK_TICK,
-                    |width| crate::agent_list::view(&roster, id, width),
-                    output,
-                )
+                show(output)
             };
             let held = hold.and_then(|hold| hold.join().ok()).unwrap_or_default();
             (result, held)
@@ -3597,6 +3613,7 @@ mod tests {
             painted_widths: widths.to_vec(),
             tail: VecDeque::new(),
             tail_base: 0,
+            pending_view: None,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
             #[cfg(feature = "live-spill")]

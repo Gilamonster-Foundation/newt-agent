@@ -8650,6 +8650,11 @@ fn parse_spill_command(input: &str) -> anyhow::Result<SpillCommand> {
         if tail.is_empty() {
             return Ok(SpillCommand::Last);
         }
+        // Accept a command copied verbatim from the retained-output marker.
+        let tail = tail
+            .strip_prefix('[')
+            .and_then(|id| id.strip_suffix(']'))
+            .unwrap_or(tail);
         if tail.split_whitespace().count() != 1 {
             anyhow::bail!("/spill open needs one result id");
         }
