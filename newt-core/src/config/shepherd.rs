@@ -63,6 +63,16 @@ impl ShepherdSetting {
             .find(|s| s.as_str().eq_ignore_ascii_case(text))
     }
 
+    /// What the value does: the one copy the model's
+    /// `shepherd_mode` tool and the question it asks the operator all show.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Off => "the planner implements its own plan",
+            Self::On => "every approved plan of more than one step goes to members",
+        }
+    }
+
     /// A plan of one step has nothing to hand out, so it is never shepherded.
     #[must_use]
     pub fn at_approval(self, open_steps: usize) -> AtApproval {
@@ -96,14 +106,27 @@ impl std::fmt::Display for ShepherdSetting {
 }
 
 impl ShepherdSetting {
-    /// The setting in force: a valid session override, else `[tui] shepherd`,
-    /// else the default. Pure, so callers and tests never race on the
-    /// environment.
+    /// Resolve a supplied override without reading the process environment.
     #[must_use]
     pub fn resolve(session_override: Option<&str>, cfg: &Config) -> Self {
         session_override
             .and_then(Self::parse)
-            .unwrap_or_else(|| cfg.tui.as_ref().map(|t| t.shepherd).unwrap_or_default())
+            .unwrap_or_else(|| Self::configured(cfg))
+    }
+
+    /// `[tui] shepherd` as configured, else the default. Pure, so callers and
+    /// tests never race on the environment.
+    #[must_use]
+    pub fn configured(cfg: &Config) -> Self {
+        cfg.tui.as_ref().map(|t| t.shepherd).unwrap_or_default()
+    }
+
+    /// This configured value under the live [`SHEPHERD_ENV`] override, which
+    /// wins when valid. The approval path and the tool read the same value.
+    #[must_use]
+    pub fn live(self) -> Self {
+        let session = std::env::var(SHEPHERD_ENV).ok();
+        session.as_deref().and_then(Self::parse).unwrap_or(self)
     }
 }
 
@@ -111,7 +134,7 @@ impl ShepherdSetting {
 /// [`SHEPHERD_ENV`] override.
 #[must_use]
 pub fn shepherd_setting(cfg: &Config) -> ShepherdSetting {
-    ShepherdSetting::resolve(std::env::var(SHEPHERD_ENV).ok().as_deref(), cfg)
+    ShepherdSetting::configured(cfg).live()
 }
 
 /// One of the two seats a shepherd round fills.

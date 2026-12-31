@@ -46,6 +46,31 @@ pub trait PlanModeControl: Send + Sync {
     fn implementing_approved_plan(&self) -> bool {
         false
     }
+
+    /// #3440: the session's `shepherd` setting, for the model's
+    /// `shepherd_mode` tool. `None` where the embedder has no such setting.
+    fn shepherd(&self) -> Option<crate::config::ShepherdSetting> {
+        None
+    }
+
+    /// Change the session's `shepherd` setting. Called only once the operator
+    /// has said yes to the change. Implementations write what `/flock
+    /// shepherd` writes, through the same recorder, so the change is
+    /// journalled like one the operator typed, with `shepherd_mode` as its
+    /// route.
+    fn set_shepherd(&self, _to: crate::config::ShepherdSetting) -> Result<(), String> {
+        Err("this session has no shepherd setting".to_string())
+    }
+
+    /// Whether the operator already declined a change to this value during
+    /// the current turn. One no settles the value until the turn ends.
+    fn shepherd_declined(&self, _to: crate::config::ShepherdSetting) -> bool {
+        false
+    }
+
+    /// The operator declined a change to this value. Remembered until the
+    /// turn ends.
+    fn decline_shepherd(&self, _to: crate::config::ShepherdSetting) {}
 }
 
 /// One revision of the model's in-progress Plan-phase draft.
@@ -228,8 +253,145 @@ pub fn plan_verdict(
     }
 }
 
+/// `no` first: a blank submission selects the first choice, and the model
+/// proposed this change, so the default declines it.
+const SHEPHERD_CHANGE_CHOICES: &[newt_policy::permissions::ChoiceSpec] = &[
+    newt_policy::permissions::ChoiceSpec {
+        id: "no",
+        label: "no — leave shepherd mode as it is",
+        key: "n",
+        role: newt_interaction::SemanticRole::Deny,
+    },
+    newt_policy::permissions::ChoiceSpec {
+        id: "yes",
+        label: "yes — change it",
+        key: "y",
+        role: newt_interaction::SemanticRole::Allow,
+    },
+];
+
+/// #3440: `shepherd_mode` reads the session's `shepherd` setting and asks the
+/// operator to change it. Asked "can you turn shepherd mode on?", a model with
+/// no such tool answered that the mode did not exist.
+pub(crate) fn shepherd_mode_tool_definition() -> serde_json::Value {
+    use crate::config::ShepherdSetting;
+    let values = ShepherdSetting::ALL.map(ShepherdSetting::as_str);
+    let meanings = ShepherdSetting::ALL.map(|s| format!("{s}: {}", s.describe()));
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "shepherd_mode",
+            "description": "Read or change shepherd mode: whether sub-agents (a coder and a \
+                            reviewer, called members) carry out the steps of a plan the operator \
+                            approves while you stay the planner. No arguments reads the setting. \
+                            `set` asks the operator to change it for this session; nothing changes \
+                            unless they say yes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "set": {
+                        "type": "string",
+                        "enum": values,
+                        "description": format!("{}.", meanings.join(". "))
+                    }
+                },
+                "required": []
+            }
+        }
+    })
+}
+
+/// Read the session's `shepherd` setting, or ask the operator to change it.
+/// The model proposes and the operator decides: no answer but their own yes
+/// moves the setting, so what a later plan approval does is never something
+/// the model chose alone.
+pub(crate) fn execute_shepherd_mode(
+    args: &serde_json::Value,
+    control: &dyn PlanModeControl,
+    gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
+) -> String {
+    use crate::config::ShepherdSetting;
+    use newt_policy::permissions::HumanQuestionOutcome;
+    let Some(now) = control.shepherd() else {
+        return "shepherd mode is not available in this session.".to_string();
+    };
+    let said =
+        |lead: &str, setting: ShepherdSetting| format!("{lead} {setting}: {}.", setting.describe());
+    // A small model fills an optional argument with "" as often as it omits it.
+    let given =
+        |value: &&serde_json::Value| !value.is_null() && value.as_str().map(str::trim) != Some("");
+    let Some(asked) = args.get("set").filter(given) else {
+        return said("shepherd mode is", now);
+    };
+    let still =
+        |problem: &str, next: &str| format!("{problem}; shepherd mode is still {now}.{next}");
+    let Some(want) = asked.as_str().and_then(|text| {
+        ShepherdSetting::ALL
+            .into_iter()
+            .find(|s| s.as_str().eq_ignore_ascii_case(text.trim()))
+    }) else {
+        let values = ShepherdSetting::ALL.map(ShepherdSetting::as_str).join(", ");
+        return still(&format!("shepherd_mode: `set` must be one of {values}"), "");
+    };
+    if want == now {
+        return said("shepherd mode is already", now);
+    }
+    // A change that did not happen for want of the operator's yes ends with
+    // their own command. In live runs a model that did not ask again passed
+    // it on only when the result had named it, and a sentence telling it to
+    // call again changed nothing (#3440).
+    let lever = format!(" They can run /flock shepherd {want}.");
+    // One no to a value settles it for the turn: a model that asks again, in
+    // any spelling, does not put the question back in front of the operator.
+    if control.shepherd_declined(want) {
+        let problem = format!(
+            "the operator already declined a change to {want} in this turn and is not asked again"
+        );
+        return still(&problem, &lever);
+    }
+    // `on` outlasts the plan that prompted it. Under full-auto this yes is the
+    // only one behind every later hand-off, and no person approves a step's
+    // acceptance command, so the executor forwards one only where the
+    // session's exec scope already permits it.
+    let standing = if want == ShepherdSetting::On {
+        "\nIt stays on for this session. Under /mode full-auto those plans go to members without \
+         asking you, and acceptance commands you have not already allowed are not run."
+    } else {
+        ""
+    };
+    let answer = gate.map(|gate| {
+        gate.ask_choice(
+            &format!(
+                "newt asks to set this session's shepherd mode to {want} (now {now}).\n{want}: {}{standing}",
+                want.describe()
+            ),
+            SHEPHERD_CHANGE_CHOICES,
+        )
+    });
+    match answer {
+        Some(HumanQuestionOutcome::Answer(text))
+            if ["y", "yes"].contains(&text.trim().to_ascii_lowercase().as_str()) =>
+        {
+            match control.set_shepherd(want) {
+                Ok(()) => said("the operator agreed; shepherd mode is now", want),
+                Err(error) => still(&format!("shepherd_mode: {error}"), ""),
+            }
+        }
+        // Esc and Ctrl-C are the operator's own no, not an absent operator.
+        Some(
+            HumanQuestionOutcome::Answer(_)
+            | HumanQuestionOutcome::Cancelled
+            | HumanQuestionOutcome::ExitRequested,
+        ) => {
+            control.decline_shepherd(want);
+            still("the operator declined", &lever)
+        }
+        _ => still("shepherd_mode: the operator could not be asked", &lever),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use newt_policy::permissions::HumanQuestionOutcome;
 
@@ -371,5 +533,311 @@ mod tests {
         assert!(PlanEntry::ModelDuringAct.resumes_same_turn());
         assert!(!PlanEntry::IntakeInferred.resumes_same_turn());
         assert!(!PlanEntry::OperatorSelected.resumes_same_turn());
+    }
+
+    use crate::config::ShepherdSetting;
+
+    /// One turn of a session whose `shepherd` setting is `now`, recording
+    /// every write and every change the operator declined.
+    pub(crate) struct Setting {
+        now: std::sync::Mutex<Option<ShepherdSetting>>,
+        pub(crate) writes: std::sync::Mutex<Vec<ShepherdSetting>>,
+        declined: std::sync::Mutex<Vec<ShepherdSetting>>,
+    }
+
+    pub(crate) fn session(now: Option<ShepherdSetting>) -> Setting {
+        Setting {
+            now: std::sync::Mutex::new(now),
+            writes: std::sync::Mutex::default(),
+            declined: std::sync::Mutex::default(),
+        }
+    }
+
+    impl PlanModeControl for Setting {
+        fn is_plan_mode(&self) -> bool {
+            false
+        }
+        fn set_plan_mode(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn request_exit(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take_exit_requested(&self) -> bool {
+            false
+        }
+        fn shepherd(&self) -> Option<ShepherdSetting> {
+            *self.now.lock().unwrap()
+        }
+        fn set_shepherd(&self, to: ShepherdSetting) -> Result<(), String> {
+            self.writes.lock().unwrap().push(to);
+            *self.now.lock().unwrap() = Some(to);
+            Ok(())
+        }
+        fn shepherd_declined(&self, to: ShepherdSetting) -> bool {
+            self.declined.lock().unwrap().contains(&to)
+        }
+        fn decline_shepherd(&self, to: ShepherdSetting) {
+            self.declined.lock().unwrap().push(to);
+        }
+    }
+
+    /// An operator who gives one scripted outcome to a choice, recording what
+    /// was asked. Any other request fails the test: the tools that use this
+    /// ask one choice and can be handed no grant.
+    pub(crate) struct Operator {
+        outcome: HumanQuestionOutcome,
+        pub(crate) asked: Vec<(String, Vec<&'static str>)>,
+    }
+
+    pub(crate) fn operator(outcome: HumanQuestionOutcome) -> Operator {
+        Operator {
+            outcome,
+            asked: Vec::new(),
+        }
+    }
+
+    impl newt_policy::permissions::PermissionGate for Operator {
+        fn ask_dependency_fetch(
+            &mut self,
+            _: &newt_policy::caveats::Caveats,
+            _: &newt_policy::permissions::PermissionRequest,
+        ) -> newt_policy::permissions::PermissionDecision {
+            panic!("this tool requests no permission grant")
+        }
+        fn ask(
+            &mut self,
+            _: &[newt_policy::permissions::PermissionRequest],
+        ) -> newt_policy::permissions::PermissionDecision {
+            panic!("this tool requests no permission grant")
+        }
+        fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+            panic!("this tool asks a choice, not free text")
+        }
+        fn ask_choice(
+            &mut self,
+            question: &str,
+            options: &[newt_policy::permissions::ChoiceSpec],
+        ) -> HumanQuestionOutcome {
+            self.asked
+                .push((question.to_string(), options.iter().map(|o| o.id).collect()));
+            self.outcome.clone()
+        }
+    }
+
+    fn set(to: &str) -> serde_json::Value {
+        serde_json::json!({ "set": to })
+    }
+
+    /// #3440: "can you tell if shepherd mode is on?" The model reads the
+    /// setting in force and what it does, and nobody is asked anything.
+    #[test]
+    fn shepherd_mode_reads_the_setting_without_asking_anyone() {
+        for now in ShepherdSetting::ALL {
+            let session = session(Some(now));
+            let mut operator = operator(HumanQuestionOutcome::Answer("yes".into()));
+            for args in [
+                serde_json::json!({}),
+                serde_json::json!({ "set": null }),
+                serde_json::json!({ "set": "" }),
+                serde_json::json!({ "set": "  " }),
+            ] {
+                let out = execute_shepherd_mode(&args, &session, Some(&mut operator));
+                assert_eq!(out, format!("shepherd mode is {now}: {}.", now.describe()));
+            }
+            assert!(operator.asked.is_empty());
+            assert!(session.writes.lock().unwrap().is_empty());
+        }
+    }
+
+    /// #3440: "can you activate shepherd mode on your own?" The model
+    /// proposes; the setting moves only on the operator's own yes. The first
+    /// choice is `no`, so a bare Enter leaves the setting where it was.
+    #[test]
+    fn shepherd_mode_changes_only_on_the_operators_yes() {
+        use ShepherdSetting::{Off, On};
+        for (from, to) in [(Off, On), (On, Off)] {
+            for yes in ["yes", "Y", " y "] {
+                let session = session(Some(from));
+                let mut operator = operator(HumanQuestionOutcome::Answer(yes.into()));
+                let out = execute_shepherd_mode(&set(to.as_str()), &session, Some(&mut operator));
+                assert_eq!(
+                    *session.writes.lock().unwrap(),
+                    [to],
+                    "{from} to {to}: {out}"
+                );
+                assert_eq!(
+                    out,
+                    format!(
+                        "the operator agreed; shepherd mode is now {to}: {}.",
+                        to.describe()
+                    )
+                );
+                let (question, offered) = &operator.asked[0];
+                assert_eq!(offered, &["no", "yes"], "a blank answer must decline");
+                assert!(
+                    question.contains(&format!("to {to} (now {from})")),
+                    "{question}"
+                );
+                assert!(question.contains(to.describe()), "{question}");
+                // Turning it on outlasts this plan, and the question says what
+                // that yes then stands for.
+                for consequence in ["for this session", "/mode full-auto", "acceptance commands"] {
+                    assert_eq!(question.contains(consequence), to == On, "{question}");
+                }
+            }
+            // Esc and Ctrl-C are the operator's own no. Only an operator who
+            // could not be reached is reported as absent.
+            let declined = &format!(
+                "the operator declined; shepherd mode is still {from}. They can run \
+                 /flock shepherd {to}."
+            );
+            let absent = &format!(
+                "shepherd_mode: the operator could not be asked; shepherd mode is still {from}. \
+                 They can run /flock shepherd {to}."
+            );
+            for (refusal, said) in [
+                (HumanQuestionOutcome::Answer(String::new()), declined),
+                (HumanQuestionOutcome::Answer("no".into()), declined),
+                (HumanQuestionOutcome::Answer("on".into()), declined),
+                (HumanQuestionOutcome::Cancelled, declined),
+                (HumanQuestionOutcome::ExitRequested, declined),
+                (HumanQuestionOutcome::Unavailable, absent),
+                (HumanQuestionOutcome::InputClosed, absent),
+                (HumanQuestionOutcome::InputFailed, absent),
+            ] {
+                let session = session(Some(from));
+                let mut operator = operator(refusal.clone());
+                let out = execute_shepherd_mode(&set(to.as_str()), &session, Some(&mut operator));
+                assert!(session.writes.lock().unwrap().is_empty(), "{refusal:?}");
+                assert_eq!(&out, said, "{refusal:?}");
+                assert_eq!(operator.asked.len(), 1);
+            }
+            // No gate at all: the operator cannot be asked, so nothing changes.
+            let session = session(Some(from));
+            let out = execute_shepherd_mode(&set(to.as_str()), &session, None);
+            assert!(session.writes.lock().unwrap().is_empty(), "{out}");
+            assert_eq!(&out, absent);
+        }
+    }
+
+    /// A redundant call is cheap and silent, and a value outside the
+    /// setting's vocabulary is refused before anybody is asked.
+    #[test]
+    fn shepherd_mode_asks_nobody_about_a_change_it_will_not_make() {
+        let session = session(Some(ShepherdSetting::On));
+        let mut operator = operator(HumanQuestionOutcome::Answer("yes".into()));
+        let same = execute_shepherd_mode(&set(" ON "), &session, Some(&mut operator));
+        assert_eq!(
+            same,
+            format!(
+                "shepherd mode is already on: {}.",
+                ShepherdSetting::On.describe()
+            )
+        );
+        for unknown in [
+            set("ask"),
+            set("always"),
+            serde_json::json!({ "set": true }),
+        ] {
+            let out = execute_shepherd_mode(&unknown, &session, Some(&mut operator));
+            assert_eq!(
+                out,
+                "shepherd_mode: `set` must be one of off, on; shepherd mode is still on."
+            );
+        }
+        assert!(operator.asked.is_empty());
+        assert!(session.writes.lock().unwrap().is_empty());
+    }
+
+    /// One no to a value settles it for the turn. A model that asks again, in
+    /// any spelling, is told the operator was not asked and how they can
+    /// change it themselves, and the operator does not see the question twice.
+    /// An operator who could not be reached has not said no.
+    #[test]
+    fn a_declined_shepherd_change_is_not_put_to_the_operator_twice() {
+        let turn = session(Some(ShepherdSetting::Off));
+        let mut says_no = operator(HumanQuestionOutcome::Answer(String::new()));
+        let first = execute_shepherd_mode(&set("on"), &turn, Some(&mut says_no));
+        assert!(first.starts_with("the operator declined; "), "{first}");
+        for again in [
+            set("on"),
+            set("ON"),
+            serde_json::json!({ "set": " on ", "why": "the operator will want this" }),
+        ] {
+            assert_eq!(
+                execute_shepherd_mode(&again, &turn, Some(&mut says_no)),
+                "the operator already declined a change to on in this turn and is not asked \
+                 again; shepherd mode is still off. They can run /flock shepherd on."
+            );
+        }
+        assert_eq!(says_no.asked.len(), 1);
+        execute_shepherd_mode(&set("off"), &turn, Some(&mut says_no));
+        assert_eq!(says_no.asked.len(), 1, "already off");
+        assert!(turn.writes.lock().unwrap().is_empty());
+
+        let turn = session(Some(ShepherdSetting::Off));
+        let mut unreachable = operator(HumanQuestionOutcome::Unavailable);
+        for _ in 0..2 {
+            execute_shepherd_mode(&set("on"), &turn, Some(&mut unreachable));
+        }
+        assert_eq!(unreachable.asked.len(), 2);
+    }
+
+    /// A session with no such setting says so and asks nobody. A write the
+    /// session refuses is reported with the setting that is still in force.
+    #[test]
+    fn shepherd_mode_reports_a_session_that_cannot_hold_or_change_it() {
+        let mut operator = operator(HumanQuestionOutcome::Answer("yes".into()));
+        let none = session(None);
+        for args in [serde_json::json!({}), set("on")] {
+            assert_eq!(
+                execute_shepherd_mode(&args, &none, Some(&mut operator)),
+                "shepherd mode is not available in this session."
+            );
+        }
+        assert!(operator.asked.is_empty());
+
+        /// Reads `off`, and refuses every write the default way.
+        struct ReadOnly;
+        impl PlanModeControl for ReadOnly {
+            fn is_plan_mode(&self) -> bool {
+                false
+            }
+            fn set_plan_mode(&self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn request_exit(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn take_exit_requested(&self) -> bool {
+                false
+            }
+            fn shepherd(&self) -> Option<ShepherdSetting> {
+                Some(ShepherdSetting::Off)
+            }
+        }
+        assert_eq!(
+            execute_shepherd_mode(&set("on"), &ReadOnly, Some(&mut operator)),
+            "shepherd_mode: this session has no shepherd setting; shepherd mode is still off."
+        );
+    }
+
+    /// The schema's values are the setting's own, each with its meaning.
+    #[test]
+    fn the_shepherd_mode_schema_offers_the_settings_own_vocabulary() {
+        let definition = shepherd_mode_tool_definition();
+        let set = &definition["function"]["parameters"]["properties"]["set"];
+        let offered: Vec<&str> = set["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(offered, ["off", "on"]);
+        for setting in ShepherdSetting::ALL {
+            let meaning = format!("{setting}: {}", setting.describe());
+            assert!(set["description"].as_str().unwrap().contains(&meaning));
+        }
     }
 }

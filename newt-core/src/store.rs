@@ -396,11 +396,42 @@ impl ConversationStore {
         title: &str,
         persona: Option<&str>,
     ) -> anyhow::Result<()> {
+        self.create_row(id, title, persona, false)
+    }
+
+    /// Materialize a fresh, locally held tab before its first prompt so a
+    /// dock can address it. An existing row is always left intact.
+    ///
+    /// # Errors
+    /// Refuses a foreign workspace or missing local claim, checked in the
+    /// same transaction as the insert. Propagates storage failures.
+    pub fn ensure_claimed(
+        &self,
+        id: &str,
+        title: &str,
+        persona: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.create_row(id, title, persona, true)
+    }
+
+    fn create_row(
+        &self,
+        id: &str,
+        title: &str,
+        persona: Option<&str>,
+        claimed_only: bool,
+    ) -> anyhow::Result<()> {
         validate_record_id(id)?;
         let now = (self.claim_clock)();
         {
             let conn = self.lock_conn();
             let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            if claimed_only {
+                anyhow::ensure!(
+                    live_owner_row(&tx, id)?.is_some_and(|owner| self.owns_claim(&owner)),
+                    "this process does not own the session"
+                );
+            }
             // Workspace fence: `id` is a GLOBAL primary key and REPLACE fires
             // `ON DELETE CASCADE` — without this check, re-creating an id that
             // belongs to ANOTHER workspace would silently destroy that
@@ -419,6 +450,9 @@ impl ConversationStore {
                         "conversation id `{id}` already exists in another workspace \
                          (key {owner}); refusing to overwrite across the workspace fence"
                     );
+                }
+                if claimed_only {
+                    return Ok(());
                 }
                 let has_prompt_receipts: bool = tx.query_row(
                     "SELECT EXISTS(
@@ -1187,6 +1221,30 @@ impl ConversationStore {
         body: &str,
         idem_key: Option<&str>,
     ) -> anyhow::Result<InjectOutcome> {
+        self.enqueue_injection(conversation_id, body, idem_key, None)
+    }
+
+    /// [`inject_prompt`](Self::inject_prompt) for a prompt that arrived over
+    /// the dock. The row keeps its `sender`, so the session can check that the
+    /// peer may still send when the prompt is about to run. At most
+    /// [`DOCK_PENDING_LIMIT`] such rows wait per conversation, past that the
+    /// outcome is [`InjectOutcome::Full`] and nothing is queued.
+    pub fn inject_dock_prompt(
+        &self,
+        conversation_id: &str,
+        body: &str,
+        sender: &DockSender,
+    ) -> anyhow::Result<InjectOutcome> {
+        self.enqueue_injection(conversation_id, body, None, Some(sender))
+    }
+
+    fn enqueue_injection(
+        &self,
+        conversation_id: &str,
+        body: &str,
+        idem_key: Option<&str>,
+        dock: Option<&DockSender>,
+    ) -> anyhow::Result<InjectOutcome> {
         validate_record_id(conversation_id)?;
         let now = (self.claim_clock)();
         let conn = self.lock_conn();
@@ -1223,6 +1281,17 @@ impl ConversationStore {
                 return Ok(InjectOutcome::Duplicate);
             }
         }
+        if dock.is_some() {
+            let pending: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM conversation_inbox
+                  WHERE conversation_id = ?1 AND delivered = 0 AND source IN ('dock', 'share')",
+                [conversation_id],
+                |row| row.get(0),
+            )?;
+            if pending >= DOCK_PENDING_LIMIT as i64 {
+                return Ok(InjectOutcome::Full);
+            }
+        }
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM conversation_inbox WHERE conversation_id = ?1",
             [conversation_id],
@@ -1230,8 +1299,9 @@ impl ConversationStore {
         )?;
         tx.execute(
             "INSERT INTO conversation_inbox
-               (id, conversation_id, workspace_key, seq, body, idem_key, delivered, injected_at_claim)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+               (id, conversation_id, workspace_key, seq, body, idem_key, delivered,
+                injected_at_claim, source, sender)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9)",
             rusqlite::params![
                 new_conversation_id(),
                 conversation_id,
@@ -1240,6 +1310,8 @@ impl ConversationStore {
                 body,
                 idem_key,
                 now,
+                dock.map_or("web", DockSender::source),
+                dock.and_then(|sender| sender.agent_fp.as_deref()),
             ],
         )?;
         tx.commit()?;
@@ -1258,26 +1330,60 @@ impl ConversationStore {
     ) -> anyhow::Result<Option<InjectedPrompt>> {
         let conn = self.lock_conn();
         let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-        let row: Option<(String, String, i64)> = tx
+        let prompt = tx
             .query_row(
-                "SELECT id, body, seq FROM conversation_inbox
+                "SELECT id, body, seq, source, sender FROM conversation_inbox
                   WHERE conversation_id = ?1 AND workspace_key = ?2 AND delivered = 0
-                    AND source = 'web'
+                    AND source IN ('web', 'dock', 'share')
                   ORDER BY seq ASC LIMIT 1",
                 rusqlite::params![conversation_id, self.workspace_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    let source: String = row.get(3)?;
+                    let agent_fp = row.get(4)?;
+                    Ok(InjectedPrompt {
+                        id: row.get(0)?,
+                        body: row.get(1)?,
+                        seq: row.get(2)?,
+                        dock: (source != "web").then(|| DockSender {
+                            share: source == "share",
+                            agent_fp,
+                        }),
+                    })
+                },
             )
             .optional()?;
-        let Some((id, body, seq)) = row else {
+        let Some(prompt) = prompt else {
             tx.commit()?;
             return Ok(None);
         };
         tx.execute(
             "UPDATE conversation_inbox SET delivered = 1 WHERE id = ?1",
-            [&id],
+            [&prompt.id],
         )?;
         tx.commit()?;
-        Ok(Some(InjectedPrompt { id, body, seq }))
+        Ok(Some(prompt))
+    }
+
+    /// Mark a taken prompt rejected (`delivered = 2`): its sender may no
+    /// longer send, so it never became a turn.
+    pub fn reject_injected_prompt(&self, prompt: &InjectedPrompt) -> anyhow::Result<()> {
+        self.lock_conn().execute(
+            "UPDATE conversation_inbox SET delivered = 2 WHERE id = ?1 AND workspace_key = ?2",
+            [&prompt.id, &self.workspace_id],
+        )?;
+        Ok(())
+    }
+
+    /// Reject every prompt still waiting from a terminal share of
+    /// `conversation_id`, and return how many there were. A share that ended
+    /// must not leave work behind for the next one.
+    pub fn reject_shared_prompts(&self, conversation_id: &str) -> anyhow::Result<usize> {
+        Ok(self.lock_conn().execute(
+            "UPDATE conversation_inbox SET delivered = 2
+              WHERE conversation_id = ?1 AND workspace_key = ?2 AND delivered = 0
+                AND source = 'share'",
+            [conversation_id, &self.workspace_id],
+        )?)
     }
 
     /// Enqueue a verified flock task for the running session. Idempotent on
@@ -2468,6 +2574,32 @@ pub enum InjectOutcome {
     /// An `idem_key` match already existed — no new row (a safe retry / a
     /// double-submit / an SSE reconnect that re-POSTed the same prompt).
     Duplicate,
+    /// [`DOCK_PENDING_LIMIT`] dock prompts already wait, nothing was queued.
+    Full,
+}
+
+/// How many prompts from dock peers may wait for one conversation.
+pub const DOCK_PENDING_LIMIT: usize = 8;
+
+/// Who queued a prompt over the dock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockSender {
+    /// Sent to one terminal's `/dock server`, so it may only run while that
+    /// terminal still shares the conversation.
+    pub share: bool,
+    /// The verified agent fingerprint. `None` when the responder ran with
+    /// approval disabled, so there is no approval to recheck.
+    pub agent_fp: Option<String>,
+}
+
+impl DockSender {
+    fn source(&self) -> &'static str {
+        if self.share {
+            "share"
+        } else {
+            "dock"
+        }
+    }
 }
 
 /// A verified flock task as it is queued: its text, its identity as content
@@ -2508,6 +2640,8 @@ pub struct InjectedPrompt {
     pub body: String,
     /// Per-conversation FIFO sequence (delivery order).
     pub seq: i64,
+    /// The dock peer that sent it, `None` for a local attach surface.
+    pub dock: Option<DockSender>,
 }
 
 // B0b-2 (#1846): `Verdict`'s DATABASE serialization (`as_db_str` /

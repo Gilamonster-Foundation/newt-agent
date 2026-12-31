@@ -127,6 +127,7 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     ("plan_get", ExposureClass::ByIntent),
     ("enter_plan_mode", ExposureClass::ByIntent),
     ("exit_plan_mode", ExposureClass::ByIntent),
+    ("shepherd_mode", ExposureClass::ByIntent),
     ("select_operating_mode", ExposureClass::ByIntent),
     ("mcp_status", ExposureClass::ByIntent),
 ];

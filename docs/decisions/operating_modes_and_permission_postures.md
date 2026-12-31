@@ -57,6 +57,10 @@ dispatcher:
   plan phase, which only removes that self-clamp and cannot override a human
   `/mode plan`. It denies workspace writes, command execution, network access,
   permission grants, and generic MCP tools.
+  The planner can read the session's shepherd setting with `shepherd_mode`.
+  A proposed change goes through a separate operator question. A blank
+  answer declines it, and an unavailable operator leaves the setting alone.
+  `/flock shepherd on|off` and an approved change use the same recorder.
 - `diagnose` uses the bounded Research disposition and cannot update the plan
   ledger. It may gather remote read-only evidence when the underlying network
   posture permits it, but cannot write the workspace or spawn commands.

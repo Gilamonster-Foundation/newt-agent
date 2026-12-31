@@ -20,6 +20,7 @@ on:
       - "newt-ocap/**"
       - "newt-router/**"
       - "newt-mesh/**"
+      - "newt-identity/**"
       - ".github/workflows/newt-web.yml"
   push:
     branches: [main, "release/**"]
@@ -31,6 +32,7 @@ on:
       - "newt-ocap/**"
       - "newt-router/**"
       - "newt-mesh/**"
+      - "newt-identity/**"
       - ".github/workflows/newt-web.yml"
   workflow_dispatch:
     inputs:

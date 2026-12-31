@@ -112,7 +112,12 @@ impl Session<'_> {
             return Ok(Step::Exit(Exit::Clean));
         } else if let Some(refusal) = crate::tab_switch::degraded_turn_refusal(
             self.history.tabs.active().pin_degraded.as_ref(),
-        ) {
+        )
+        .or_else(|| {
+            // #3503: the same contract while no served model is chosen.
+            let unserved = self.backend.choice.unserved.as_ref()?;
+            Some(unserved.notice.clone())
+        }) {
             // #1669 PR-A (item 5) — CONTRACT: while a tab's pinned
             // posture is not in force, the operator prompt is NOT
             // ACCEPTED. Nothing durable is written for it.
@@ -339,6 +344,15 @@ impl Session<'_> {
                 .conversation_mode_states
                 .plan
                 .set_implementing_approved(implements_approved_plan(&model_input_origin));
+            self.preferences
+                .conversation_mode_states
+                .plan
+                .start_shepherd_turn(
+                    self.members
+                        .shepherd_host
+                        .as_ref()
+                        .map(|_| newt_core::config::ShepherdSetting::configured(&self.env.cfg)),
+                );
 
             // #1749: the deterministic detector says a decision MIGHT
             // exist; one bounded, tool-less side call says whether the

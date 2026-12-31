@@ -790,7 +790,7 @@ jobs:
       - name: Install AppContainer network probe
         run: cargo install agent-bridle-aclaunch --bin ab-netprobe --version 0.7.10 --locked
       - name: clippy
-        run: cargo clippy --workspace --all-targets --features newt-data/kernel,newt-interaction/schema -- -D warnings
+        run: cargo clippy --workspace --all-targets --features newt-data/kernel,newt-interaction/schema,newt-agent/mesh -- -D warnings
       # HOOK PARITY: CI-only artifact caches and bounded downloads (#2817);
       # scripts/test_carried_cache.py checks this contract in lint. Both are
       # named in .githooks/pre-push. No fallback keys: version AND hash must match.
@@ -898,7 +898,9 @@ jobs:
         # `newt-interaction/schema` is off by default so schemars stays out
         # of the inward layer's runtime closure (#1828); enabling it here is
         # what keeps the published JSON Schemas from going stale unnoticed.
-        run: cargo test --workspace --features newt-data/kernel,newt-interaction/schema
+        # Exercise the release transport here. The revocation lock depends
+        # on Windows file handle access and needs a native Windows test.
+        run: cargo test --workspace --features newt-data/kernel,newt-interaction/schema,newt-agent/mesh
       # HOOK PARITY: .githooks/pre-push runs scoped format/lint/tests;
       # this Windows-native process-tree proof is CI-only on Unix hosts.
       # Tests stage the dedicated runner beside a non-CLI embedding host path.

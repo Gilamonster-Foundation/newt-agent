@@ -161,6 +161,15 @@ pub(super) fn remove_running(
     .unwrap()
 }
 
+/// For a removal that must not reach the saved grants.
+pub(super) fn no_store() -> ocap_audit::SavedStore<'static> {
+    ocap_audit::SavedStore {
+        config: None,
+        key: None,
+        workspace: Path::new("/nonexistent"),
+    }
+}
+
 /// `ocap_audit::remove` over a session base that grants nothing.
 pub(super) fn remove_via(
     state: &mut PermissionPromptState,
@@ -180,6 +189,7 @@ pub(super) fn remove_via(
         holders,
         base: &base,
         ceiling: None,
+        saved: no_store(),
     };
     ocap_audit::remove(state, reviewed, row, journal, &session)
 }
@@ -443,26 +453,24 @@ pub(super) fn save(state: &mut PermissionPromptState, kind: DenialKind, target: 
     state.saved_grants.insert(grant);
 }
 
-/// #3684: a removed target that is also saved says it returns
-/// at the next start, and the panel counts the saved grants it cannot list.
+/// #3684: a removed target that is also saved says it returns at the next start.
+/// #3700: the saved grants have rows, so no line sends the operator to the file.
 #[cfg(unix)]
 #[test]
-fn a_removal_names_the_saved_grant_that_returns_and_the_panel_counts_it() {
+fn a_removal_names_the_saved_grant_that_returns_and_the_panel_lists_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, config, _key, _k) = signed_session(dir.path(), "[[exec]]\ntarget = \"jq\"\n");
     save(&mut state, DenialKind::Exec, "jq");
     save(&mut state, DenialKind::Net, "saved.example");
-    let (_, _, lines) = ocap_audit::listing(&state);
-    let line = lines
-        .iter()
-        .find(|l| l.contains("saved with /permissions save"))
-        .unwrap();
-    assert!(
-        line.starts_with("1 grant ") && line.contains("session-grants.age"),
-        "{line}"
+    let (listed, _, lines) = ocap_audit::listing(&state);
+    assert!(lines.is_empty(), "{lines:?}");
+    row_with(&listed, "saved    exec     jq");
+    row_with(&listed, "saved    net      saved.example");
+    let message = remove(
+        &mut state,
+        &config,
+        &row_with(&listed, "durable  exec     jq"),
     );
-    let listed = rows(&state, &config);
-    let message = remove(&mut state, &config, &row_with(&listed, "jq"));
     assert!(message.contains("returns at the next start"), "{message}");
 }
 

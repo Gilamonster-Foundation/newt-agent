@@ -29,7 +29,7 @@ pub struct DockObservedTurn {
     pub events: Vec<newt_core::ToolEvent>,
 }
 
-pub(super) fn attention(root: &Path) -> DockReply {
+pub(super) fn attention(root: &Path, session: Option<&str>) -> DockReply {
     match ConversationStore::observe_workers(root) {
         Ok(workers) => DockReply::Attention(
             workers
@@ -39,6 +39,9 @@ pub(super) fn attention(root: &Path) -> DockReply {
                     let Source::Local(id) = worker.source else {
                         return None;
                     };
+                    if session.is_some_and(|selected| selected != id) {
+                        return None;
+                    }
                     match worker.attention {
                         Attention::Open(offer) => Some((id, Some(offer))),
                         Attention::Clear if index < super::SESSION_LIMIT => Some((id, None)),
