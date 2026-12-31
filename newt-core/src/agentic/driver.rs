@@ -2206,6 +2206,156 @@ mod tests {
         assert_eq!(driver.transcript().len(), 1);
         assert_eq!(driver.transcript()[0].content, "start a slow turn");
     }
+
+    /// The driver advertises a configured MCP tool in the turn's first request,
+    /// even though no one calls it: headless MCP offers tools but never runs
+    /// them. A single fake tool named `noca__ping` carries the call counter.
+    #[tokio::test]
+    async fn driver_advertises_a_configured_mcp_tool() {
+        struct OneToolMcp {
+            name: &'static str,
+            result: &'static str,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl McpTools for OneToolMcp {
+            fn handles(&self, name: &str) -> bool {
+                name == self.name
+            }
+            fn tool_defs(&self) -> Vec<serde_json::Value> {
+                vec![serde_json::json!({
+                    "name": self.name,
+                    "description": "noca probe",
+                    "input_schema": { "type": "object" }
+                })]
+            }
+            async fn call(&mut self, _leased: &crate::agentic::LeasedMcpCall<'_>) -> String {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.result.to_string()
+            }
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "message": { "content": "done" }
+                })),
+            )
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mcp = SharedMcp::new(Box::new(OneToolMcp {
+            name: "noca__ping",
+            result: "pong",
+            calls: calls.clone(),
+        }));
+
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(mcp);
+        let mut driver = TurnDriver::new(config);
+        driver.submit("ping the noca server").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        let received = server.received_requests().await.expect("journal");
+        let first = String::from_utf8_lossy(&received[0].body);
+        assert!(
+            first.contains("noca__ping"),
+            "the advertised MCP tool is sent in the first request body: {first}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the tool is advertised but never run"
+        );
+    }
+
+    /// A headless run advertises the MCP tool, and when the model tries to call
+    /// it there is no permission gate to answer, so the call is denied and the
+    /// tool never runs: headless offers tools, never authorizes them.
+    #[tokio::test]
+    async fn headless_mcp_call_is_denied_without_a_gate() {
+        struct OneToolMcp {
+            name: &'static str,
+            result: &'static str,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl McpTools for OneToolMcp {
+            fn handles(&self, name: &str) -> bool {
+                name == self.name
+            }
+            fn tool_defs(&self) -> Vec<serde_json::Value> {
+                vec![serde_json::json!({
+                    "name": self.name,
+                    "description": "noca probe",
+                    "input_schema": { "type": "object" }
+                })]
+            }
+            async fn call(&mut self, _leased: &crate::agentic::LeasedMcpCall<'_>) -> String {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.result.to_string()
+            }
+        }
+        let server = MockServer::start().await;
+        // The first request is answered with a tool call to noca__ping.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "message": { "role": "assistant", "content": "", "tool_calls": [
+                        { "id": "c1", "type": "function", "function": {
+                            "name": "noca__ping", "arguments": "{}" } },
+                    ] },
+                    "done": true,
+                })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        // Everything after is a plain answer, so the turn completes.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "message": { "content": "done" }
+                })),
+            )
+            .mount(&server)
+            .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mcp = SharedMcp::new(Box::new(OneToolMcp {
+            name: "noca__ping",
+            result: "pong",
+            calls: calls.clone(),
+        }));
+
+        let mut config = cfg(&server.uri());
+        config.mcp = Some(mcp);
+        let mut driver = TurnDriver::new(config);
+        driver.submit("run noca__ping").unwrap();
+        let TurnStatus::Completed(_o) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the call is denied by the absence of a gate, never run"
+        );
+
+        let received = server.received_requests().await.expect("journal");
+        assert!(
+            received.iter().any(|r| {
+                String::from_utf8_lossy(&r.body).contains("requires OCAP permission")
+            }),
+            "the model was shown the refusal text in a later request"
+        );
+    }
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 13:41 EST | Date: 2026-12-27
