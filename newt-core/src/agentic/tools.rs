@@ -4197,6 +4197,15 @@ async fn execute_authorized_tool(
                 ))),
             };
         }
+        if hidden_tools.is_some_and(|hidden| hidden.launch_granted(name)) {
+            return match leash_mcp_call(name, args, Some(McpGrant::OperatorLaunch)) {
+                Ok(leased) => mcp.call(&leased).await,
+                Err(_) => host_return(executed((
+                    format!("MCP tool `{name}` was not run."),
+                    crate::ExecOutcome::Denied,
+                ))),
+            };
+        }
         let Some(gate) = permission_gate else {
             return host_return(executed((
                 format!(

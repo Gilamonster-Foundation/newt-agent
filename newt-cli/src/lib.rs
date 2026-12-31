@@ -1048,6 +1048,10 @@ pub enum Command {
         /// it is refused and the tool is never run.
         #[arg(long)]
         mcp: bool,
+        /// Allow one MCP tool to run, by its exact `server__tool` name. Repeat
+        /// for each tool. Every MCP tool not named here is refused.
+        #[arg(long = "mcp-grant", value_name = "SERVER__TOOL", requires = "mcp")]
+        mcp_grant: Vec<String>,
         #[command(flatten)]
         prompt: Box<HeadlessPromptArgs>,
         /// Start without inherited frame or ambient memory inputs. Smart mode
@@ -2090,6 +2094,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             output_allowance,
             run_allowance,
             mcp,
+            mcp_grant,
             prompt,
             hermetic,
             resume_from,
@@ -2132,6 +2137,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member: prompt.member,
                 member_durable: prompt.member_durable,
                 mcp,
+                mcp_grant,
                 launch,
             })
             .await?;

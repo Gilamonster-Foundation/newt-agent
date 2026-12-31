@@ -246,6 +246,7 @@ async fn fire_solve(
         member_durable: false,
         member: false,
         mcp: false,
+        mcp_grant: Vec::new(),
     };
     crate::headless::run(args).await
 }

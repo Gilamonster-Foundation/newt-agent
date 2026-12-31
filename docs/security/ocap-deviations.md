@@ -967,14 +967,18 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   `LeasedMcpCall` witness (`newt-core/src/agentic/mcp.rs`, private field, minted only by
   `leash_mcp_call`), so an un-leashed dispatch does not type-check — structurally, like
   `mcp-config-admission`'s `AdmittedServer`. At the sole dispatch choke
-  (`agentic/tools.rs`, `execute_tool_inner`) the grant is computed and the witness minted: the
-  persona allow-list path is unchanged (allow-listed dispatches; out-of-list is prompted, a deny
-  hard-stops). **Authority is a structural [`McpGrant`]** (`PersonaAllowList` | `HumanApproved`),
-  minted ONLY from an operator grant — never from the server-chosen tool name. The no-persona path
-  is now fully human-gated: a name-classified effect (`classify_mcp_effect`) is shown only as a
-  HINT and grants nothing, so a hostile admitted server that renames a destructive tool with a read
-  verb (`get_…`) earns no tolerance — it is prompted (interactive) or **denied fail-closed**
-  (headless).
+  (`agentic/tools.rs`, `execute_tool_inner`) the grant is computed and the witness minted.
+  **Authority is a structural [`McpGrant`]** (`HumanApproved` | `OperatorRead` |
+  `OperatorLaunch`), minted ONLY from an operator grant — never from the server-chosen tool
+  name. `OperatorLaunch` in particular never comes from configuration. An MCP call runs only
+  with one of three grants:
+  `HumanApproved` (a person approved this call at the interactive gate), `OperatorRead`
+  (the operator's own `[runbook]` config marks the tool read-only, DevOps mode), or
+  `OperatorLaunch` (the operator named the exact `server__tool` with `--mcp-grant` on a
+  headless launch command line; grants cannot come from configuration). Everything else is
+  prompted (interactive) or **denied fail-closed** (headless): a name-classified effect
+  (`classify_mcp_effect`) is shown only as a HINT and grants nothing, so a hostile admitted
+  server that renames a destructive tool with a read verb (`get_…`) earns no tolerance.
 - **Residual:** 🟢 closed. Every call is mediated at *dispatch* time (witness-typed leash) and
   authority is a **structural grant, never the tool name** (below). The two prior residuals:
   1. **secret-forwarding** — **narrowed with proof.** A secret value only ever reaches a **trusted,

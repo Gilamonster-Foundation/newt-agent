@@ -291,6 +291,22 @@ See [the tool set comparison](member-tools-comparison.md) for a worked
 example and [reviewed tools](user-tools.md) for the separate opt-in that
 lets a shepherd request a read-only Python specialist.
 
+## Offer MCP tools to a headless run
+
+`newt headless --mcp` connects the servers in `mcp.toml` and offers their
+tools to the model. Offering is not authorizing: a call needs a grant. Name
+the tools that may run on the launch command line, one flag per exact
+`server__tool` name:
+
+```
+newt headless --mcp --mcp-grant noca__ping --mcp-grant noca__run
+```
+
+Every MCP tool not named is refused, and a name no connected server offers
+stops the run with an error naming it, so a typo cannot silently grant
+nothing. Grants come from the command line only: configuration files can
+never mint them.
+
 Branch on the contract version when reading archived runs. Versions 1
 and 2 used `crew` for a different runner. Keep those measurements separate.
 
