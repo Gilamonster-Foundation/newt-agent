@@ -4838,11 +4838,24 @@ fn workflow_guidance(
     direction: impl std::fmt::Display,
     exposure: &tools::ExposureSettings,
 ) -> String {
+    workflow_guidance_with(direction, exposure, || {
+        crate::config::guidance::GuidanceStore::from_user_config().map_or_else(
+            || REFACTOR_PUBLISH_GUIDANCE.to_owned(),
+            |store| store.get("publication").prose,
+        )
+    })
+}
+
+fn workflow_guidance_with(
+    direction: impl std::fmt::Display,
+    exposure: &tools::ExposureSettings,
+    publication: impl FnOnce() -> String,
+) -> String {
     let member = exposure.member_grant.is_some() || exposure.member_writes.is_some();
     let workflow = if member {
-        "Follow the assigned brief."
+        "Follow the assigned brief.".to_owned()
     } else {
-        REFACTOR_PUBLISH_GUIDANCE
+        publication()
     };
     let reconcile = if !member && exposure.operator_visible("update_plan") {
         "Reconcile changed plans with update_plan"
