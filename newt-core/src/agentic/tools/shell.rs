@@ -3055,6 +3055,7 @@ fn host_shell_command_at(
     } else {
         c.arg(cmd);
     }
+    c.envs(super::publication::host_credit_env());
     c.current_dir(cwd)
         .stdin(if route == ShellRoute::AmbientBrush {
             Stdio::piped()
