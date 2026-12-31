@@ -272,7 +272,7 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
     cmd_on(
         // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "edit-mode",
-        &["emacs", "nano"],
+        &[],
         Family::Editor,
         Disposition::Absorb,
         Receipt::Journal,
@@ -319,11 +319,11 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/status byline"),
     ),
-    // /vi is a session-only shortcut to /settings edit-mode vi. Both
-    // routes record the same setting in the journal.
+    // /vi, /emacs and /nano are session-only shortcuts to /settings
+    // edit-mode. Both routes record the same setting in the journal.
     cmd(
         "settings",
-        &["vi"],
+        &["vi", "emacs", "nano"],
         Family::Meta,
         Disposition::Keep,
         Receipt::Journal,
@@ -1223,12 +1223,6 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
         }) if token == "models" => {
             format!("/models is retired — use {dest} or /model (t temporary · d backend default)")
         }
-        Some(SlashCommand {
-            surface: Surface::Retired(dest),
-            ..
-        }) if matches!(token, "nano" | "emacs") => format!(
-            "/{token} is retired — use {dest} {token} (add --save for your personal default)"
-        ),
         Some(SlashCommand {
             surface: Surface::Retired(dest),
             ..

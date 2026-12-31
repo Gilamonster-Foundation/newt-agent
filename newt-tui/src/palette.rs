@@ -329,9 +329,9 @@ impl PaletteState {
         }
         if self.open {
             match now.strip_prefix('/') {
-                // /vi is a complete session shortcut. A substring match
+                // These are complete session shortcuts. A substring match
                 // in a different command's description must not steal Enter.
-                Some("vi") => self.close(),
+                Some("vi" | "emacs" | "nano") => self.close(),
                 Some(rest) if !now.contains('\n') => self.set_filter(rest),
                 _ => self.close(),
             }
@@ -1257,16 +1257,21 @@ mod tests {
     /// The live menu used to replace /vi with /context request because
     /// its description also matched "vi". One Enter should reach dispatch.
     #[test]
-    fn typing_the_vi_shortcut_leaves_enter_to_the_editor() {
-        let mut s = PaletteState::from_corpus();
-        s.on_buffer_change("", "/");
-        s.on_buffer_change("/", "/v");
-        s.on_buffer_change("/v", "/vi");
-        assert!(!s.is_open());
-        assert_eq!(
-            palette_step(&mut s, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            PaletteStep::PassThrough
-        );
+    fn an_editor_shortcut_completes_and_leaves_enter_to_the_editor() {
+        for command in ["/vi", "/emacs", "/nano"] {
+            let mut s = PaletteState::from_corpus();
+            for end in 1..command.len() {
+                s.on_buffer_change(&command[..end - 1], &command[..end]);
+            }
+            let offered = s.matched.iter().any(|&i| s.list()[i].cmd == command);
+            assert!(offered, "{command} is not offered for completion");
+            s.on_buffer_change(&command[..command.len() - 1], command);
+            assert!(!s.is_open(), "{command}");
+            assert_eq!(
+                palette_step(&mut s, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                PaletteStep::PassThrough
+            );
+        }
     }
 
     /// Review finding 4 (#1674): the event-loop interception contracts, unit-
