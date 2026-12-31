@@ -49,6 +49,10 @@ pub enum LifecycleEvent {
     /// The agent is at its prompt, waiting for the operator. Not "blocked" —
     /// nothing is pending; the human simply has the floor.
     Waiting,
+    /// The agent is at its prompt and the last plan question ended without a
+    /// decision (#3674). Work sent now can only read until the operator
+    /// settles the plan. No prompt window is open, so this has no closing pair.
+    AwaitingDecision,
     /// A non-empty turn was accepted and is running.
     TurnStarted,
     /// An inference request is in flight.

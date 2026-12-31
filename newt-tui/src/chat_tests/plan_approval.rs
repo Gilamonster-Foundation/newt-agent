@@ -678,6 +678,7 @@ fn every_non_approval_outcome_queues_nothing_and_keeps_the_clamp() {
         assert!(states.plan.is_plan_mode(), "{outcome:?} lifted the clamp");
         assert!(!effects.switch_to_dev);
         assert!(!effects.abandoned, "{outcome:?} abandoned the plan");
+        assert!(effects.undecided(), "{outcome:?} left nothing to wait for");
         assert!(
             states
                 .plan_draft
@@ -1262,6 +1263,11 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_flock_until_real_ap
     assert!(effects.queued.is_none() && start.is_none() && !effects.switch_to_dev);
     assert!(states.plan.is_plan_mode());
     assert_eq!(states.stopped_run(), Some(stopped.clone()));
+    // #3674: a repair menu closed without a choice owes a decision too.
+    assert_eq!(
+        floor_event(&states.plan),
+        newt_core::lifecycle::LifecycleEvent::AwaitingDecision
+    );
 
     let mut gate = ScriptedGate::new([answer("n")]);
     let (effects, start) = finish_plan_approval(
@@ -1275,6 +1281,10 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_flock_until_real_ap
     assert!(effects.queued.is_none() && start.is_none());
     assert!(states.plan.is_plan_mode());
     assert_eq!(states.stopped_run(), Some(stopped));
+    assert_eq!(
+        floor_event(&states.plan),
+        newt_core::lifecycle::LifecycleEvent::AwaitingDecision
+    );
 
     let mut gate = ScriptedGate::new([answer("y")]);
     let (effects, start) = finish_plan_approval(
@@ -1285,6 +1295,10 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_flock_until_real_ap
         newt_core::Caveats::top,
     );
     let start = start.expect("explicitly approved flock");
+    assert_eq!(
+        floor_event(&states.plan),
+        newt_core::lifecycle::LifecycleEvent::Waiting
+    );
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
     assert!(start.checks_approved);
     assert_eq!(start.base.as_deref(), Some("landed"));
@@ -1561,3 +1575,48 @@ fn scoped_approval_cannot_fall_through_to_this_session() {
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
+
+/// #3674: a declined plan left the lane idle under its read-only clamp, so
+/// the next brief ran 48 rounds of reads. Until the plan is settled the floor
+/// announces a decision is owed, whichever way it is then settled.
+#[test]
+fn an_undecided_plan_holds_the_floor_as_blocked_until_it_is_settled() {
+    use newt_core::lifecycle::LifecycleEvent;
+    let states = ConversationModeStates::default();
+    let a = objective("A");
+    presented_plan(&states, &a, "# plan A");
+    assert_eq!(floor_event(&states.plan), LifecycleEvent::Waiting);
+    for (reply, floor) in [
+        ("n", LifecycleEvent::AwaitingDecision),
+        ("y", LifecycleEvent::Waiting),
+        ("n", LifecycleEvent::AwaitingDecision),
+        ("abandon", LifecycleEvent::Waiting),
+    ] {
+        let mut gate = ScriptedGate::new([answer(reply)]);
+        let effects = approve(&mut gate, &states, PlanEntry::ModelDuringAct, Some(&a));
+        states.plan.set_undecided(effects.undecided());
+        assert_eq!(floor_event(&states.plan), floor, "after {reply:?}");
+    }
+    // A clamped turn leaves the decision owed. An acting one replaces it.
+    states.plan.set_undecided(true);
+    states.plan.begin_turn(PromptDisposition::Plan);
+    assert_eq!(floor_event(&states.plan), LifecycleEvent::AwaitingDecision);
+    states.plan.begin_turn(PromptDisposition::Act);
+    assert_eq!(floor_event(&states.plan), LifecycleEvent::Waiting);
+    // An explicit `/mode` or a new conversation clears the plan state.
+    states.plan.set_undecided(true);
+    states.plan.clear();
+    assert_eq!(floor_event(&states.plan), LifecycleEvent::Waiting);
+}
+
+/// Words for the planner queue its next turn, so nothing is owed yet.
+#[test]
+fn a_discussed_plan_is_not_blocked() {
+    let states = ConversationModeStates::default();
+    let a = objective("A");
+    presented_plan(&states, &a, "# plan A");
+    let mut gate = ScriptedGate::new([answer("discuss"), answer("split step 2")]);
+    let effects = approve(&mut gate, &states, PlanEntry::ModelDuringAct, Some(&a));
+    assert!(effects.queued.is_some());
+    assert!(!effects.undecided());
+}

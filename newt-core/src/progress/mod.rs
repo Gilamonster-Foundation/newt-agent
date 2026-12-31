@@ -493,6 +493,7 @@ pub fn from_lifecycle(event: &crate::lifecycle::LifecycleEvent) -> Option<Durabl
         | L::ToolActivity { .. }
         | L::Blocked
         | L::Unblocked
+        | L::AwaitingDecision
         | L::SessionEnded => None,
         // Deliberately exhaustive, with no catch-all. `LifecycleEvent` is
         // `#[non_exhaustive]`, but that binds only downstream crates — inside

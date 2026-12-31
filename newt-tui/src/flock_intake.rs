@@ -109,14 +109,15 @@ pub(crate) struct FlockTurnGate {
 }
 
 impl FlockTurnGate {
-    /// The next verified task, or nothing when the operator goes first.
+    /// The next verified task, or nothing when the operator goes first or
+    /// `hold` says the session cannot do the work now.
     pub(crate) fn poll(
         &mut self,
         store: &newt_core::ConversationStore,
         conversation: &str,
-        tab_degraded: bool,
+        hold: bool,
     ) -> Next {
-        if std::mem::take(&mut self.yield_once) || tab_degraded {
+        if std::mem::take(&mut self.yield_once) || hold {
             return Next::default();
         }
         next_flock_task(store, conversation)
