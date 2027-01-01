@@ -16,7 +16,7 @@ name = "newt-eval"
 path = "src/bin/newt-eval.rs"
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 newt-acp-worker.workspace = true
 anyhow.workspace = true
 serde.workspace = true

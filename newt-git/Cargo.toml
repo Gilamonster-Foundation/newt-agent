@@ -11,6 +11,12 @@ description = "Embedded git engine for newt agents: grit-lib wrapped in the GitC
 keywords = ["newt", "agent", "git", "ocap", "drake"]
 categories = ["development-tools"]
 
+[features]
+# The confinement layer (#3160, #4018), on by default. An embedder that builds with
+# `--no-default-features` gets this crate without agent-bridle.
+default = ["confine"]
+confine = ["newt-core/confine"]
+
 [dependencies]
 agent-toolchain.workspace = true
 newt-core.workspace = true

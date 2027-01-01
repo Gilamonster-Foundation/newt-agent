@@ -92,6 +92,16 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [features]
+# The confinement layer (#3160, #4018), on by default. An embedder that builds with
+# `--no-default-features` gets this crate without agent-bridle.
+default = ["confine"]
+confine = [
+    "newt-core/confine",
+    "newt-git/confine",
+    "newt-identity/confine",
+    "newt-inference/confine",
+    "newt-mcp-client/confine",
+]
 mesh = ["newt-identity/mesh", "dep:if-addrs"]
 # Explicit native test adapter; absent from production builds.
 native-permission-test = []

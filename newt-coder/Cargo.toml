@@ -12,11 +12,11 @@ keywords = ["newt", "agent", "coder", "drake", "patch"]
 categories = ["development-tools"]
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 newt-policy.workspace = true
 newt-router.workspace = true
-newt-identity.workspace = true
-newt-inference.workspace = true
+newt-identity = { workspace = true, default-features = true }
+newt-inference = { workspace = true, default-features = true }
 newt-tools.workspace = true
 plugins-protocol.workspace = true
 anyhow.workspace = true

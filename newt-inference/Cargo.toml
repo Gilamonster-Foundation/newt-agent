@@ -43,7 +43,10 @@ pyo3 = { workspace = true, optional = true }
 pyo3-async-runtimes = { workspace = true, optional = true }
 
 [features]
-default = []
+# The confinement layer (#3160, #4018), on by default. An embedder that builds with
+# `--no-default-features` gets this crate without agent-bridle.
+default = ["confine"]
+confine = ["newt-core/confine", "newt-identity/confine"]
 # In-process inference backend (#639): the `EmbeddedBackend` over a `palette`
 # mini model, with the candle generation engine. Enabled by the workspace
 # default via newt-cli (decision 2026-07-07 — the on-host CPU summarizer, #661

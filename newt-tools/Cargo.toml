@@ -12,7 +12,7 @@ keywords = ["newt", "agent", "tools", "code", "edit"]
 categories = ["filesystem", "development-tools"]
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

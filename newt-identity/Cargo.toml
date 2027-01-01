@@ -12,6 +12,10 @@ keywords = ["newt", "agent", "ocap", "capability", "identity"]
 categories = ["authentication", "command-line-utilities"]
 
 [features]
+# The confinement layer (#3160, #4018), on by default. An embedder that builds with
+# `--no-default-features` gets this crate without agent-bridle.
+default = ["confine"]
+confine = ["newt-core/confine"]
 mesh = ["dep:agent-mesh-bus", "dep:agent-mesh-core", "dep:anyhow", "dep:serde", "dep:tokio", "dep:tracing"]
 
 [dependencies]

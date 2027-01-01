@@ -16,9 +16,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 agent-harness-py.workspace = true
-newt-core = { workspace = true, features = ["pyo3"] }
+newt-core = { workspace = true, default-features = true, features = ["pyo3"] }
 newt-data = { workspace = true, features = ["pyo3"] }
-newt-inference = { workspace = true, features = ["pyo3"] }
+newt-inference = { workspace = true, default-features = true, features = ["pyo3"] }
 newt-tools = { workspace = true, features = ["pyo3"] }
 newt-coder = { workspace = true, features = ["pyo3"] }
 newt-eval = { workspace = true, features = ["pyo3"] }

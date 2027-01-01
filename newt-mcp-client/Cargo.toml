@@ -50,8 +50,7 @@ agent-bridle-fdguard.workspace = true
 [features]
 default = ["confine"]
 # The confinement layer (#3160): every use of agent-bridle in this crate. On by default.
-# `newt-core/confine` is newt-core's own, a no-op while newt-core is built with its
-# default features, which every dependent takes.
+# `newt-core/confine` turns on newt-core's own, which the workspace entry leaves off.
 confine = ["dep:agent-bridle", "newt-core/confine"]
 
 # What this test proves is the confined spawn.

@@ -12,13 +12,13 @@ keywords = ["newt", "agent", "acp", "drake", "worker"]
 categories = ["api-bindings"]
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 newt-policy.workspace = true
 newt-router.workspace = true
-newt-inference.workspace = true
+newt-inference = { workspace = true, default-features = true }
 newt-tools.workspace = true
 newt-coder.workspace = true
-newt-identity.workspace = true
+newt-identity = { workspace = true, default-features = true }
 anyhow.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

@@ -9,6 +9,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Added
+
+- `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
+  can be built without agent-bridle by turning off their default `confine`
+  feature. newt's own programs are unchanged (#4018).
+
 ## [0.9.1] — 2027-01-01
 
 ### Added

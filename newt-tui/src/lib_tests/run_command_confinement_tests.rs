@@ -2,12 +2,12 @@ use super::*;
 use newt_core::agentic::execute_tool;
 use newt_policy::caveats::{Caveats, CountBound, Scope};
 
-// Only the `#[cfg(unix)]` confinement tests below construct this guard; on
-// Windows those tests are gated out, so gate the guard too or it trips the
-// `-D dead-code` clippy wall on the Windows CI job.
-#[cfg(unix)]
+// Only the unix tests that need a confined shell construct this guard. On
+// Windows, or without `confine`, those tests are gated out, so gate the guard
+// too or it trips the `-D dead-code` clippy wall.
+#[cfg(all(unix, feature = "confine"))]
 struct ShellEngineGuard(Option<String>);
-#[cfg(unix)]
+#[cfg(all(unix, feature = "confine"))]
 impl ShellEngineGuard {
     fn safe_subset() -> Self {
         let previous = std::env::var("NEWT_SHELL_ENGINE").ok();
@@ -15,7 +15,7 @@ impl ShellEngineGuard {
         Self(previous)
     }
 }
-#[cfg(unix)]
+#[cfg(all(unix, feature = "confine"))]
 impl Drop for ShellEngineGuard {
     fn drop(&mut self) {
         match self.0.take() {
@@ -47,6 +47,7 @@ fn caveats_exec_only(cmds: &[&str]) -> Caveats {
 #[cfg(unix)]
 #[serial_test::serial(real_fs)]
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn run_command_allowed_external_succeeds() {
     let _env = crate::test_env_guard::env_write_guard_async().await;
     let _engine = ShellEngineGuard::safe_subset();
@@ -99,6 +100,7 @@ async fn run_command_allowed_external_succeeds() {
 #[cfg(unix)]
 #[serial_test::serial(real_fs)]
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn run_command_out_of_scope_is_denied() {
     let _env = crate::test_env_guard::env_write_guard_async().await;
     let _engine = ShellEngineGuard::safe_subset();

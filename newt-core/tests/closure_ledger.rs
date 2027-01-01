@@ -421,6 +421,60 @@ fn the_confine_off_closure_names_no_confinement_backend() {
     );
 }
 
+/// The crates an embedder such as gilamonster-agent builds without agent-bridle (#4018).
+const EMBEDDABLE: [&str; 5] = [
+    "newt-git",
+    "newt-identity",
+    "newt-inference",
+    "newt-mcp-client",
+    "newt-tui",
+];
+
+/// One dependency that takes newt-core's defaults is enough to bring the backend
+/// back, so each crate is resolved alone. The default selection is the control.
+#[test]
+fn embeddable_crates_drop_the_backend_only_with_confine_off() {
+    let mut problems = Vec::new();
+    for package in EMBEDDABLE {
+        for &(target, _) in BRIDLE_TARGETS {
+            let off = closure_with(package, &["--no-default-features"], target);
+            let found = confine_names(&off);
+            if !found.is_empty() {
+                problems.push(format!("{target} {package}, confine off: {found:?}"));
+            }
+            let on = closure_with(package, &[], target);
+            if confine_names(&on) != BTreeSet::from(CONFINE_CRATES) {
+                problems.push(format!("{target} {package}, default: backend missing"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The workspace entries turn default features off, so a program newt ships has to
+/// ask for `confine`. Losing it would remove confinement without a compile error.
+#[test]
+fn shipped_programs_keep_the_backend() {
+    for (package, args) in [
+        ("newt-agent", &[][..]),
+        ("newt-agent", &["--no-default-features"]),
+        ("newt-acp-worker", &[]),
+        ("newt-agent-py", &[]),
+        ("newt-coder", &[]),
+        ("newt-eval", &[]),
+        ("newt-mcp-server", &[]),
+    ] {
+        for &(target, _) in BRIDLE_TARGETS {
+            let tree = closure_with(package, args, target);
+            assert_eq!(
+                confine_names(&tree),
+                BTreeSet::from(CONFINE_CRATES),
+                "{target} {package} {args:?}"
+            );
+        }
+    }
+}
+
 /// Positive integration control: the same walker sees each target's measured set.
 #[test]
 fn the_default_closure_names_every_bridle_crate() {

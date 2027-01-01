@@ -4048,6 +4048,7 @@ async fn execute_tool_with_tui_gate_allow_once_then_reprompt() {
 #[cfg(target_os = "macos")]
 #[serial_test::serial(real_fs)]
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn native_once_filesystem_pending_grants_survive_until_the_declared_retry() {
     use crate::disable_ocap_session_tests::EnvVar;
 

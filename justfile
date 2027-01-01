@@ -238,7 +238,7 @@ check:
     # and `-p newt-agent` never compiles newt-tui's own test targets at all, so
     # until now no gate had ever EXECUTED the lean surface's tests.
     #
-    # Measured 2026-07-26: newt-tui declares no `default` feature set, so
+    # Measured 2026-07-26: newt-tui's only default feature is `confine` (#4018), so
     # `cargo test -p newt-tui` alone IS the lean configuration. It runs 584
     # tests; under the workspace default (newt-cli unifies rich-tui + live-spill
     # on) it runs 696. The 112-test delta is rich-only — and the 584 lean tests
@@ -305,6 +305,10 @@ check:
     # CI is not repeated here.
     cargo clippy -p newt-mcp-client --no-default-features --all-targets -- -D warnings || rc=1
     cargo test -p newt-mcp-client --no-default-features || rc=1
+    # PIPELINE PARITY: mirrors the "clippy (newt-tui, confine off)" and "test (newt-tui,
+    # confine off)" steps in ci.yml's lean job (#4018). `-p newt-tui` alone, as above.
+    cargo clippy -p newt-tui --no-default-features --all-targets -- -D warnings || rc=1
+    cargo test -p newt-tui --no-default-features || rc=1
     # PIPELINE PARITY: mirrors the "cross-language conformance (external
     # consumer)" step in .github/workflows/ci.yml. Pure stdlib Python, ~0.5s.
     # `--self-test` pins its BLAKE3 against the published vectors, `verify`
