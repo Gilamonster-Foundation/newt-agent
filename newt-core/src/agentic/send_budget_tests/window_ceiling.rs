@@ -210,3 +210,17 @@ fn programmatic_percentage_values_use_config_normalization() {
         Some(8_000)
     );
 }
+
+/// #4000: the budget climbs back toward the pre-refusal budget and stops there.
+#[test]
+fn probe_toward_climbs_a_quarter_and_never_passes_the_target() {
+    assert_eq!(probe_toward(31_759, 84_000), 31_759 + 13_061);
+    assert_eq!(probe_toward(83_999, 84_000), 84_000);
+    assert_eq!(probe_toward(84_000, 84_000), 84_000);
+    assert_eq!(probe_toward(90_000, 84_000), 90_000);
+    let mut budget = 31_759;
+    for _ in 0..40 {
+        budget = probe_toward(budget, 84_000);
+    }
+    assert_eq!(budget, 84_000);
+}

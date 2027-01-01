@@ -55,6 +55,16 @@ pub(super) fn capped_accepted_prompt_tokens(
     (accepted_prompt_tokens as usize).min(declared_ceiling.unwrap_or(usize::MAX))
 }
 
+/// #4000: after a refusal that named no window, an accepted round is the only
+/// evidence the server has room again. Step the working budget a quarter of
+/// the way back toward `target`, the budget before that refusal. Never past it.
+pub(super) fn probe_toward(budget: usize, target: usize) -> usize {
+    if target <= budget {
+        return budget;
+    }
+    budget + (target - budget).div_ceil(4)
+}
+
 /// Refuse before inference when the compression-immune system/card/exact-user
 /// head, newest live user presentation, and advertised schemas cannot fit an
 /// authoritative model budget. The live presentation intentionally remains at
