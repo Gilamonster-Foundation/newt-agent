@@ -159,23 +159,27 @@ net = []
         self.home().join("trials.jsonl")
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    fn try_git(&self, args: &[&str]) -> Result<String, String> {
         let mut git = Command::new("git");
         common::isolate(&mut git, self.home());
         let output = git.current_dir(&self.root).args(args).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{args:?}: {:?}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        Ok(String::from_utf8(output.stdout)
             .unwrap()
             .trim_end()
-            .to_owned()
+            .to_owned())
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        self.try_git(args)
+            .unwrap_or_else(|stderr| panic!("{args:?}: {stderr:?}"))
     }
 
     pub(super) fn pending(&self) -> Option<PathBuf> {
-        let list = self.git(&["worktree", "list", "--porcelain"]);
+        // #4008: a listing that fails is "not ready"; the caller polls again.
+        let list = self.try_git(&["worktree", "list", "--porcelain"]).ok()?;
         let active: Vec<_> = list
             .lines()
             .filter_map(|s| s.strip_prefix("worktree "))
@@ -303,6 +307,27 @@ fn an_empty_pending_marker_is_not_ready() {
     assert_eq!(repo.pending(), None);
     fs::write(&marker, "pending\n").unwrap();
     assert_eq!(repo.pending(), Some(workspace.join("target/release")));
+}
+
+/// #4008: git reads each entry's `locked` file after it lists the worktrees.
+/// An entry removed in between fails the listing. A failed listing is "not
+/// ready", and the caller polls again.
+#[cfg(unix)]
+#[test]
+fn a_failed_worktree_listing_is_not_ready() {
+    let repo = Repo::new("http://127.0.0.1:9", "fixture", Case::Approve);
+    let workspace = repo.home().join("member");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        workspace.to_str().unwrap(),
+    ]);
+    // A dangling `locked` link fails `git worktree list` the same way.
+    let locked = repo.root.join(".git/worktrees/member/locked");
+    std::os::unix::fs::symlink("/nonexistent", locked).unwrap();
+    assert_eq!(repo.pending(), None);
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 15:49 EST | Date: 2026-12-28
