@@ -1,6 +1,7 @@
 //! A real shell dispatch must spend the operator's queued interpreter grant.
 use super::*;
 
+#[cfg(feature = "confine")]
 async fn dispatch(
     command: &str,
     root: &std::path::Path,
@@ -36,6 +37,7 @@ async fn dispatch(
 /// Grounds the production TUI danger policy and pending queue in kernel-fenced
 /// dispatch on Linux and macOS; no mocked gate and no kernel skip.
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn interpreter_allow_once_executes_the_matching_retry() {
     use crate::disable_ocap_session_tests::EnvVar;
     let _env = crate::test_env_guard::env_write_guard_async().await;
@@ -154,6 +156,7 @@ fn command_retry_is_exact_one_shot_and_respects_denial_and_clamps() {
 
 /// #2823: an unused interpreter approval must not survive the host turn's gate.
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn unused_approval_expires_when_the_turn_gate_is_dropped() {
     use crate::disable_ocap_session_tests::EnvVar;
     let _env = crate::test_env_guard::env_write_guard_async().await;

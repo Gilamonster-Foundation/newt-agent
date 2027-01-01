@@ -446,6 +446,7 @@ async fn yolo_exec_never_prompts_but_fs_prompting_still_works() {
 #[cfg(unix)]
 #[serial_test::serial(real_fs)]
 #[tokio::test]
+#[cfg(feature = "confine")]
 async fn floor_wins_over_disable_ocap_at_the_tui_seam() {
     let _env = crate::test_env_guard::env_write_guard_async().await;
     let _on = EnvVar::set("NEWT_DISABLE_OCAP", "1");

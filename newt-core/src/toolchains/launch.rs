@@ -138,6 +138,14 @@ pub fn unlaunchable(repo_dir: &Path) -> Vec<Unlaunchable> {
     )
 }
 
+/// Always empty: a build without the confinement backend has no build lane for a
+/// program to be outside of (#4018).
+#[cfg(not(feature = "confine"))]
+#[must_use]
+pub fn unlaunchable(_repo_dir: &Path) -> Vec<Unlaunchable> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

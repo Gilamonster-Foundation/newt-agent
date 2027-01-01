@@ -20,18 +20,18 @@ name = "newt_mcp_server"
 path = "src/lib.rs"
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 newt-policy.workspace = true
 newt-router.workspace = true
 # The embedded git engine, exposed as the MCP `git` tool (a full coder dev-kit
 # surface), gated by GitCaveats derived from the granted leash.
-newt-git.workspace = true
-newt-inference.workspace = true
+newt-git = { workspace = true, default-features = true }
+newt-inference = { workspace = true, default-features = true }
 # #1021 PR 5.3: connects declared MCP servers (modulex, etc.) so a
 # `--persona`-activated session's tools/list can include them alongside the
 # built-in catalog below. Already a newt-core dependent, no new dependency
 # cycle (newt-mcp-server -> newt-mcp-client -> newt-core).
-newt-mcp-client.workspace = true
+newt-mcp-client = { workspace = true, default-features = true }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

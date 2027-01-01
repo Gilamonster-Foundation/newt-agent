@@ -7,9 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-newt-core.workspace = true
+newt-core = { workspace = true, default-features = true }
 newt-router.workspace = true
-newt-inference.workspace = true
+newt-inference = { workspace = true, default-features = true }
 async-trait.workspace = true
 anyhow.workspace = true
 serde.workspace = true

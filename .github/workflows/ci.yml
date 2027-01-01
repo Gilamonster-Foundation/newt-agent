@@ -533,8 +533,8 @@ jobs:
       # client alone. `-p newt-mcp-client` ALONE, one invocation per step: features are
       # additive, so a second package that depends on the crate with its defaults turns
       # `confine` back on and the step passes on a build that is not confine-off.
-      # newt-core still comes in with its default features, as it does for every dependent,
-      # so these steps prove this crate's own edge and not a bridle-free closure.
+      # newt-core comes in without `confine` too (#4018); newt-core's closure_ledger test
+      # proves the whole closure.
       - name: clippy (newt-mcp-client, confine off)
         if: always()
         run: cargo clippy -p newt-mcp-client --no-default-features --all-targets -- -D warnings
@@ -556,6 +556,18 @@ jobs:
           bridle() { grep -q '^agent-bridle v' <<<"$1"; }
           bridle "$with" || { echo "::error::the probe cannot see the agent-bridle edge when confine is on"; exit 1; }
           if bridle "$without"; then echo "::error::newt-mcp-client depends on agent-bridle without confine"; exit 1; fi
+      # HOOK PARITY: CI-only; named in .githooks/pre-push. PIPELINE PARITY: the justfile
+      # `check` recipe mirrors both lines.
+      #
+      # #4018: the build an embedder such as gilamonster-agent takes. newt-tui pulls in
+      # newt-git, newt-identity, newt-inference and newt-mcp-client, all with `confine` off.
+      # `-p newt-tui` ALONE: a second package with defaults would turn it back on.
+      - name: clippy (newt-tui, confine off)
+        if: always()
+        run: cargo clippy -p newt-tui --no-default-features --all-targets -- -D warnings
+      - name: test (newt-tui, confine off)
+        if: always()
+        run: cargo test -p newt-tui --no-default-features
 
   coverage:
     name: Workspace coverage (cargo-llvm-cov)
@@ -948,6 +960,11 @@ jobs:
       - name: clippy (newt-core, confine off)
         if: always()
         run: cargo clippy -p newt-core --no-default-features --features markdown --all-targets -- -D warnings
+      # HOOK PARITY: CI-only; named in .githooks/pre-push. The embedder build (#4018) from the
+      # lean job, compiled here for this platform's own code.
+      - name: clippy (newt-tui, confine off)
+        if: always()
+        run: cargo clippy -p newt-tui --no-default-features --all-targets -- -D warnings
 
   macos:
     name: macOS build + test
@@ -988,6 +1005,11 @@ jobs:
       - name: clippy (newt-core, confine off)
         if: always()
         run: cargo clippy -p newt-core --no-default-features --features markdown --all-targets -- -D warnings
+      # HOOK PARITY: CI-only; named in .githooks/pre-push. The embedder build (#4018) from the
+      # lean job, compiled here for this platform's own code.
+      - name: clippy (newt-tui, confine off)
+        if: always()
+        run: cargo clippy -p newt-tui --no-default-features --all-targets -- -D warnings
 
       # Share the Mac runner without changing Node for the Rust tests. A
       # Rust failure must still let the installer report its own result.

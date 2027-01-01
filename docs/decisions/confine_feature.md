@@ -21,9 +21,16 @@ forward the corresponding bridle feature.
 External consumers using `default-features = false` must explicitly request
 `features = ["confine"]` to retain the compiled backend. Cargo features are
 additive: another consumer requesting defaults can enable it again.
-Repository consumers still request core's defaults. This decision proves
-**newt-core's selected closure**, not a bridle-free `newt` executable, release
-binary or Python wheel. Downstream feature threading is separate work (P15a).
+This decision proves **newt-core's selected closure**, not a bridle-free `newt`
+executable, release binary or Python wheel.
+
+`newt-git`, `newt-identity`, `newt-inference`, `newt-mcp-client` and `newt-tui`
+pass the feature on (#4018). Each has a default-on `confine`, so an embedder can
+build them with `default-features = false`. The workspace dependency entries
+turn defaults off, because Cargo does not let a member do so. Crates that newt
+ships ask for them with `default-features = true`. `closure_ledger` checks that
+the five crates drop the backend with `confine` off and that shipped programs
+keep it.
 Use “confine off” for this configuration; “lean” also names markdown and TUI
 configurations with different feature selections.
 
@@ -55,8 +62,8 @@ posture. With the client's own feature off, stdio is advisory with environment
 scrubbing and Unix descriptor hygiene, and protected workspaces refuse it;
 HTTP uses its pinned client without the loopback proxy. With the server's own
 feature off, `shell_run` and `web_fetch` are absent. Its default fetch remains
-gated to preserve the registry's session call budget. Their dependencies still
-request core defaults until downstream threading changes that.
+gated to preserve the registry's session call budget. The server still takes its
+dependencies' defaults; the client does not (#4018).
 
 ## Proof and feature matrix
 
