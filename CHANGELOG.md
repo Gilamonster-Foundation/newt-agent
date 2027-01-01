@@ -9,6 +9,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+Next release: 0.9.2. Nothing in this section is in 0.9.1.
+
 ### Added
 
 - `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
@@ -131,7 +133,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - A request refused as too large, with no window named in the error, no longer
   lowers the context ceiling for the rest of the turn. The working budget drops
   and each accepted request raises it again. This covers the Ollama, OpenAI
-  Chat and Anthropic backends (#4000).
+  Chat and Anthropic backends (#4000). The Responses backend is unchanged
+  (#4010).
 
 - When a `read_file` page does not fit, the second notice in a row for the same
   file says that reading again will not help. It used to ask for the same read
@@ -156,6 +159,17 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `newt mcp`, `newt-mcp-server` and `newt-mcp-data` send no reply to a JSON-RPC
   notification. They used to answer `notifications/initialized` with a
   `Method not found` error (#4013).
+
+### Moved to 0.9.2
+
+- Progress on a running summary, cancelling it with a queued message, and the
+  refusal fix for the Responses backend (#4010).
+- The rest of the self-verify work on commands addressed elsewhere (#3577).
+- A nudge to add `Co-authored-by` lines outside harness-managed commits (#3520).
+- `newt headless --grants` and `--require-fence` (#4019), building without
+  agent-bridle (#4018), `TurnDriverConfig::host_output` (#4020) and the `bash`
+  options of the carried Brush (#4024). They merged after the release commit and
+  are listed under Unreleased.
 
 ## [0.9.0] — 2026-12-29
 
