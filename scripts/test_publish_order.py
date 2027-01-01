@@ -371,7 +371,7 @@ class PublishGates(unittest.TestCase):
             {"run": "cargo metadata --locked --all-features --format-version 1 "
                     "| python3 scripts/check_publish_order.py --crates-io -"}
         ]
-        acceptance = ["setup-acceptance", "mcp-import-acceptance"]
+        acceptance = list(ACCEPTANCE)
         jobs["github-release"] = {"needs": ["build-binaries", *acceptance]}
         jobs["sbom-attest"] = {"needs": ["build-binaries", *acceptance]}
         return jobs
@@ -400,7 +400,10 @@ class PublishGates(unittest.TestCase):
             jobs[job]["needs"] = ["build-binaries", "setup-acceptance"]
             self.assertEqual(
                 gate_errors(jobs),
-                [f"'{job}' can publish before gate 'mcp-import-acceptance' passes"],
+                [
+                    f"'{job}' can publish before gate 'mcp-import-acceptance' passes",
+                    f"'{job}' can publish before gate 'dock-drive-acceptance' passes",
+                ],
             )
 
     def test_a_job_the_checker_does_not_know_waits_for_both_tiers(self):
@@ -413,6 +416,7 @@ class PublishGates(unittest.TestCase):
             [
                 "'push-to-a-tap' can publish before gate 'setup-acceptance' passes",
                 "'push-to-a-tap' can publish before gate 'mcp-import-acceptance' passes",
+                "'push-to-a-tap' can publish before gate 'dock-drive-acceptance' passes",
             ],
         )
 
