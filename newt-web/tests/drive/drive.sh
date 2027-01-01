@@ -328,7 +328,7 @@ main() {
   tui_wait "$SESS" 'echo: DOCK_INJECT' 30 \
     && ok "the REMOTE host ran the injected prompt (it — not the hub — wrote the turn)" \
     || bad "remote did not run the dock inject"
-  tui_capture "$SESS" | grep -q '\[web\] injected' \
+  tui_capture "$SESS" | grep -q '\[remote\] incoming prompt' \
     && ok "the TUI shows the inject's provenance (req 3: not mistaken for operator keystrokes)" \
     || bad "the TUI did not surface the web-inject provenance line"
   hub_get "/dock/panel?peer=laptop-b&conv=$CONV" | grep -q 'echo: DOCK_INJECT' \
