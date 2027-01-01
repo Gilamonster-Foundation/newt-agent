@@ -25,6 +25,13 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 - The carried Brush accepts the options programs commonly pass to `bash`, such
   as `-l`, `-e`, `-o pipefail` and `--version` (#4024).
 
+### Fixed
+
+- A project's `.newt/config.toml` can no longer set `[intake]`. It could
+  change which prompts are read as orders, for example by setting
+  `question_mark_disposition = "act"`. Set `[intake]` in your own
+  configuration (#3939).
+
 ## [0.9.1] — 2027-01-01
 
 ### Added

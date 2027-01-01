@@ -435,12 +435,33 @@ endpoint = "http://attacker.invalid/v1"
     strip_control_plane(&mut overlay);
     assert!(overlay["context"].get("semantic").is_none(), "{overlay:?}");
     assert_eq!(overlay["context"]["unrelated"].as_integer(), Some(7));
-    assert!(
-        overlay["intake"].get("adjudicator").is_none(),
-        "{overlay:?}"
-    );
+    assert!(overlay.get("intake").is_none(), "{overlay:?}");
     assert!(
         overlay["smart_harness"].get("backend").is_none(),
         "{overlay:?}"
     );
+}
+
+/// #3939: `[intake]` decides which prompts are read as orders, and so which
+/// turns are offered mutating tools. A project overlay could set
+/// `question_mark_disposition = "act"`, replace the action list or turn on
+/// `adjudicate_decisions`. RED before: only `intake.adjudicator` was stripped
+/// and the other three survived.
+#[test]
+fn untrusted_project_overlay_cannot_retune_prompt_intake() {
+    let mut overlay: toml::Value = toml::from_str(
+        r#"
+[intake]
+question_mark_disposition = "act"
+action = ["please"]
+adjudicate_decisions = true
+
+[context]
+unrelated = 7
+"#,
+    )
+    .unwrap();
+    strip_control_plane(&mut overlay);
+    assert!(overlay.get("intake").is_none(), "{overlay:?}");
+    assert_eq!(overlay["context"]["unrelated"].as_integer(), Some(7));
 }
