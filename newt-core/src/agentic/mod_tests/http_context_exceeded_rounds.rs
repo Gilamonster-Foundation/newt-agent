@@ -226,7 +226,7 @@ async fn responses_context_exceeded_bounds_consecutive_retries() {
 /// #4000: a refusal that names no window and no numbers lowers the working
 /// budget, but it must NOT pin the hard ceiling. The next `get_context_remaining`
 /// self-read must still report the ceiling declared by `num_ctx`.
-async fn numberless_refusal_scenario(wire: &'static str) {
+async fn numberless_refusal_scenario(wire: &'static str, expected_requests: usize) {
     let _settings = default_loop_settings();
     let server = MockServer::start().await;
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -285,18 +285,36 @@ async fn numberless_refusal_scenario(wire: &'static str) {
     };
     assert!(result.is_ok(), "{wire}: {result:?}");
     let requests = requests.lock().unwrap();
-    assert!(requests.len() >= 3, "{wire}: {requests:#?}");
+    assert!(requests.len() >= expected_requests, "{wire}: {requests:#?}");
     // Request 3 carries the tool result of `get_context_remaining` from round 2.
     let third = &requests[2];
-    let items = third["messages"].as_array().expect("messages array");
-    let tool_result = items
-        .iter()
-        .filter(|item| item["role"] == "tool")
-        .filter_map(|item| item["content"].as_str())
-        .find(|content| content.starts_with("Context budget:"))
-        .unwrap_or_else(|| {
-            panic!("{wire}: no Context budget tool result in request 3: {items:#?}")
-        });
+    let messages = third["messages"].as_array().expect("messages array");
+    // Anthropic puts tool results in a `user` message with `tool_result`
+    // blocks; ollama and openai use `role: "tool"` messages.
+    let tool_result = if wire == "anthropic" {
+        messages
+            .iter()
+            .filter(|item| item["role"] == "user")
+            .filter_map(|item| item["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| block["content"].as_str())
+            .find(|content| content.starts_with("Context budget:"))
+            .unwrap_or_else(|| {
+                panic!("{wire}: no Context budget tool result in request 3: {messages:#?}")
+            })
+            .to_string()
+    } else {
+        messages
+            .iter()
+            .filter(|item| item["role"] == "tool")
+            .filter_map(|item| item["content"].as_str())
+            .find(|content| content.starts_with("Context budget:"))
+            .unwrap_or_else(|| {
+                panic!("{wire}: no Context budget tool result in request 3: {messages:#?}")
+            })
+            .to_string()
+    };
     eprintln!("{wire} tool result: {tool_result}");
     // The fixture declares a 2,097,152 window at 80%: the reported ceiling
     // must be that declared ceiling (a value above 1,000,000), not a number
@@ -318,5 +336,17 @@ async fn numberless_refusal_scenario(wire: &'static str) {
 /// #4000: the numberless 500 lowers the budget, not the ceiling.
 #[tokio::test]
 async fn openai_numberless_refusal_does_not_pin_the_ceiling() {
-    numberless_refusal_scenario("openai").await;
+    numberless_refusal_scenario("openai", 3).await;
+}
+
+/// #4000: the numberless 500 lowers the budget, not the ceiling.
+#[tokio::test]
+async fn ollama_numberless_refusal_does_not_pin_the_ceiling() {
+    numberless_refusal_scenario("ollama", 3).await;
+}
+
+/// #4000: the numberless 500 lowers the budget, not the ceiling.
+#[tokio::test]
+async fn anthropic_numberless_refusal_does_not_pin_the_ceiling() {
+    numberless_refusal_scenario("anthropic", 3).await;
 }
