@@ -222,3 +222,101 @@ async fn anthropic_context_exceeded_bounds_consecutive_retries() {
 async fn responses_context_exceeded_bounds_consecutive_retries() {
     overflow_scenario("responses", false).await;
 }
+
+/// #4000: a refusal that names no window and no numbers lowers the working
+/// budget, but it must NOT pin the hard ceiling. The next `get_context_remaining`
+/// self-read must still report the ceiling declared by `num_ctx`.
+async fn numberless_refusal_scenario(wire: &'static str) {
+    let _settings = default_loop_settings();
+    let server = MockServer::start().await;
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = requests.clone();
+    let replay = DisplayReplay::default();
+    let endpoint = match wire {
+        "ollama" => "/api/chat",
+        "responses" => "/v1/responses",
+        "anthropic" => "/v1/messages",
+        _ => "/v1/chat/completions",
+    };
+    Mock::given(method("POST"))
+        .and(path(endpoint))
+        .respond_with(move |request: &Request| {
+            if wire == "openai" && replay.take(request) {
+                return sse_replay(ANSWER);
+            }
+            let mut requests = captured.lock().unwrap();
+            requests.push(body_json(request));
+            let attempt = requests.len();
+            if attempt == 1 {
+                return ResponseTemplate::new(500).set_body_json(json!({
+                    "error":{"code":500,"message":"Context size has been exceeded."}
+                }));
+            }
+            if wire == "openai" && attempt >= 4 {
+                replay.arm(request);
+            }
+            reply(wire, request, attempt)
+        })
+        .mount(&server)
+        .await;
+    let seed = history();
+    let mut messages = vec![seed[0].clone()];
+    for _ in 0..10 {
+        messages.extend_from_slice(&seed[1..seed.len() - 1]);
+    }
+    messages.push(seed.last().unwrap().clone());
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut context = ctx(&uri, &messages, &caveats);
+    context.kind = match wire {
+        "ollama" => BackendKind::Ollama,
+        "anthropic" => BackendKind::Anthropic,
+        _ => BackendKind::Openai,
+    };
+    context.task = "keep the exact operator prompt";
+    context.action_nudges = false;
+    context.num_ctx = Some(2_097_152);
+    context.mid_loop_trim_threshold = 2_000;
+    context.max_tool_rounds = 4;
+    let result = if wire == "responses" {
+        openai_responses_complete(context, &mut NoMcp).await
+    } else {
+        chat_complete(context, &mut NoMcp).await
+    };
+    assert!(result.is_ok(), "{wire}: {result:?}");
+    let requests = requests.lock().unwrap();
+    assert!(requests.len() >= 3, "{wire}: {requests:#?}");
+    // Request 3 carries the tool result of `get_context_remaining` from round 2.
+    let third = &requests[2];
+    let items = third["messages"].as_array().expect("messages array");
+    let tool_result = items
+        .iter()
+        .filter(|item| item["role"] == "tool")
+        .filter_map(|item| item["content"].as_str())
+        .find(|content| content.starts_with("Context budget:"))
+        .unwrap_or_else(|| {
+            panic!("{wire}: no Context budget tool result in request 3: {items:#?}")
+        });
+    eprintln!("{wire} tool result: {tool_result}");
+    // The fixture declares a 2,097,152 window at 80%: the reported ceiling
+    // must be that declared ceiling (a value above 1,000,000), not a number
+    // just below the refused request size.
+    let reported: usize = tool_result
+        .split("input ceiling of ~")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|token| token.parse().ok())
+        .unwrap_or_else(|| {
+            panic!("{wire}: no number after 'input ceiling of ~' in: {tool_result}")
+        });
+    assert!(
+        reported > 1_000_000,
+        "{wire}: the numberless refusal must not pin the ceiling; got: {tool_result}"
+    );
+}
+
+/// #4000: the numberless 500 lowers the budget, not the ceiling.
+#[tokio::test]
+async fn openai_numberless_refusal_does_not_pin_the_ceiling() {
+    numberless_refusal_scenario("openai").await;
+}

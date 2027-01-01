@@ -5,6 +5,9 @@
 // and cw-400 recovery. No logic changes.
 
 use super::*;
+// #4000: imported the same way `capped_accepted_prompt_tokens` is imported
+// in `mod.rs` (the loop was extracted from it; PR #3996 pattern).
+use crate::agentic::send_budget::probe_toward;
 
 /// Project the internal protected-head representation onto chat templates that
 /// accept exactly one system message at index zero.
@@ -545,6 +548,9 @@ pub(crate) async fn openai_chat_complete_with_prompt_and_artifacts(
     let mut send_budget: Option<usize> =
         initial_send_budget(max_ok_input, safe_context, effective_input_ceiling);
     let mut send_budget_authoritative = safe_context.is_some() || effective_input_ceiling.is_some();
+    // #4000: the working budget before a refusal that named no window. Accepted
+    // rounds step `send_budget` back toward it.
+    let mut budget_before_inferred_refusal: Option<usize> = None;
     // Tool schemas ride along in every request body; count them once (18.1).
     let (tools, hidden_tools) = tool_set::derive_tool_set(&tool_set::ToolSetInputs {
         mcp,
@@ -1383,8 +1389,20 @@ pub(crate) async fn openai_chat_complete_with_prompt_and_artifacts(
                                 model,
                                 cw_retries + 1,
                             );
+                            // #4000: only a window or numbers the server named
+                            // are a hard ceiling. A refusal that names nothing
+                            // lowers the working budget; accepted rounds step
+                            // it back toward what it was.
+                            let inferred = recovered_window.is_none()
+                                && cw_overflow::parse_context_window_error(&e.to_string())
+                                    .is_none();
+                            if inferred {
+                                budget_before_inferred_refusal =
+                                    budget_before_inferred_refusal.or(send_budget);
+                            } else {
+                                effective_input_ceiling = Some(new_budget);
+                            }
                             send_budget = Some(new_budget);
-                            effective_input_ceiling = Some(new_budget);
                             // The endpoint's parsed hard limit is authoritative
                             // from here on (Step 20.3; mirrors the Ollama path).
                             send_budget_authoritative = true;
@@ -1630,6 +1648,15 @@ pub(crate) async fn openai_chat_complete_with_prompt_and_artifacts(
                         color,
                     );
                 }
+            }
+        }
+
+        // #4000: this round was accepted after an inferred refusal.
+        if let (Some(target), Some(budget)) = (budget_before_inferred_refusal, send_budget) {
+            let stepped = probe_toward(budget, target);
+            send_budget = Some(stepped);
+            if stepped >= target {
+                budget_before_inferred_refusal = None;
             }
         }
 
