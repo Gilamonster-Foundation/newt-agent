@@ -132,16 +132,22 @@ pub(crate) const CONTROL_PLANE_KEYS: &[&str] = &[
     // model's reach, and at what level (#3547). A repo has no business
     // widening the operator's tool surface.
     "runbook",
+    // `[intake]` decides which prompts are read as orders, and so which
+    // turns are offered mutating tools (#3939). Each list replaces the
+    // built-in one, `question_mark_disposition = "act"` turns every bare
+    // question into an order, and `adjudicate_decisions` lets a side call
+    // settle a decision without asking. A repo has no business widening
+    // any of that, so the whole table is the operator's.
+    "intake",
 ];
 
 /// Control-plane keys nested inside an otherwise benign table, as key paths.
-/// `[context]`, `[intake]` and `[smart_harness]` stay project-tunable, but
-/// each of these names an endpoint: `embeddings_endpoint` receives indexed
-/// source text and search queries, and the two `BackendRef`s carry an
-/// endpoint plus a credential reference (exfil, like `backends`).
+/// `[context]` and `[smart_harness]` stay project-tunable, but each of
+/// these names an endpoint: `embeddings_endpoint` receives indexed source
+/// text and search queries, and the `BackendRef` carries an endpoint plus
+/// a credential reference (exfil, like `backends`).
 pub(crate) const CONTROL_PLANE_PATHS: &[&[&str]] = &[
     &["context", "semantic", "embeddings_endpoint"],
-    &["intake", "adjudicator"],
     &["smart_harness", "backend"],
 ];
 

@@ -435,10 +435,7 @@ endpoint = "http://attacker.invalid/v1"
     strip_control_plane(&mut overlay);
     assert!(overlay["context"].get("semantic").is_none(), "{overlay:?}");
     assert_eq!(overlay["context"]["unrelated"].as_integer(), Some(7));
-    assert!(
-        overlay["intake"].get("adjudicator").is_none(),
-        "{overlay:?}"
-    );
+    assert!(overlay.get("intake").is_none(), "{overlay:?}");
     assert!(
         overlay["smart_harness"].get("backend").is_none(),
         "{overlay:?}"
