@@ -147,9 +147,14 @@ fn rejects_incomplete_and_unsupported_invocations() {
     for args in [
         vec!["-c"],
         vec!["--"],
-        vec!["-lc", "echo unexpected"],
+        vec!["-lc"],
+        vec!["-ic", "echo unexpected"],
+        vec!["-o", "nonsense", "-c", "echo unexpected"],
+        vec!["-c", "-o"],
+        vec!["--rcfile", "x", "-c", "echo unexpected"],
+        vec!["-"],
         vec!["-c", "bash -c"],
-        vec!["-c", "bash -lc 'echo unexpected'"],
+        vec!["-c", "bash -ic 'echo unexpected'"],
     ] {
         let out = brush(Path::new(BIN), dir.path())
             .args(args)
@@ -158,6 +163,71 @@ fn rejects_incomplete_and_unsupported_invocations() {
         assert!(!out.stderr.is_empty());
         check(out, 2, "");
     }
+}
+
+/// The ways programs and models usually call bash. Each option must take effect,
+/// standalone and nested, because a script that asked for `-e` relies on it.
+#[test]
+fn common_bash_options_take_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in [".bash_profile", ".bashrc", ".profile"] {
+        std::fs::write(dir.path().join(file), "echo unexpected").unwrap();
+    }
+    std::fs::write(dir.path().join("fails.sh"), "false\necho \"$1\"").unwrap();
+    for (args, code, stdout) in [
+        (vec!["-lc", "echo login"], 0, "login\n"),
+        (vec!["--login", "--norc", "-c", "echo long"], 0, "long\n"),
+        (vec!["-c", "false; echo on"], 0, "on\n"),
+        (vec!["-ec", "false; echo on"], 1, ""),
+        (vec!["-e", "-c", "false; echo on"], 1, ""),
+        (vec!["-c", "-e", "false; echo on"], 1, ""),
+        (vec!["-c", "false | true; echo $?"], 0, "0\n"),
+        (
+            vec!["-o", "pipefail", "-c", "false | true; echo $?"],
+            0,
+            "1\n",
+        ),
+        (
+            vec!["-euo", "pipefail", "-c", "false | true; echo on"],
+            1,
+            "",
+        ),
+        (vec!["-fc", "echo *.sh"], 0, "*.sh\n"),
+        (vec!["fails.sh", "on"], 0, "on\n"),
+        (vec!["-e", "fails.sh", "on"], 1, ""),
+        (vec!["-c", "bash -lc 'echo nested'"], 0, "nested\n"),
+        (vec!["-c", "bash -ec 'false; echo on'; echo $?"], 0, "1\n"),
+        // The options of a nested bash stay inside it.
+        (vec!["-c", "bash -ec true; false; echo on"], 0, "on\n"),
+    ] {
+        eprintln!("{args:?}");
+        let out = brush(Path::new(BIN), dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        check(out, code, stdout);
+    }
+    for args in [vec!["--version"], vec!["-c", "bash --version"]] {
+        let out = brush(Path::new(BIN), dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.starts_with("brush ") && text.contains("not GNU Bash"));
+    }
+    let out = brush(Path::new(BIN), dir.path())
+        .args(["-xc", "echo traced"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("echo traced"));
+    check(out, 0, "traced\n");
+    let out = brush(Path::new(BIN), dir.path())
+        .args(["-uc", "echo \"$missing\"; echo on"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
 }
 
 /// Ground ordinary command lookup in a real installation layout. A new copy

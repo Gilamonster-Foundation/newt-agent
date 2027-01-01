@@ -38,7 +38,7 @@ async fn run() -> anyhow::Result<i32> {
             .is_some_and(|name| name.eq_ignore_ascii_case("newt-ambient-brush.exe"))
     {
         let command = supervised_command()?;
-        let result = Script::Supervised(command).run(None, None).await?;
+        let result = Script::supervised(command).run(None, None).await?;
         return Ok(i32::from(u8::from(result)));
     }
 
