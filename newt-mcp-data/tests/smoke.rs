@@ -1,12 +1,9 @@
 //! Stdio smoke test for the real `newt-mcp-data` binary (Phase 21).
 //!
 //! Spawns the compiled server with `NEWT_DATA_DB` pointed at a throwaway
-//! tempfile (so it never touches the real `~/.newt-data` home), drives two
-//! newline-delimited JSON-RPC requests (`initialize`, then `tools/list`) over
-//! stdin, closes stdin, and parses the two newline-delimited response lines from
-//! stdout. Asserts the `serverInfo.name` is `newt-mcp-data` and that all six
-//! tool names (four SQL EDA + the two Phase 21.3 live-kernel tools) are
-//! advertised — the end-to-end wiring the agent relies on.
+//! tempfile and checks the dispatcher's notification handling over real pipes.
+//! Only `initialize` and `tools/list` should produce replies. Verify the
+//! server identity and advertised tools in those two frames.
 //!
 //! Mirrors the newt CLI test conventions (`assert_cmd` + `predicates`).
 
@@ -39,8 +36,10 @@ fn initialize_and_tools_list_over_stdio() {
         let tools_list = serde_json::json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
         });
-        writeln!(stdin, "{}", serde_json::to_string(&initialize).unwrap()).unwrap();
-        writeln!(stdin, "{}", serde_json::to_string(&tools_list).unwrap()).unwrap();
+        let initialized = serde_json::json!({
+            "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+        });
+        writeln!(stdin, "{initialize}\n{initialized}\n{tools_list}").unwrap();
         // stdin dropped here → EOF.
     }
 
@@ -59,6 +58,7 @@ fn initialize_and_tools_list_over_stdio() {
         .read_line(&mut list_line)
         .expect("read tools/list response");
     let list: Value = serde_json::from_str(list_line.trim()).expect("parse tools/list response");
+    assert!(reader.lines().next().is_none(), "unexpected third response");
 
     let status = child.wait().expect("wait for child");
     assert!(status.success(), "server exited with failure: {status:?}");
