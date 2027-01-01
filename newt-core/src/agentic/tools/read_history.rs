@@ -116,6 +116,8 @@ pub(crate) struct ReadHistory {
     files: HashMap<String, FileRead>,
     counted_call: Option<String>,
     smaller: Option<Box<SmallerPage>>,
+    /// #4007: the path whose last read came back as a no-room notice.
+    no_room: Option<String>,
 }
 
 impl ReadHistory {
@@ -167,8 +169,32 @@ impl ReadHistory {
         char_offset: Option<usize>,
         budget: impl Into<super::output_budget::PageBudget>,
     ) -> String {
-        use super::output_budget::fit_read_page;
         let budget = budget.into();
+        match self.read_page(path, contents, offset, limit, char_offset, budget) {
+            Ok(reply) => {
+                self.no_room = None;
+                reply
+            }
+            // #4007: a second no-room read of this path in a row. Do not ask
+            // for the same read again.
+            Err(_) if self.no_room.as_deref() == Some(path) => budget.no_retry_notice(path),
+            Err(notice) => {
+                self.no_room = Some(path.to_owned());
+                notice
+            }
+        }
+    }
+
+    fn read_page(
+        &mut self,
+        path: &str,
+        contents: &str,
+        offset: Option<usize>,
+        limit: Option<usize>,
+        char_offset: Option<usize>,
+        budget: super::output_budget::PageBudget,
+    ) -> Result<String, String> {
+        use super::output_budget::fit_read_page;
         let content_id = RawContentId::from_content(contents.as_bytes());
         let state = self
             .files
@@ -194,34 +220,27 @@ impl ReadHistory {
         );
         let eof = (contents.lines().count() + 1, 0);
         // #1761: a page the request cannot carry is a notice, never served source.
-        let mut page = match fit_read_page(path, contents, offset, limit, char_offset, budget) {
-            Ok(page) => page,
-            Err(notice) => return notice,
-        };
+        let mut page = fit_read_page(path, contents, offset, limit, char_offset, budget)?;
         let mut next = crate::prune::read_page_continuation(&page, path, start.0, start.1);
         if plain && state.plain_read && next.is_some() {
             if !state.map_served {
                 if let Some(map) = file_map::render(path, contents, &state.served, budget) {
                     state.map_served = true;
-                    return map;
+                    return Ok(map);
                 }
             }
             start = state.next_unread();
             if start >= eof {
                 let served: Vec<String> = state.served.iter().map(span).collect();
-                return format!(
+                return Ok(format!(
                     "All file pages already served this turn: {path} has {} lines, and lines {} \
                      were served. To reread a span, call read_file with path=\"{path}\" \
                      offset=1 limit=200, changing offset and limit to the span you need.",
                     eof.0 - 1,
                     served.join(", ")
-                );
+                ));
             }
-            page = match fit_read_page(path, contents, Some(start.0), limit, Some(start.1), budget)
-            {
-                Ok(page) => page,
-                Err(notice) => return notice,
-            };
+            page = fit_read_page(path, contents, Some(start.0), limit, Some(start.1), budget)?;
             next = crate::prune::read_page_continuation(&page, path, start.0, start.1);
         }
         state.plain_read |= plain;
@@ -250,7 +269,7 @@ impl ReadHistory {
             }
             state.record(start..end);
         }
-        page
+        Ok(page)
     }
 }
 

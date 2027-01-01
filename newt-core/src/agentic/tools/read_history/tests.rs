@@ -393,3 +393,42 @@ fn a_counted_retry_preserves_changed_or_unrelated_output() {
         assert_eq!(messages[0]["content"], body);
     }
 }
+
+/// #4007: the first no-room notice may say "read again in your next step".
+/// Said twice in a row for one path it makes a loop, so the second one says
+/// reading again will not help. A served page in between starts over.
+#[test]
+fn a_no_room_notice_does_not_ask_for_the_same_read_twice() {
+    use super::super::output_budget::{PageBudget, ReadRoom};
+    let source: String = (1..=5_000)
+        .map(|n| format!("L{n:04} the quick brown fox\n"))
+        .collect();
+    let room = |tokens, next_step| PageBudget {
+        tool_offload: false,
+        room: Some(ReadRoom {
+            tokens,
+            next_step,
+            reserve: 0,
+            whole: 0,
+            estimation: crate::tokens::TokenEstimation::default(),
+        }),
+    };
+    let tight = room(40, 2_040);
+    let mut history = ReadHistory::default();
+
+    let first = history.read("big.txt", &source, Some(1), None, None, tight);
+    assert!(first.contains("again in your next step"), "{first}");
+
+    let second = history.read("big.txt", &source, Some(1), None, None, tight);
+    assert!(
+        second.contains("reading again will not change that"),
+        "{second}"
+    );
+    assert!(!second.contains("again in your next step"), "{second}");
+
+    // A page served in between starts over.
+    let page = history.read("big.txt", &source, Some(1), None, None, room(8_000, 8_000));
+    assert!(page.contains("L0001"), "{page}");
+    let again = history.read("big.txt", &source, Some(1), None, None, tight);
+    assert!(again.contains("again in your next step"), "{again}");
+}
