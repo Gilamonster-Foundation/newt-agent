@@ -24,6 +24,12 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   writes nothing to the terminal (#4020).
 - The carried Brush accepts the options programs commonly pass to `bash`, such
   as `-l`, `-e`, `-o pipefail` and `--version` (#4024).
+- A program that embeds newt can show its own version with `NEWT_BRAND_VERSION`.
+
+### Fixed
+
+- The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
+  unless your layout has its own label. The model is told that name too.
 
 ## [0.9.1] — 2027-01-01
 

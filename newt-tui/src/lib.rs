@@ -347,8 +347,8 @@ use mcp::Mcp;
 // dependency closure) lives in `newt_core::agentic` now — the TUI is a thin
 // wrapper that resolves config + caveats per turn and threads them in.
 pub(crate) use brand::{
-    brand_active, brand_logo, brand_name, brand_plugins, brand_tagline, logo_for_size, LOGO_20,
-    LOGO_PLAIN, NEWT_ORANGE, VERSION,
+    brand_active, brand_logo, brand_name, brand_plugins, brand_tagline, brand_version,
+    logo_for_size, LOGO_20, LOGO_PLAIN, NEWT_ORANGE, VERSION,
 };
 #[cfg(feature = "rich-tui")]
 pub(crate) use chat::footer_continues;
@@ -901,7 +901,11 @@ fn render_inline_header(workspace: &str, color: bool, starting: bool) -> String 
         let plugins = brand_plugins()
             .map(|p| format!("  ·  {p}"))
             .unwrap_or_default();
-        return format!("{} v{VERSION}  ·  {workspace}{plugins}\n\n", brand_name());
+        return format!(
+            "{} v{}  ·  {workspace}{plugins}\n\n",
+            brand_name(),
+            brand_version()
+        );
     }
 
     // Place text at column 23 (just past the 20-col logo).
@@ -914,7 +918,7 @@ fn render_inline_header(workspace: &str, color: bool, starting: bool) -> String 
     let mid = n / 2;
     let header = brand_tagline();
     let plugins = brand_plugins();
-    let version = format!("v{VERSION}");
+    let version = format!("v{}", brand_version());
     let text: &[(&str, bool)] = &[
         (header.as_str(), false),
         (version.as_str(), true),                 // dim
@@ -1248,6 +1252,8 @@ fn runtime_context_parts(
         newt_core::BackendKind::Anthropic => "anthropic",
         _ => "ollama",
     };
+    let harness = newt_core::build_info::harness_name();
+    let version = brand_version();
     let author_email = identity.email.as_str();
     let author_name = identity.name.as_str();
     let runtime_authority = runtime_authority_note(disposition)
@@ -1256,11 +1262,11 @@ fn runtime_context_parts(
     RuntimeContextParts {
         environment: format!(
             "# Environment (refreshed every turn)\n\
-             Harness: newt-agent v{VERSION}\n\
+             Harness: {harness} v{version}\n\
              Model: {model}\n\
              Backend: {backend} @ {endpoint}\n\
              Current date/time: {now}\n\
-             You are the model named above, running under the newt-agent harness. \
+             You are the model named above, running under the {harness} harness. \
              When asked who or what you are — and when attributing work (commit \
              trailers, git notes, PR text) — use this real model name and harness; \
              never invent or guess an identity.\n"

@@ -269,7 +269,7 @@ fn expand_prompt_tokens_with(
     let date = now.format("%Y-%m-%d").to_string();
     let time = now.format("%H:%M:%S").to_string();
     let mode = if is_vi { "vi" } else { "emacs" };
-    let version = crate::VERSION;
+    let version = crate::brand_version();
     template
         // Readable `$NAME` macros. Longer names BEFORE their prefixes
         // (`$TIMESTAMP` before `$TIME`, `$MODEL` before `$MODE`) so a short
@@ -282,7 +282,7 @@ fn expand_prompt_tokens_with(
         .replace("$MODE", mode)
         .replace("$USER", &user)
         .replace("$HOST", &host)
-        .replace("$VERSION", version)
+        .replace("$VERSION", &version)
         .replace("$PATH", workspace)
         .replace("$WS", &ws_base)
         // Terse `\x` PS1 tokens (bash-style; e.g. `\u@\h:\W`).
@@ -294,7 +294,7 @@ fn expand_prompt_tokens_with(
         .replace("\\t", &timestamp)
         .replace("\\m", model)
         .replace("\\M", mode)
-        .replace("\\v", version)
+        .replace("\\v", &version)
 }
 
 #[cfg(test)]
