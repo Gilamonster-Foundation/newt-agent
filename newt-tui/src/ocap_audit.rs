@@ -80,7 +80,7 @@ impl Holders {
 const NET_STANDING: &str = "MCP servers already connected keep this host until restarted";
 
 impl AuditRow {
-    #[cfg(any(feature = "rich-tui", test))]
+    #[cfg(any(feature = "rich-tui", all(test, unix)))]
     pub(crate) fn missing_write(&self) -> bool {
         matches!(
             self,
