@@ -15,7 +15,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   can be built without agent-bridle by turning off their default `confine`
   feature. newt's own programs are unchanged (#4018).
 
-## [0.9.1] — 2026-12-31
+## [0.9.1] — 2027-01-01
 
 ### Added
 
@@ -41,6 +41,14 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - `guidance/publication.md` in the operator configuration directory replaces the
   built-in publication advice for the parent agent (#3983).
+
+- `newt headless --mcp` connects the MCP servers you configured to a headless
+  run. It is off by default and grants nothing on its own. A tool call without
+  a grant is refused and the tool does not run (#4004).
+
+- `newt headless --mcp-grant <server__tool>` lets that run call one MCP tool,
+  named exactly. Repeat the flag for each tool. A name that no connected server
+  offers stops the launch (#4006).
 
 ### Changed
 
@@ -111,6 +119,35 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `newt headless` without `--context-window` now asks the server for the model's
   window, as the TUI does, and applies a configured `num_ctx`. It used to
   compact early on models with a large window (#3501).
+
+- A request refused as too large, with no window named in the error, no longer
+  lowers the context ceiling for the rest of the turn. The working budget drops
+  and each accepted request raises it again. This covers the Ollama, OpenAI
+  Chat and Anthropic backends (#4000).
+
+- When a `read_file` page does not fit, the second notice in a row for the same
+  file says that reading again will not help. It used to ask for the same read
+  again (#4007).
+
+- Shell output from before Newt started stays in the terminal's own scrollback
+  when the window is resized. It could appear under the banner (#3998).
+
+- A saved write approval for a folder that no longer exists does not stop a Git
+  commit. The terminal offers a review of saved approvals when it finds one, or
+  when the same call is denied twice (#3999).
+
+- The resume command printed on exit names the Git branch the conversation was
+  started on (#4001).
+
+- Clicking a spill marker that has scrolled into history opens its output, and
+  `/spill open` accepts the handle with its brackets (#4002).
+
+- With OCAP off, a `git commit` run through host Git keeps Newt's authorship
+  (#4005).
+
+- `newt mcp`, `newt-mcp-server` and `newt-mcp-data` send no reply to a JSON-RPC
+  notification. They used to answer `notifications/initialized` with a
+  `Method not found` error (#4013).
 
 ## [0.9.0] — 2026-12-29
 
