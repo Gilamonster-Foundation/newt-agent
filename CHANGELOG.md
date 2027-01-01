@@ -14,6 +14,14 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
   can be built without agent-bridle by turning off their default `confine`
   feature. newt's own programs are unchanged (#4018).
+- `newt headless --grants FILE` narrows what one run may read, write, execute
+  and reach. `--require-fence` stops it where the system cannot hold child
+  programs to the write grants (#4019).
+- A program that embeds `TurnDriver` and draws its own screen can set
+  `TurnDriverConfig::host_output` to receive the text of a turn. That turn then
+  writes nothing to the terminal (#4020).
+- The carried Brush accepts the options programs commonly pass to `bash`, such
+  as `-l`, `-e`, `-o pipefail` and `--version` (#4024).
 
 ## [0.9.1] — 2027-01-01
 
