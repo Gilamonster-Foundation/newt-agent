@@ -49,6 +49,9 @@ pub enum Sink {
 
 impl Sink {
     fn with<R>(self, f: impl FnOnce(&mut LineWriter<'_>) -> R) -> R {
+        if let Some(host) = super::host_output() {
+            return f(&mut LineWriter(&mut super::TurnOutput::Host(host)));
+        }
         match self {
             Self::Stdout => {
                 let stdout = io::stdout();

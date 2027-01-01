@@ -16,8 +16,12 @@
 
 pub mod caps;
 pub mod frames;
+pub mod host_output;
 pub mod width;
 
 pub use caps::{enter_protocol_mode, protocol_mode, LineCaps};
 pub use frames::{format_spinner, SPINNER_FRAMES};
+pub use host_output::{
+    host_output, scoped_host_output, stderr, stdout, HostOutput, HostOutputGuard, TurnOutput,
+};
 pub use width::{ch_width, str_width, wrap_line};

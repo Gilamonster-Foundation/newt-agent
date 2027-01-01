@@ -64,7 +64,7 @@ fn bounded_spill_rows(rendered: &str, columns: usize) -> Vec<String> {
 /// hue that's hard to parse on this operator's display (accessibility note —
 /// never lean on a deep saturated color for anything readable). No-color: `>`.
 pub fn print_newt(msg: &str, color: bool, verbose: bool) {
-    println!("{}", newt_line(msg, color, verbose));
+    writeln!(crate::tty::stdout(), "{}", newt_line(msg, color, verbose)).ok();
 }
 
 /// The marker printed before a reply's first line.
@@ -111,12 +111,12 @@ pub fn newt_line(msg: &str, color: bool, verbose: bool) -> String {
 pub fn print_list_item(label: &str, active: bool, color: bool) {
     let label = crate::notes_scan::display_field(label);
     if !active {
-        println!("  {label}");
+        writeln!(crate::tty::stdout(), "  {label}").ok();
         return;
     }
     if color {
         execute!(
-            io::stdout(),
+            crate::tty::stdout(),
             SetForegroundColor(CtColor::Red),
             Print("▸ "),
             ResetColor,
@@ -131,7 +131,7 @@ pub fn print_list_item(label: &str, active: bool, color: bool) {
         )
         .ok();
     } else {
-        println!("> {label}  <- active");
+        writeln!(crate::tty::stdout(), "> {label}  <- active").ok();
     }
 }
 
@@ -142,7 +142,7 @@ pub fn print_list_item(label: &str, active: bool, color: bool) {
 /// (the failure mode the operator flagged). Multi-line text stays amber; the
 /// marker leads the first line.
 pub fn print_harness_notice(msg: &str, color: bool) {
-    write_harness_notice(io::stdout(), msg, color);
+    write_harness_notice(crate::tty::stdout(), msg, color);
 }
 
 /// [`print_harness_notice`] onto a caller-supplied sink.
@@ -173,32 +173,32 @@ pub fn write_harness_notice(mut out: impl Write, msg: &str, color: bool) {
 pub(crate) fn print_debug(msg: &str, color: bool) {
     if color {
         execute!(
-            io::stdout(),
+            crate::tty::stdout(),
             SetForegroundColor(CtColor::DarkGrey),
             Print(format!("[debug] {msg}\n")),
             ResetColor,
         )
         .ok();
     } else {
-        println!("[debug] {msg}");
+        writeln!(crate::tty::stdout(), "[debug] {msg}").ok();
     }
-    io::stdout().flush().ok();
+    crate::tty::stdout().flush().ok();
 }
 
 /// Print a deeper diagnostic intended for backend compatibility issue reports.
 pub(crate) fn print_trace(msg: &str, color: bool) {
     if color {
         execute!(
-            io::stdout(),
+            crate::tty::stdout(),
             SetForegroundColor(CtColor::DarkGrey),
             Print(format!("[trace] {msg}\n")),
             ResetColor,
         )
         .ok();
     } else {
-        println!("[trace] {msg}");
+        writeln!(crate::tty::stdout(), "[trace] {msg}").ok();
     }
-    io::stdout().flush().ok();
+    crate::tty::stdout().flush().ok();
 }
 
 /// Insert thousands separators into a token count for display.
@@ -353,16 +353,16 @@ pub(crate) fn emit_overflow_notice(
     let msg = overflow_notice_text(reason, model, attempt);
     if color {
         execute!(
-            io::stdout(),
+            crate::tty::stdout(),
             SetForegroundColor(CtColor::DarkYellow),
             Print(format!("{msg}\n")),
             ResetColor,
         )
         .ok();
     } else {
-        println!("{msg}");
+        writeln!(crate::tty::stdout(), "{msg}").ok();
     }
-    io::stdout().flush().ok();
+    crate::tty::stdout().flush().ok();
 }
 
 /// Print a one-line compression notice (Step 18.4, #247). Always visible —
@@ -420,16 +420,16 @@ pub(crate) fn emit_compression_notice(
     };
     if color {
         execute!(
-            io::stdout(),
+            crate::tty::stdout(),
             SetForegroundColor(hue),
             Print(format!("{msg}\n")),
             ResetColor,
         )
         .ok();
     } else {
-        println!("{msg}");
+        writeln!(crate::tty::stdout(), "{msg}").ok();
     }
-    io::stdout().flush().ok();
+    crate::tty::stdout().flush().ok();
 }
 
 /// Print a visible retry indicator to the TUI so the user knows why there's
@@ -1882,7 +1882,7 @@ impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
 #[cfg(test)]
 pub(crate) fn print_tool_call(name: &str, detail: &str, color: bool) {
     ToolDisplay::new(
-        io::stdout(),
+        crate::tty::stdout(),
         color,
         term_cols(),
         spill_lines(),
@@ -1897,7 +1897,7 @@ pub(crate) fn print_tool_call(name: &str, detail: &str, color: bool) {
 #[cfg(test)]
 pub(crate) fn print_tool_output(output: &str, _tool_output_lines: usize, color: bool) {
     ToolDisplay::new(
-        io::stdout(),
+        crate::tty::stdout(),
         color,
         term_cols(),
         spill_lines(),
@@ -1925,7 +1925,7 @@ pub(super) fn with_migration_notices<T>(
         crate::tty::LineCaps::None
     };
     for notice in notices {
-        let _ = notice.diagnostic(caps, false, std::io::stderr());
+        let _ = notice.diagnostic(caps, false, crate::tty::stderr());
     }
     result
 }

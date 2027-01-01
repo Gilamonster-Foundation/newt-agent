@@ -179,7 +179,7 @@ pub(super) fn execute_with(
     };
     let tools =
         staging::TrustedTools::authenticate(staging::TrustContext::bind(&caveats.fs_write).ok()?)
-            .map_err(|refusal| unavailable_notice(&refusal, std::io::stdout()))
+            .map_err(|refusal| unavailable_notice(&refusal, crate::tty::stdout()))
             .ok()?;
     let writable = [&common_dir, &git_dir].map(|dir| dir.to_string_lossy().into_owned());
     if !writable

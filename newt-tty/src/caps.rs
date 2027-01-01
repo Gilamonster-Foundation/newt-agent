@@ -103,7 +103,8 @@ impl LineCaps {
 /// This process's line capability.
 pub fn detect() -> LineCaps {
     static PROBE: OnceLock<LineCaps> = OnceLock::new();
-    if protocol_mode() {
+    // A host that draws the screen itself owns every line of it (#4020).
+    if protocol_mode() || crate::host_output::host_output().is_some() {
         return LineCaps::None;
     }
     *PROBE.get_or_init(|| {

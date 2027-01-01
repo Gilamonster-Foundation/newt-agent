@@ -432,7 +432,7 @@ use send_budget::{
     recovered_input_budget, resolve_responses_budget, responses_context_remaining_report,
     InferredRefusal,
 };
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use tools::is_hallucination;
 #[cfg(test)]
 use tools::merged_tool_definitions;
@@ -1664,7 +1664,7 @@ async fn run_chat_turn(
             // Brief separator between rounds so user can follow the flow.
             if color {
                 execute!(
-                    io::stdout(),
+                    crate::tty::stdout(),
                     SetForegroundColor(CtColor::DarkGrey),
                     Print("…\n"),
                     ResetColor
