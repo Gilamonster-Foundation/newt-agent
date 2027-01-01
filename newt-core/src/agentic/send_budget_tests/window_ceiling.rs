@@ -210,3 +210,40 @@ fn programmatic_percentage_values_use_config_normalization() {
         Some(8_000)
     );
 }
+
+/// #4000: the budget climbs back toward the pre-refusal budget and stops there.
+#[test]
+fn probe_toward_climbs_a_quarter_and_never_passes_the_target() {
+    assert_eq!(probe_toward(31_759, 84_000), 31_759 + 13_061);
+    assert_eq!(probe_toward(83_999, 84_000), 84_000);
+    assert_eq!(probe_toward(84_000, 84_000), 84_000);
+    assert_eq!(probe_toward(90_000, 84_000), 90_000);
+    let mut budget = 31_759;
+    for _ in 0..40 {
+        budget = probe_toward(budget, 84_000);
+    }
+    assert_eq!(budget, 84_000);
+}
+
+/// #4000: an inferred refusal steps back to the first budget and stops there;
+/// a named refusal ends the stepping; with no refusal nothing changes.
+#[test]
+fn inferred_refusal_steps_back_and_a_named_refusal_stops_it() {
+    let mut state = InferredRefusal::default();
+    assert_eq!(state.accepted(Some(50_000)), Some(50_000));
+    assert_eq!(state.accepted(None), None);
+
+    state.refused(Some(84_000));
+    state.refused(Some(31_759)); // a second refusal keeps the first target
+    assert_eq!(state.accepted(Some(31_759)), Some(44_820));
+    let mut budget = Some(44_820);
+    for _ in 0..40 {
+        budget = state.accepted(budget);
+    }
+    assert_eq!(budget, Some(84_000));
+    assert_eq!(state.accepted(Some(60_000)), Some(60_000)); // done: no more steps
+
+    state.refused(Some(84_000));
+    state.named();
+    assert_eq!(state.accepted(Some(20_000)), Some(20_000));
+}

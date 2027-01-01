@@ -430,6 +430,7 @@ use send_budget::{
     full_message_request_pressure_tokens, initial_send_budget, num_ctx_input_ceiling,
     preflight_full_message_request, preflight_irreducible_request, preflight_responses_request,
     recovered_input_budget, resolve_responses_budget, responses_context_remaining_report,
+    InferredRefusal,
 };
 use std::io::{self, Write as _};
 use tools::is_hallucination;
@@ -1428,6 +1429,9 @@ async fn run_chat_turn(
     // mid-turn. Cloud endpoints with no `/api/show` seed neither, so their
     // guard is non-authoritative and fails open instead of refusing.
     let mut send_budget_authoritative = safe_context.is_some() || effective_input_ceiling.is_some();
+    // #4000: the working budget before a refusal that named no window. Accepted
+    // rounds step `send_budget` back toward it.
+    let mut inferred_refusal = InferredRefusal::default();
     // Tool schemas ride along in every request body; count them once (18.1).
     // Stable for the whole turn: the builtin + MCP tool set doesn't change
     // mid-turn, so hoisting out of the round loop is safe.
@@ -2198,8 +2202,20 @@ async fn run_chat_turn(
                             );
                             // A recovered cap can only tighten — the request still
                             // carries the same `num_ctx`, so its ceiling holds (#282).
+                            // #4000: only a window or numbers the server named
+                            // are a hard ceiling. A refusal that names nothing
+                            // lowers the working budget; accepted rounds step
+                            // it back toward what it was.
+                            let inferred = recovered_window.is_none()
+                                && cw_overflow::parse_context_window_error(&e.to_string())
+                                    .is_none();
+                            if inferred {
+                                inferred_refusal.refused(send_budget);
+                            } else {
+                                inferred_refusal.named();
+                                effective_input_ceiling = Some(new_budget);
+                            }
                             send_budget = Some(new_budget);
-                            effective_input_ceiling = Some(new_budget);
                             // The endpoint's parsed hard limit is authoritative —
                             // a refuse on it is correct from here on (Step 20.3).
                             send_budget_authoritative = true;
@@ -2455,6 +2471,9 @@ async fn run_chat_turn(
                 }
             }
         }
+
+        // #4000: this round was accepted; step back after an inferred refusal.
+        send_budget = inferred_refusal.accepted(send_budget);
 
         let message = &json["message"];
         // #2372: the probe is the only generation of this round, so reasoning
