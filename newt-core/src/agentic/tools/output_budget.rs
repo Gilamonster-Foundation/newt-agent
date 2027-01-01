@@ -590,6 +590,13 @@ impl PageBudget {
         let floor = "x".repeat(cap_estimator().chars_for_tokens(MIN_PAGE_TOKENS));
         notice(path, left, next_step >= room.cost(&floor))
     }
+
+    /// #4007: the notice for a second no-room read of one path in a row. It
+    /// never says "read again": that wording, said twice, makes a loop.
+    pub(super) fn no_retry_notice(self, path: &str) -> String {
+        self.room
+            .map_or_else(String::new, |room| notice(path, room.limit(), false))
+    }
 }
 
 /// The most of a path a notice shows, so its cost has a bound a read earlier
