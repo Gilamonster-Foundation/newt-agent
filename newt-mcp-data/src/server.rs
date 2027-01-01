@@ -98,8 +98,14 @@ impl McpServer {
                 }
             };
 
-            let id = request.get("id").cloned().unwrap_or(Value::Null);
-            let method = request.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            let id = request.get("id");
+            let method = request.get("method").and_then(Value::as_str);
+            // These handlers serve requests only. A notification has no ID
+            // and must neither invoke a tool nor receive a reply.
+            if id.is_none() && method.is_some() {
+                continue;
+            }
+            let method = method.unwrap_or_default();
             let params = request.get("params").cloned().unwrap_or(Value::Null);
 
             let response = match self.handlers.get(method) {
@@ -254,16 +260,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_id_defaults_to_null() {
-        let server = McpServer::new();
+    async fn notifications_are_silent_and_do_not_invoke_request_handlers() {
+        let mut server = McpServer::new();
+        server.register("tools/call", |_| async { panic!("unexpected tool call") });
 
-        let input = "{\"jsonrpc\":\"2.0\",\"method\":\"missing\"}\n";
-        let mut output: Vec<u8> = Vec::new();
+        let input = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","method":"tools/call"}
+"#;
+        let mut output = Vec::new();
         server.run(input.as_bytes(), &mut output).await.unwrap();
+        assert!(output.is_empty(), "{}", String::from_utf8_lossy(&output));
+    }
 
-        let response_str = String::from_utf8(output).unwrap();
-        let resp: Value = serde_json::from_str(response_str.trim()).unwrap();
-        assert!(resp["id"].is_null());
+    #[tokio::test]
+    async fn explicit_null_id_is_distinct_from_an_omitted_id() {
+        let request = serde_json::json!({"jsonrpc": "2.0", "id": null, "method": "missing"});
+        let resp = roundtrip(&McpServer::new(), &request).await;
+        assert_eq!(resp.get("id"), Some(&Value::Null));
+        assert_eq!(resp["error"]["code"], -32601);
     }
 
     #[tokio::test]

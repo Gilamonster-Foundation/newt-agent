@@ -659,7 +659,8 @@ mod golden {
         normalize(&raw, &[(&ws, "<WS>"), (&bl, "<BASELINE>")])
     }
 
-    /// Boundary 2 — MCP stdio: initialize + tools/list frames, normalized.
+    /// The real CLI must emit only the two request replies even with the
+    /// client's initialized notification between them.
     /// HOME-isolated so a developer's `~/.newt` MCP config can't leak into the
     /// golden (the master must be machine-independent).
     async fn capture_mcp_handshake() -> String {
@@ -684,6 +685,7 @@ mod golden {
             let mut stdin = child.stdin.take().expect("stdin");
             let frames = [
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
             ];
             for f in &frames {
