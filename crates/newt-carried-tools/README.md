@@ -22,8 +22,14 @@ The first command prints `alpha`. The second runs your script with one argument.
 Use `-c 'commands' [name [args...]]` to set `$0` and the positional arguments.
 Prefix a script name that starts with a dash with `--`.
 
+Before either form you can use bash's `-e`, `-f`, `-u`, `-v` and `-x`, alone or
+combined, and `-o` with `errexit`, `noglob`, `nounset`, `verbose`, `xtrace` or
+`pipefail`, as in `-euo pipefail -c 'commands'`. `-l`, `--login`, `--noprofile`
+and `--norc` are accepted and change nothing, because no login or startup file
+is ever read. `--version` names Brush and newt's version.
+
 Brush searches its own tools first and exports that search path to child
-commands. It skips login files. Inside Brush, `bash script.sh` and
+commands. Inside Brush, `bash` takes the same arguments. `bash script.sh` and
 `bash -c 'commands'` start fresh Brush state with the caller's directory,
 exported variables and redirections. An `exit` ends that invocation.
 Unsupported flags and nesting beyond eight calls return 2. Interactive Bash,
@@ -31,8 +37,9 @@ automatic shebang substitution and full GNU compatibility are outside this
 command's scope.
 
 Running this executable directly uses **your account's permissions**. For
-a confined Newt session on Linux or macOS, Agent Bridle runs the same two
-bare `bash` forms in its own worker. File and command grants still apply.
+a confined Newt session on Linux or macOS, Agent Bridle runs `bash script.sh`
+and `bash -c 'commands'`, without these options, in its own worker. File and
+command grants still apply.
 An explicit path like `/bin/bash` requests that external program. Confined
 Windows sessions keep the restricted shell. See
 [Windows ambient commands](../../docs/windows-ambient-shell.md).
