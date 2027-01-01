@@ -819,7 +819,7 @@ fn render_governed_result(
         .is_ok_and(|outcome| !matches!(outcome, crate::git_staging::Outcome::Failed { .. }));
     let reason = result.as_ref().err().map(|error| error.safe_reason.unwrap_or(
         "trusted staging checks failed; the operator must check tool/config ownership and repository read authority"));
-    let mut output = fixed_form_with_notice(result, std::io::stdout());
+    let mut output = fixed_form_with_notice(result, crate::tty::stdout());
     if let Some(reason) = reason {
         output.push_str(&format!(": {reason}. {retry}"));
     }

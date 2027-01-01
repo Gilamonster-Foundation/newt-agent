@@ -386,7 +386,7 @@ pub(crate) async fn execute_tool_with_collaborators<'a>(
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<Option<String>> {
     let mut display = ToolDisplay::new(
-        std::io::stdout(),
+        crate::tty::stdout(),
         color,
         agentic::display::term_cols(),
         agentic::display::spill_lines(),

@@ -58,11 +58,12 @@ pub fn warmup_if_cold(
         return;
     }
 
+    use std::io::Write as _;
     // Print the warning BEFORE blocking so the user sees it immediately.
     let msg = format!("⏳ {model} is cold — warming up (large models can take 30–60 s)…");
     if color {
         crossterm::execute!(
-            std::io::stdout(),
+            crate::tty::stdout(),
             crossterm::style::SetForegroundColor(crossterm::style::Color::Rgb {
                 r: 200,
                 g: 140,
@@ -73,10 +74,9 @@ pub fn warmup_if_cold(
         )
         .ok();
     } else {
-        println!("▸  {msg}");
+        writeln!(crate::tty::stdout(), "▸  {msg}").ok();
     }
-    use std::io::Write as _;
-    std::io::stdout().flush().ok();
+    crate::tty::stdout().flush().ok();
 
     // Large models (70b Q8) can take 60+ seconds to load; use a generous
     // timeout and the same retry policy as the rest of the TUI.

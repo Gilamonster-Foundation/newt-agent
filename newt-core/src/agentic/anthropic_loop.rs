@@ -155,7 +155,7 @@ pub(crate) async fn anthropic_dispatch_round(
         let cols = display::term_cols();
         let mut md = (d.markdown && !d.defer_answer).then(|| {
             MarkdownStreamWriter::new(
-                io::stdout(),
+                crate::tty::stdout(),
                 RenderOpts {
                     color: true,
                     cols: display::reply_cols(cols),
@@ -225,22 +225,23 @@ pub(crate) async fn anthropic_dispatch_round(
                                     drop(spinner.take());
                                     if d.color {
                                         execute!(
-                                            io::stdout(),
+                                            crate::tty::stdout(),
                                             SetForegroundColor(NEWT_ORANGE_CT),
                                             Print(display::REPLY_MARKER),
                                             ResetColor,
                                         )
                                         .ok();
                                     } else {
-                                        print!("{}", display::REPLY_MARKER);
+                                        write!(crate::tty::stdout(), "{}", display::REPLY_MARKER)
+                                            .ok();
                                     }
                                     started = true;
                                 }
                                 if let Some(w) = md.as_mut() {
                                     w.push(&t).ok();
                                 } else {
-                                    print!("{t}");
-                                    io::stdout().flush().ok();
+                                    write!(crate::tty::stdout(), "{t}").ok();
+                                    crate::tty::stdout().flush().ok();
                                 }
                             }
                             anthropic_wire::StreamAction::ThinkingDelta(t) => {
@@ -267,7 +268,7 @@ pub(crate) async fn anthropic_dispatch_round(
             w.finish().ok();
         }
         if started && md.is_none() {
-            println!();
+            writeln!(crate::tty::stdout()).ok();
         }
         let done = acc.is_done();
         let round = acc.finish();
@@ -928,7 +929,7 @@ pub(crate) async fn anthropic_chat_complete_with_prompt_and_artifacts(
         }
         if round > 0 && color {
             execute!(
-                io::stdout(),
+                crate::tty::stdout(),
                 SetForegroundColor(CtColor::DarkGrey),
                 Print("…\n"),
                 ResetColor

@@ -762,7 +762,7 @@ pub(crate) async fn openai_chat_complete_with_prompt_and_artifacts(
         }
         if round > 0 && color {
             execute!(
-                io::stdout(),
+                crate::tty::stdout(),
                 SetForegroundColor(CtColor::DarkGrey),
                 Print("…\n"),
                 ResetColor

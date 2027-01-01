@@ -8,7 +8,6 @@
 use super::display;
 use super::tools;
 use super::CompletedSpillRenderer;
-use std::io;
 /// True when a backend 400 says the model can't accept a `tools` field.
 /// Ollama phrases it `"<model> does not support tools"`; OpenAI-compatible
 /// servers vary, so we also accept the looser `"not support tools"`. Used to
@@ -130,7 +129,7 @@ pub(super) fn print_synthetic_tool_result(
     // static-only — an audit line does not need an interactive viewport.
     dismiss_completed_spill(completed_spill_renderer);
     let mut tool_display = display::ToolDisplay::new(
-        io::stdout(),
+        crate::tty::stdout(),
         color,
         display::term_cols(),
         display::spill_lines(),

@@ -260,6 +260,10 @@ pub struct TurnDriverConfig {
     /// #3370: who hears this turn's progress while it runs. `None`, the
     /// default, for everything but a shepherd member.
     pub live: Option<LiveHooks>,
+    /// #4020: set by a program that draws the screen itself. Receives the text a
+    /// turn would have printed; the turn then writes nothing to the terminal and
+    /// draws no spinner. `None` prints as usual.
+    pub host_output: Option<crate::tty::HostOutput>,
 }
 
 impl TurnDriverConfig {
@@ -324,6 +328,7 @@ impl TurnDriverConfig {
             mcp: None,
             recording: None,
             live: None,
+            host_output: None,
         }
     }
 
@@ -780,6 +785,7 @@ async fn run_one_turn(
     let _cognition = crate::cognition::scoped_effective_cognition(runtime.cognition);
     let _tenacity = crate::tenacity::scoped_effective_tenacity(runtime.tenacity);
     let _initiative = crate::initiative::scoped_effective_initiative(runtime.initiative);
+    let _host_output = crate::tty::scoped_host_output(config.host_output.clone());
     // The read of each reply is polled on this thread, several calls below
     // anything that holds this config.
     let _live = super::live_progress::scoped(
@@ -2057,6 +2063,73 @@ mod tests {
         assert!(o.harness_reply, "the notice is harness-written");
         assert!(o.reply.contains("run allowance"), "notice: {}", o.reply);
         assert!(!o.tool_events.is_empty(), "the partial trajectory is kept");
+    }
+
+    /// #4020: a program that draws the screen receives the text of a turn, tool
+    /// call included, and the process's own streams carry none of it. Run in a
+    /// child, because only a whole process shows what reached its streams.
+    #[tokio::test]
+    async fn a_host_receives_a_turns_text_and_the_terminal_gets_none() {
+        const CHILD: &str = "NEWT_TEST_HOST_OUTPUT_CHILD";
+        const NAME: &str =
+            "agentic::driver::tests::a_host_receives_a_turns_text_and_the_terminal_gets_none";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for (mode, on_terminal) in [("host", false), ("terminal", true)] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([NAME, "--exact", "--nocapture"])
+                    .env(CHILD, mode)
+                    .output()
+                    .unwrap();
+                let streams = [child.stdout, child.stderr].concat();
+                let streams = String::from_utf8_lossy(&streams);
+                assert!(child.status.success(), "{mode}: {streams}");
+                assert!(streams.contains("1 passed"), "{mode}: {streams}");
+                assert_eq!(
+                    streams.contains("list_dir"),
+                    on_terminal,
+                    "{mode}: {streams}"
+                );
+            }
+            return;
+        };
+
+        let server = MockServer::start().await;
+        let reply = |message: serde_json::Value| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "model": "m", "message": message }))
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(reply(serde_json::json!({
+                "content": "",
+                "tool_calls": [{"function": {"name": "list_dir", "arguments": {"path": "."}}}]
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(reply(serde_json::json!({ "content": "listed" })))
+            .mount(&server)
+            .await;
+
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut config = cfg(&server.uri());
+        if mode == "host" {
+            let sink = Arc::clone(&received);
+            config.host_output = Some(crate::tty::HostOutput::new(move |bytes| {
+                sink.lock().unwrap().extend_from_slice(bytes);
+            }));
+        }
+        let mut driver = TurnDriver::new(config);
+        driver.submit("list the files").expect("submit");
+        let TurnStatus::Completed(outcome) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.tool_events.len(), 1);
+        let received = String::from_utf8(received.lock().unwrap().clone()).unwrap();
+        assert_eq!(received.contains("list_dir"), mode == "host");
     }
 
     /// W0 (#1511): a non-success HTTP status is a `model_error` STRUCTURALLY —

@@ -84,7 +84,8 @@ pub use widgets::{Action, Level, Notice, Question};
 // Root-level re-exports of the newt-tty primitives (step 9.7), so
 // `newt_core::tty::{LineCaps, ch_width, ...}` paths keep resolving.
 pub use newt_tty::{
-    ch_width, enter_protocol_mode, format_spinner, protocol_mode, str_width, wrap_line, LineCaps,
+    ch_width, enter_protocol_mode, format_spinner, host_output, protocol_mode, scoped_host_output,
+    stderr, stdout, str_width, wrap_line, HostOutput, HostOutputGuard, LineCaps, TurnOutput,
     SPINNER_FRAMES,
 };
 
@@ -187,7 +188,7 @@ pub fn read_with_notices<T>(operation: impl FnOnce(&mut dyn FnMut(Notice<'static
     let mut notices = Vec::new();
     let result = operation(&mut |notice| notices.push(notice));
     for notice in notices {
-        let _ = notice.diagnostic(LineCaps::None, false, std::io::stderr());
+        let _ = notice.diagnostic(LineCaps::None, false, stderr());
     }
     result
 }

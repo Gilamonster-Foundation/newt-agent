@@ -153,7 +153,12 @@ impl ConstrainedExecutor {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                     )
                 {
-                    eprintln!("confined cancellation cleanup did not finish within its budget");
+                    use std::io::Write as _;
+                    writeln!(
+                        crate::tty::stderr(),
+                        "confined cancellation cleanup did not finish within its budget"
+                    )
+                    .ok();
                 }
             }
         }

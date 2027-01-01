@@ -55,7 +55,7 @@ pub use scoped_read::{
 
 use newt_policy::caveats::{apply_cli_fs_grants_with, Caveats, OwnGitGrant};
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1325,32 +1325,39 @@ impl Drop for DetachedHeadGuard {
                     "detached-head-guard-drop",
                 );
                 if crate::event_journal::record_event(event).is_none() {
-                    eprintln!(
+                    writeln!(
+                        crate::tty::stderr(),
                         "newt: a commit ({oid}) landed on detached HEAD for branch '{}' but \
                          the dispatch holding it was cancelled before publication, and it \
                          could not be durably recorded either. Recover it with \
                          `git branch {} {oid}`.",
-                        self.branch, self.branch
-                    );
+                        self.branch,
+                        self.branch
+                    )
+                    .ok();
                 }
             }
             Ok(None) => {}
             Err(error) => {
-                eprintln!(
+                writeln!(
+                    crate::tty::stderr(),
                     "newt: could not check whether a commit landed on detached HEAD for \
                      branch '{}' before this dispatch was cancelled: {error}. If one exists, \
                      it may be unreachable from any ref — recover it by inspecting the \
                      worktree's reflog by hand.",
                     self.branch
-                );
+                )
+                .ok();
             }
         }
         if let Err(error) = reattach_own_head(&self.identity, &self.branch) {
-            eprintln!(
+            writeln!(
+                crate::tty::stderr(),
                 "newt: could not restore branch '{}' as HEAD after a cancelled dispatch: \
                  {error}. The worktree may still be on a detached HEAD.",
                 self.branch
-            );
+            )
+            .ok();
         }
     }
 }
