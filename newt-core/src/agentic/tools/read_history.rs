@@ -185,7 +185,7 @@ impl ReadHistory {
         }
     }
 
-    pub(crate) fn read_page(
+    fn read_page(
         &mut self,
         path: &str,
         contents: &str,
