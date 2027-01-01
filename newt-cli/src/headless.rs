@@ -129,9 +129,13 @@ pub struct HeadlessArgs {
     /// `Workspace root:` message (an eval baseline). Absent, the config's preset
     /// (else `default`) builds the same prompt the TUI sends (#2933).
     pub prompt_preset: Option<String>,
-    /// `--member-caveats`: a caveat set this run's authority is met with
-    /// (#3370). Meet-only: a member never holds more than its lane grants.
+    /// `--grants`, also spelled `--member-caveats`: a caveat set this run's
+    /// authority is met with (#3370, #4019). Meet-only: the run never holds more
+    /// than its lane grants. Selects the confined lane.
     pub member_caveats: Option<PathBuf>,
+    /// `--require-fence`: start only where the kernel can hold child programs to
+    /// the write grants (#4019). Selects the confined lane.
+    pub require_fence: bool,
     /// `--member-build-grant`: separate approval of one acceptance command.
     pub member_build_grant: Option<PathBuf>,
     /// `--member-tools`: the tools this member's role lists (#3384). The model
@@ -496,7 +500,14 @@ pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
                     "1" | "true" | "on" | "yes"
                 )
             });
-    let lane = resolve_lane(args.confined, ocap_env.as_deref(), unsafe_host);
+    // Grants mean nothing with OCAP off, so asking for them selects the confined
+    // lane here, where no inherited variable can undo it (#4019).
+    let confined = args.confined || args.member_caveats.is_some() || args.require_fence;
+    let lane = resolve_lane(confined, ocap_env.as_deref(), unsafe_host);
+    anyhow::ensure!(
+        !args.require_fence || newt_core::confined_exec::kernel_fs_fence_available(),
+        "--require-fence: this system cannot hold child programs to their write grants"
+    );
     anyhow::ensure!(
         (!args.member && !args.member_durable) || lane == HeadlessLane::Confined,
         "{} requires a confined member",
@@ -773,6 +784,23 @@ pub async fn run(mut args: HeadlessArgs) -> Result<i32> {
         let handed: Caveats = serde_json::from_str(&text)
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
+    }
+    // What the run actually holds, before the model is asked anything, so the
+    // caller can check it against what it handed over (#4019).
+    let grants_record = (args.member_caveats.is_some() && !args.member).then(|| {
+        serde_json::json!({
+            "kind": "grants",
+            "caveats": &dc.caveats,
+            "fence": newt_core::confined_exec::kernel_fs_fence_available(),
+        })
+    });
+    if let (Some(record), Some(path)) = (&grants_record, &args.events) {
+        let mut events = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("opening --events {}", path.display()))?;
+        writeln!(events, "{record}").context("writing events line")?;
     }
     // --mcp: connect the configured MCP servers under the FINAL caveats, so a
     // spawned stdio server is leashed by the same authority the tools run

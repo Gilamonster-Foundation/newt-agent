@@ -766,10 +766,21 @@ pub struct HeadlessPromptArgs {
     /// `headless` is the bare `Workspace root:` message, kept for evals (#2933).
     #[arg(long, value_name = "NAME")]
     prompt_preset: Option<String>,
-    /// Shepherd member lane (#3370): meet this run's authority with the
-    /// caveats in FILE (JSON). Meet-only, so it can narrow and never widen.
-    #[arg(long, value_name = "FILE", hide = true)]
+    /// Narrow what this run may do to the grants in FILE: paths it can read and
+    /// write, programs, network hosts. They can only take away. Implies
+    /// `--confined`.
+    #[arg(
+        long = "grants",
+        alias = "member-caveats",
+        value_name = "FILE",
+        conflicts_with = "unsafe_host_exec"
+    )]
     member_caveats: Option<PathBuf>,
+    /// Refuse to start unless the operating system can hold programs this run
+    /// starts to its write grants (Linux with Landlock, macOS). Implies
+    /// `--confined`.
+    #[arg(long, conflicts_with = "unsafe_host_exec")]
+    require_fence: bool,
     /// Workspace-bound approval of the step's exact acceptance command.
     #[arg(long, value_name = "FILE", hide = true, requires = "member")]
     member_build_grant: Option<PathBuf>,
@@ -2129,6 +2140,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 system_prompt_file: prompt.system_prompt_file,
                 prompt_preset: prompt.prompt_preset,
                 member_caveats: prompt.member_caveats,
+                require_fence: prompt.require_fence,
                 member_build_grant: prompt.member_build_grant,
                 member_tools: prompt.member_tools,
                 member_discovery: prompt.member_discovery,

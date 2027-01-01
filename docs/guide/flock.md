@@ -291,6 +291,39 @@ See [the tool set comparison](member-tools-comparison.md) for a worked
 example and [reviewed tools](user-tools.md) for the separate opt-in that
 lets a shepherd request a read-only Python specialist.
 
+## Give a headless run fewer permissions
+
+A program that starts `newt headless` for one task can hand it less than the
+confined lane allows:
+
+```
+newt headless --instruction-file task.md --grants grants.json --require-fence --events run.jsonl
+```
+
+`grants.json` names every axis. Each is `"all"` or `{"only": [...]}`:
+
+```json
+{
+  "fs_read": "all",
+  "fs_write": {"only": ["/work/repo/src"]},
+  "exec": {"only": ["cargo", "git"]},
+  "net": {"only": []},
+  "max_calls": "unlimited",
+  "valid_for_generation": "all"
+}
+```
+
+The run holds what both the file and the confined lane allow, so a path outside
+the workspace stays closed even when the file names it. `--grants` selects the
+confined lane, and nothing in the environment can widen it.
+
+The first line of `--events` is a `grants` record, written before the model is
+asked anything. It states the permissions in force, and whether the system can
+hold programs the run starts to the write grants. Linux needs Landlock for
+that, and macOS has it built in. Windows cannot do it. There newt refuses any
+program it would have to run unconfined, and `--require-fence` stops the run
+before it starts.
+
 ## Offer MCP tools to a headless run
 
 `newt headless --mcp` connects the servers in `mcp.toml` and offers their

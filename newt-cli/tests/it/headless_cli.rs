@@ -25,6 +25,8 @@ mod member_grants;
 mod read_budget;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
+#[path = "headless_cli/task_grants.rs"]
+mod task_grants;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
