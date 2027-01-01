@@ -339,11 +339,21 @@ mod backend_selection_tests {
         }
     }
 
+    /// #4009: `select_backend` reads `$NEWT_PROVIDER` before the config. Hold
+    /// the process environment and clear the variable, so a value exported by
+    /// the shell that runs the tests cannot choose the backend.
+    fn no_provider_env() -> newt_core::process_env::EnvGuard {
+        let guard = newt_core::process_env::lock();
+        newt_core::process_env::remove_var("NEWT_PROVIDER");
+        guard
+    }
+
     // --- Destination: the selected backend instantiates to the right transport
     // and URL (invariant 1: the explicitly selected backend is authoritative). ---
 
     #[test]
     fn ollama_backend_instantiates_ollama_transport_at_its_endpoint() {
+        let _env = no_provider_env();
         let b = ollama("local", "http://ollama.host:11434/");
         let backend = instantiate_configured_backend(&b, None).expect("instantiate");
         assert_eq!(backend.name(), "ollama-local");
@@ -352,6 +362,7 @@ mod backend_selection_tests {
 
     #[test]
     fn openai_chat_completions_instantiates_vllm_transport_at_its_endpoint() {
+        let _env = no_provider_env();
         let b = openai(
             "cloud",
             OpenAiApi::ChatCompletions,
@@ -365,6 +376,7 @@ mod backend_selection_tests {
 
     #[test]
     fn openai_responses_instantiates_responses_transport_at_its_endpoint() {
+        let _env = no_provider_env();
         let b = openai("sol", OpenAiApi::Responses, "http://sol.host:8000/");
         let backend = instantiate_configured_backend(&b, None).expect("instantiate");
         // Responses → the POST /v1/responses transport, NOT chat/completions.
@@ -374,6 +386,7 @@ mod backend_selection_tests {
 
     #[test]
     fn anthropic_backend_instantiates_native_transport_at_its_endpoint() {
+        let _env = no_provider_env();
         let b = BackendConfig {
             name: "claude".into(),
             endpoint: "https://api.anthropic.com".into(),
@@ -391,6 +404,7 @@ mod backend_selection_tests {
 
     #[test]
     fn explicitly_selected_unsupported_kind_is_a_deterministic_error() {
+        let _env = no_provider_env();
         // An `embedded` backend is not an ACP-worker transport: a hard error,
         // never a silent fallback to Ollama discovery.
         let b = BackendConfig {
@@ -409,6 +423,7 @@ mod backend_selection_tests {
 
     #[test]
     fn ollama_backend_without_a_model_is_a_deterministic_error() {
+        let _env = no_provider_env();
         // Regression: an Ollama backend with no configured model must error
         // (the worker cannot invent a model), not panic or silently discover.
         let b = BackendConfig {
@@ -432,6 +447,7 @@ mod backend_selection_tests {
 
     #[test]
     fn default_backend_selects_ollama_even_when_openai_is_also_configured() {
+        let _env = no_provider_env();
         // The bug this closes: "mixed Ollama + OpenAI ⇒ OpenAI wins" is WRONG
         // when Ollama was explicitly selected. default_backend = the Ollama
         // entry ⇒ that Ollama backend is authoritative and instantiates to its
@@ -461,6 +477,7 @@ mod backend_selection_tests {
 
     #[test]
     fn provider_plugin_is_selected_and_instantiated_when_named() {
+        let _env = no_provider_env();
         let mut c = cfg(vec![], vec![provider("myplugin")]);
         c.default_backend = Some("myplugin".into());
 
@@ -477,6 +494,7 @@ mod backend_selection_tests {
 
     #[test]
     fn unroutable_named_backend_is_an_error_not_a_silent_fallback() {
+        let _env = no_provider_env();
         // default_backend names a configured backend with neither endpoint
         // nor model_path, while a routable OpenAI backend is present. The
         // worker must error, never silently run the other backend.
@@ -507,6 +525,7 @@ mod backend_selection_tests {
 
     #[test]
     fn unknown_named_backend_is_an_error_not_a_silent_fallback() {
+        let _env = no_provider_env();
         // default_backend names an entry that matches no backend AND no provider,
         // while an OpenAI backend is present. The contract must NOT silently run
         // the OpenAI backend — it reports the unknown selector.
@@ -528,6 +547,7 @@ mod backend_selection_tests {
 
     #[test]
     fn nothing_configured_is_unset_permitting_local_discovery() {
+        let _env = no_provider_env();
         let c = cfg(vec![], vec![]);
         assert!(matches!(c.select_backend(), SelectionOutcome::Unset));
     }
@@ -545,6 +565,7 @@ mod backend_selection_tests {
 
     #[test]
     fn ollama_host_supplies_the_endpoint_of_a_selected_ollama_backend() {
+        let _env = no_provider_env();
         // An explicit Ollama backend + $OLLAMA_HOST → the SELECTED model at the
         // OLLAMA_HOST endpoint (the override supplies the endpoint, not the model).
         let mut c = cfg(vec![ollama("local", "http://configured:11434/")], vec![]);
@@ -557,6 +578,7 @@ mod backend_selection_tests {
 
     #[test]
     fn ollama_host_does_not_erase_an_explicitly_selected_openai_backend() {
+        let _env = no_provider_env();
         // The bug this closes: $OLLAMA_HOST's mere presence used to skip selection
         // entirely and discover local Ollama, silently ignoring an explicit
         // OpenAI selector. Now the selected OpenAI backend wins and keeps its own
@@ -581,6 +603,7 @@ mod backend_selection_tests {
 
     #[test]
     fn unset_selection_requests_local_discovery_even_with_ollama_host() {
+        let _env = no_provider_env();
         let c = cfg(vec![], vec![]);
         assert!(matches!(
             resolve_configured_backend(&c, Some("http://mock:9/")).expect("ok"),
@@ -590,6 +613,7 @@ mod backend_selection_tests {
 
     #[test]
     fn resolver_errors_on_an_unknown_named_backend() {
+        let _env = no_provider_env();
         let mut c = cfg(
             vec![openai(
                 "cloud",
@@ -603,6 +627,22 @@ mod backend_selection_tests {
             .map(|_| ())
             .expect_err("unknown named backend is a hard error");
         assert!(err.to_string().contains("ghost"), "got: {err}");
+    }
+
+    /// #4009: an exported `$NEWT_PROVIDER` failed these tests in the pre-push
+    /// hook. Each test now clears it under the process environment lock.
+    #[test]
+    fn an_exported_newt_provider_does_not_choose_the_backend() {
+        let _held = newt_core::process_env::lock();
+        newt_core::process_env::set_var("NEWT_PROVIDER", "exported-by-the-shell");
+        let _env = no_provider_env();
+        let mut c = cfg(vec![ollama("local", "http://ollama.host:11434/")], vec![]);
+        c.default_backend = Some("local".into());
+        let SelectionOutcome::Selected(SelectedBackend::Configured(sel)) = c.select_backend()
+        else {
+            panic!("expected the configured backend, not the exported one");
+        };
+        assert_eq!(sel.name, "local");
     }
 }
 
