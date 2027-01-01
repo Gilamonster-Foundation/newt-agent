@@ -65,6 +65,39 @@ pub(super) fn probe_toward(budget: usize, target: usize) -> usize {
     budget + (target - budget).div_ceil(4)
 }
 
+/// #4000: the state of a working budget lowered by a refusal that named no
+/// window. Accepted rounds step the budget back toward what it was; a refusal
+/// that names a limit ends that, because the limit is the ceiling now.
+#[derive(Default)]
+pub(super) struct InferredRefusal {
+    target: Option<usize>,
+}
+
+impl InferredRefusal {
+    /// A refusal that named nothing lowered the budget from `before`. The
+    /// first such budget stays the target across repeated refusals.
+    pub(super) fn refused(&mut self, before: Option<usize>) {
+        self.target = self.target.or(before);
+    }
+
+    /// The server named a window or numbers. Stop stepping up.
+    pub(super) fn named(&mut self) {
+        self.target = None;
+    }
+
+    /// A round was accepted. Returns the budget for the next request.
+    pub(super) fn accepted(&mut self, budget: Option<usize>) -> Option<usize> {
+        let (Some(target), Some(current)) = (self.target, budget) else {
+            return budget;
+        };
+        let stepped = probe_toward(current, target);
+        if stepped >= target {
+            self.target = None;
+        }
+        Some(stepped)
+    }
+}
+
 /// Refuse before inference when the compression-immune system/card/exact-user
 /// head, newest live user presentation, and advertised schemas cannot fit an
 /// authoritative model budget. The live presentation intentionally remains at

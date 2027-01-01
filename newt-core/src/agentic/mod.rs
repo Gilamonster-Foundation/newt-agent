@@ -429,8 +429,8 @@ use send_budget::{
     estimate_responses_request_real_tokens, exposure_budget_tokens,
     full_message_request_pressure_tokens, initial_send_budget, num_ctx_input_ceiling,
     preflight_full_message_request, preflight_irreducible_request, preflight_responses_request,
-    probe_toward, recovered_input_budget, resolve_responses_budget,
-    responses_context_remaining_report,
+    recovered_input_budget, resolve_responses_budget, responses_context_remaining_report,
+    InferredRefusal,
 };
 use std::io::{self, Write as _};
 use tools::is_hallucination;
@@ -1431,7 +1431,7 @@ async fn run_chat_turn(
     let mut send_budget_authoritative = safe_context.is_some() || effective_input_ceiling.is_some();
     // #4000: the working budget before a refusal that named no window. Accepted
     // rounds step `send_budget` back toward it.
-    let mut budget_before_inferred_refusal: Option<usize> = None;
+    let mut inferred_refusal = InferredRefusal::default();
     // Tool schemas ride along in every request body; count them once (18.1).
     // Stable for the whole turn: the builtin + MCP tool set doesn't change
     // mid-turn, so hoisting out of the round loop is safe.
@@ -2210,9 +2210,9 @@ async fn run_chat_turn(
                                 && cw_overflow::parse_context_window_error(&e.to_string())
                                     .is_none();
                             if inferred {
-                                budget_before_inferred_refusal =
-                                    budget_before_inferred_refusal.or(send_budget);
+                                inferred_refusal.refused(send_budget);
                             } else {
+                                inferred_refusal.named();
                                 effective_input_ceiling = Some(new_budget);
                             }
                             send_budget = Some(new_budget);
@@ -2472,14 +2472,8 @@ async fn run_chat_turn(
             }
         }
 
-        // #4000: this round was accepted after an inferred refusal.
-        if let (Some(target), Some(budget)) = (budget_before_inferred_refusal, send_budget) {
-            let stepped = probe_toward(budget, target);
-            send_budget = Some(stepped);
-            if stepped >= target {
-                budget_before_inferred_refusal = None;
-            }
-        }
+        // #4000: this round was accepted; step back after an inferred refusal.
+        send_budget = inferred_refusal.accepted(send_budget);
 
         let message = &json["message"];
         // #2372: the probe is the only generation of this round, so reasoning
