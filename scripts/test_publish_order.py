@@ -9,8 +9,11 @@ import unittest
 from unittest import mock
 import urllib.error
 
+import yaml
+
 import check_publish_order
 from check_publish_order import (
+    ACCEPTANCE,
     CRATES_IO,
     CRATES_IO_GATE,
     HOLD,
@@ -1012,6 +1015,36 @@ class CombinedMain(unittest.TestCase):
             code = check_publish_order.main()
         self.assertEqual(code, 1)
         preflight.assert_called_once_with(metadata, ["newt-core"])
+
+
+class DockDriveTier(unittest.TestCase):
+    """#4032: the dock drive greps text the TUI prints, and a change to that
+    text did not run it. A stale driver first failed on the v0.9.1 tag, after
+    the release run had started. It is an acceptance tier now: every release
+    rehearsal runs it and a tag cannot publish past it."""
+
+    ROOT = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+
+    def load(self, name):
+        return yaml.safe_load((self.ROOT / name).read_text())
+
+    def test_release_calls_the_drive_and_every_shipping_job_waits_for_it(self):
+        jobs = self.load("release.yml")["jobs"]
+        self.assertEqual(
+            jobs["dock-drive-acceptance"]["uses"], "./.github/workflows/newt-web-drive.yml"
+        )
+        self.assertIn("dock-drive-acceptance", ACCEPTANCE)
+        self.assertEqual(gate_errors(jobs), [])
+
+    def test_the_drive_is_callable_and_a_tag_does_not_start_it_twice(self):
+        drive = self.load("newt-web-drive.yml")
+        # PyYAML reads the key `on` as the boolean True.
+        on = drive.get("on", drive.get(True))
+        self.assertIn("workflow_call", on)
+        # A tag would start it once by itself and once from release.yml, in
+        # one concurrency group that cancels the older run.
+        self.assertNotIn("tags", on["push"])
+        self.assertIn("github.workflow", drive["concurrency"]["group"])
 
 
 if __name__ == "__main__":
