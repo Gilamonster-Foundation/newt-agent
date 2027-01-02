@@ -2832,23 +2832,30 @@ fn parse_cat_v_meta_byte(bytes: &[u8], start: usize) -> Option<(u8, usize)> {
 }
 
 /// Drain `reader` into `output` as it arrives, so a caller that abandons the
-/// drain (a timeout) still holds every byte read before it (#2882).
+/// drain (a timeout) still holds every byte read before it (#2882). `noise`
+/// filters what is shown, never what is kept in `output` (#3997).
 async fn drain_host_pipe<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     output: &mut Vec<u8>,
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     stream: crate::agentic::LiveOutputStream,
+    mut noise: Option<crate::ambient_shell::InteractiveNoiseFilter>,
 ) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt as _;
 
     let mut chunk = [0u8; 8 * 1024];
     loop {
         let read = reader.read(&mut chunk).await?;
+        if let Some(live) = live.as_ref() {
+            match noise.as_mut() {
+                // The pipe closed: show what the filter still holds.
+                Some(noise) if read == 0 => live.write(stream, &noise.finish()),
+                Some(noise) => live.write(stream, &noise.push(&chunk[..read])),
+                None => live.write(stream, &chunk[..read]),
+            }
+        }
         if read == 0 {
             return Ok(());
-        }
-        if let Some(live) = live.as_ref() {
-            live.write(stream, &chunk[..read]);
         }
         output.extend_from_slice(&chunk[..read]);
     }
@@ -3125,7 +3132,8 @@ impl<K: FnOnce()> Drop for KillGroupOnDrop<K> {
 /// pipes are drained before `wait` is polled, so the leader stays unreaped
 /// (and its pgid reserved) for as long as the guard can fire. On the wall's
 /// expiry the output already drained is KEPT, so the model sees what ran
-/// before the kill.
+/// before the kill. `quiet_bash` keeps bash's job-control notice out of the
+/// live stderr (#3997). The caller removes it from the returned stderr.
 #[cfg(not(windows))]
 pub(super) async fn supervise_host_child<W, K, O, E>(
     wait: W,
@@ -3134,6 +3142,7 @@ pub(super) async fn supervise_host_child<W, K, O, E>(
     stderr: E,
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     timeout: std::time::Duration,
+    quiet_bash: bool,
 ) -> std::io::Result<HostShellRun>
 where
     W: std::future::Future<Output = std::io::Result<i64>>,
@@ -3155,13 +3164,15 @@ where
                 stdout,
                 &mut out,
                 live.clone(),
-                crate::agentic::LiveOutputStream::Stdout
+                crate::agentic::LiveOutputStream::Stdout,
+                None,
             ),
             drain_host_pipe(
                 stderr,
                 &mut err,
                 live,
-                crate::agentic::LiveOutputStream::Stderr
+                crate::agentic::LiveOutputStream::Stderr,
+                quiet_bash.then(Default::default),
             ),
         )?;
         wait.await
@@ -3213,10 +3224,12 @@ pub(super) async fn host_shell_output_with_timeout(
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     timeout: std::time::Duration,
 ) -> std::io::Result<HostShellRun> {
-    let mut run = host_shell_output_raw(route, cmd, cwd, live, timeout).await?;
     // `--ambient`: an interactive bash with no terminal announces itself on stderr
-    // every time; that is noise in the model's view, not the command's output.
-    if route == ShellRoute::BashSh && crate::launch_authority::current().ambient() {
+    // every time; that is noise in the model's view and in the live view, not the
+    // command's output.
+    let quiet_bash = route == ShellRoute::BashSh && crate::launch_authority::current().ambient();
+    let mut run = host_shell_output_raw(route, cmd, cwd, live, timeout, quiet_bash).await?;
+    if quiet_bash {
         run.stderr = crate::ambient_shell::strip_interactive_noise(&run.stderr);
     }
     Ok(run)
@@ -3229,11 +3242,13 @@ async fn host_shell_output_raw(
     cwd: &str,
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     timeout: std::time::Duration,
+    quiet_bash: bool,
 ) -> std::io::Result<HostShellRun> {
     async fn run_one(
         mut child: tokio::process::Child,
         live: Option<std::sync::Arc<LiveOutputRelay>>,
         timeout: std::time::Duration,
+        quiet_bash: bool,
     ) -> std::io::Result<HostShellRun> {
         let stdout = child
             .stdout
@@ -3258,11 +3273,11 @@ async fn host_shell_output_raw(
             #[cfg(not(unix))]
             let _ = pgid;
         };
-        supervise_host_child(wait, kill_tree, stdout, stderr, live, timeout).await
+        supervise_host_child(wait, kill_tree, stdout, stderr, live, timeout, quiet_bash).await
     }
 
     match host_shell_command(route, false, cmd, cwd)?.spawn() {
-        Ok(child) => run_one(child, live, timeout).await,
+        Ok(child) => run_one(child, live, timeout, quiet_bash).await,
         Err(e) if route == ShellRoute::BashSh && e.kind() == std::io::ErrorKind::NotFound => {
             // `--ambient`: the login shell file exists but cannot start (a missing
             // interpreter). The call runs `/bin/sh` (still POSIX, like the guidance) and says so.
@@ -3275,6 +3290,7 @@ async fn host_shell_output_raw(
                 host_shell_command(route, true, cmd, cwd)?.spawn()?,
                 live,
                 timeout,
+                quiet_bash,
             )
             .await?;
             if ambient {
@@ -3371,13 +3387,15 @@ async fn supervise_windows_shell(
                 stdout,
                 &mut out,
                 live.clone(),
-                crate::agentic::LiveOutputStream::Stdout
+                crate::agentic::LiveOutputStream::Stdout,
+                None,
             ),
             drain_host_pipe(
                 stderr,
                 &mut err,
                 live,
-                crate::agentic::LiveOutputStream::Stderr
+                crate::agentic::LiveOutputStream::Stderr,
+                None,
             ),
         )?;
         Ok::<_, std::io::Error>(status)

@@ -810,6 +810,59 @@ async fn an_unstartable_login_shell_is_reported_and_falls_back_to_bin_sh() {
     );
 }
 
+/// #3997: under `--ambient` an interactive bash with no terminal announces itself on
+/// stderr. Those two lines were removed from the completed result only, so the expanded
+/// Running card showed them while the command ran. The stand-in prints what bash prints.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn the_job_control_notice_is_kept_out_of_live_output_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::process_env::lock();
+    let _shell = ShellVar::save();
+    let dir = tempfile::tempdir().unwrap();
+    let bash = dir.path().join("bash");
+    std::fs::write(
+        &bash,
+        "#!/bin/sh\n\
+         echo 'bash: cannot set terminal process group (-1): Inappropriate ioctl for device' >&2\n\
+         echo 'bash: no job control in this shell' >&2\n\
+         echo before\n\
+         echo 'real diagnostic' >&2\n\
+         exit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::process_env::set_var("SHELL", bash.to_str().unwrap());
+    let _pin = crate::launch_authority::ScopedAuthority::ambient();
+    let sink = std::sync::Arc::new(RecordingLiveOutput::default());
+    let mut session = LiveOutputSession::start(Some(sink.clone())).expect("live session");
+    let run = super::shell::host_shell_output_with_timeout(
+        super::shell::ShellRoute::BashSh,
+        "true",
+        "/tmp",
+        Some(session.relay()),
+        crate::test_guard::HANG_GUARD,
+    )
+    .await
+    .unwrap();
+    session.finish();
+    let live_stderr: String = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event.strip_prefix("Stderr:"))
+        .collect();
+    assert_eq!(live_stderr, "real diagnostic\n", "the live stream");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "real diagnostic\n",
+        "the result"
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "before\n");
+    assert_eq!(run.exit_code, 7);
+}
+
 /// #978 review: the banner names the interpreter of the route dispatch selects, per route
 /// (pure, so every platform runs it).
 #[test]

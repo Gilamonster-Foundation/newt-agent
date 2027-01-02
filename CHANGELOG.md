@@ -32,6 +32,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   `question_mark_disposition = "act"`. Set `[intake]` in your own
   configuration (#3939).
 
+- Under `--ambient`, the two lines an interactive Bash prints when it has no
+  terminal no longer appear in the live output of a running command. They were
+  already left out of the result (#3997).
+
 ## [0.9.1] — 2027-01-01
 
 ### Added

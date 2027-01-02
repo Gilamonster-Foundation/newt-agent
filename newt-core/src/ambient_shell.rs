@@ -153,6 +153,9 @@ pub fn child_env_with(
     env
 }
 
+const JOB_CONTROL_NOTICE: &str = "bash: no job control in this shell";
+const PROCESS_GROUP_NOTICE_START: &str = "bash: cannot set terminal process group (";
+
 /// Drop the two lines an interactive bash prints when it has no controlling terminal
 /// (`cannot set terminal process group`, `no job control`): they come from the `-i` this
 /// posture asks for, not from the command, and would otherwise lead every result.
@@ -162,8 +165,8 @@ pub fn strip_interactive_noise(stderr: &[u8]) -> Vec<u8> {
     let noise = |line: &[u8]| {
         let line = String::from_utf8_lossy(line);
         let line = line.trim_end();
-        line == "bash: no job control in this shell"
-            || (line.starts_with("bash: cannot set terminal process group (")
+        line == JOB_CONTROL_NOTICE
+            || (line.starts_with(PROCESS_GROUP_NOTICE_START)
                 && line.ends_with("): Inappropriate ioctl for device"))
     };
     let mut out = Vec::with_capacity(stderr.len());
@@ -173,6 +176,57 @@ pub fn strip_interactive_noise(stderr: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// [`strip_interactive_noise`] for output that arrives in pieces, so the live view of a
+/// running command leaves out the same lines as its result (#3997). A piece that ends
+/// inside a line is shown at once, unless that line could still turn out to be one of
+/// the two diagnostics.
+#[derive(Debug, Default)]
+pub struct InteractiveNoiseFilter {
+    /// The start of the current line, not shown yet.
+    held: Vec<u8>,
+    /// The start of the current line was shown, so the line is not a diagnostic.
+    mid_line: bool,
+}
+
+impl InteractiveNoiseFilter {
+    /// Longer than either diagnostic. A held line that passes it is shown as it is.
+    const HOLD_LIMIT: usize = 256;
+
+    /// Take the next bytes and return what can be shown now.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(chunk.len());
+        for piece in chunk.split_inclusive(|b| *b == b'\n') {
+            let ended = piece.ends_with(b"\n");
+            self.held.extend_from_slice(piece);
+            if self.mid_line {
+                out.append(&mut self.held);
+            } else if ended {
+                out.extend(strip_interactive_noise(&std::mem::take(&mut self.held)));
+            } else if !may_be_noise(&self.held) || self.held.len() > Self::HOLD_LIMIT {
+                out.append(&mut self.held);
+                self.mid_line = true;
+            }
+            if ended {
+                self.mid_line = false;
+            }
+        }
+        out
+    }
+
+    /// The stream ended: return what was held back, unless it is a diagnostic.
+    pub fn finish(&mut self) -> Vec<u8> {
+        strip_interactive_noise(&std::mem::take(&mut self.held))
+    }
+}
+
+/// Whether a line that starts with `start` can still be one of the two diagnostics.
+fn may_be_noise(start: &[u8]) -> bool {
+    let group = PROCESS_GROUP_NOTICE_START.as_bytes();
+    JOB_CONTROL_NOTICE.as_bytes().starts_with(start)
+        || group.starts_with(start)
+        || start.starts_with(group)
 }
 
 #[cfg(test)]
@@ -248,6 +302,53 @@ mod tests {
         );
         assert_eq!(strip_interactive_noise(b""), b"");
         assert_eq!(strip_interactive_noise(b"no newline"), b"no newline");
+    }
+
+    /// #3997: the live view gets the stream in pieces. Feeding the filter any split of
+    /// the same bytes shows what `strip_interactive_noise` keeps of the whole.
+    #[test]
+    fn the_stream_filter_agrees_with_the_whole_buffer_filter_at_every_split() {
+        let noisy = b"bash: cannot set terminal process group (-1): Inappropriate ioctl for device\nbash: no job control in this shell\nreal error\nxbash: no job control in this shell\nbash: no job control in this shell";
+        let want = strip_interactive_noise(noisy);
+        assert_eq!(
+            String::from_utf8_lossy(&want),
+            "real error\nxbash: no job control in this shell\n"
+        );
+        for step in 1..=noisy.len() {
+            let mut filter = InteractiveNoiseFilter::default();
+            let mut shown = Vec::new();
+            for chunk in noisy.chunks(step) {
+                shown.extend(filter.push(chunk));
+            }
+            shown.extend(filter.finish());
+            assert_eq!(
+                String::from_utf8_lossy(&shown),
+                String::from_utf8_lossy(&want),
+                "in pieces of {step}"
+            );
+        }
+    }
+
+    /// #3997: ordinary output is not held until its line ends, and only the start of a
+    /// line that may be a diagnostic waits.
+    #[test]
+    fn the_stream_filter_shows_ordinary_output_at_once() {
+        let mut filter = InteractiveNoiseFilter::default();
+        assert_eq!(filter.push(b"progress 40%"), b"progress 40%");
+        assert_eq!(filter.push(b" done\nbash: no job"), b" done\n");
+        assert_eq!(filter.push(b"s left\n"), b"bash: no jobs left\n");
+        assert_eq!(
+            filter.push(b"bash: cannot set terminal process group ("),
+            b""
+        );
+        let long = vec![b'x'; 300];
+        let shown = filter.push(&long);
+        assert_eq!(
+            shown.len(),
+            41 + 300,
+            "a line too long to be the diagnostic is shown"
+        );
+        assert_eq!(filter.finish(), b"");
     }
 
     #[test]

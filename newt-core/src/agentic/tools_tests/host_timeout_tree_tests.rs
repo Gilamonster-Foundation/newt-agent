@@ -29,6 +29,7 @@ async fn host_timeout_kills_the_group_and_keeps_partial_output() {
         stderr,
         None,
         Duration::from_secs(5),
+        false,
     )
     .await
     .expect("a timeout is a result, not an error");
@@ -56,6 +57,7 @@ async fn host_completion_does_not_kill_the_group() {
         &b""[..],
         None,
         Duration::from_secs(5),
+        false,
     )
     .await
     .unwrap();
@@ -93,6 +95,7 @@ async fn dropping_the_supervisor_mid_run_kills_the_group() {
         stderr,
         None,
         Duration::from_secs(60),
+        false,
     );
     // Interrupt well before the wall: the future is dropped unfinished.
     let interrupted = tokio::time::timeout(Duration::from_secs(1), run).await;
@@ -117,6 +120,7 @@ async fn a_failed_pipe_read_kills_the_group() {
         stderr,
         None,
         Duration::from_secs(60),
+        false,
     )
     .await;
     assert!(run.is_err(), "a broken pipe is an error");
@@ -155,6 +159,7 @@ async fn the_group_kill_never_runs_after_the_leader_was_reaped() {
         stderr,
         None,
         Duration::from_secs(5),
+        false,
     )
     .await
     .expect("a timeout is a result, not an error");
@@ -184,6 +189,7 @@ async fn the_timeout_line_starts_on_its_own_line() {
         stderr,
         None,
         Duration::from_secs(5),
+        false,
     )
     .await
     .unwrap();
@@ -192,6 +198,39 @@ async fn the_timeout_line_starts_on_its_own_line() {
         stderr.starts_with("progress 40%\ncommand exceeded 5s"),
         "{stderr}"
     );
+}
+
+/// #3997: the wall fires after bash's job-control notice and one real line. The
+/// live view shows the real line only, and nothing of a later line that may
+/// still be the notice.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_keeps_the_job_control_notice_out_of_live_output() {
+    let sink = Arc::new(crate::agentic::live_output::tests::RecordingLiveOutput::default());
+    let mut session = crate::agentic::LiveOutputSession::start(Some(sink.clone())).unwrap();
+    let (stdout, _out_writer) = hung_pipe(b"").await;
+    let (stderr, _err_writer) =
+        hung_pipe(b"bash: no job control in this shell\nwarming up\nbash: no job").await;
+    let run = super::shell::supervise_host_child(
+        std::future::pending::<std::io::Result<i64>>(),
+        || {},
+        stdout,
+        stderr,
+        Some(session.relay()),
+        Duration::from_secs(5),
+        true,
+    )
+    .await
+    .unwrap();
+    session.finish();
+    assert!(run.timed_out);
+    let live: String = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event.strip_prefix("Stderr:"))
+        .collect();
+    assert_eq!(live, "warming up\n");
 }
 
 #[test]
@@ -263,21 +302,32 @@ async fn real_host_timeout_leaves_no_survivor_in_the_group() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ambient_login_shell_pty_child() {
     let _pin = crate::launch_authority::ScopedAuthority::ambient();
+    let sink = Arc::new(crate::agentic::live_output::tests::RecordingLiveOutput::default());
+    let mut session = crate::agentic::LiveOutputSession::start(Some(sink.clone())).unwrap();
     let run = super::shell::host_shell_output_with_timeout(
         super::shell::ShellRoute::BashSh,
         "echo hi",
         ".",
-        None,
+        Some(session.relay()),
         Duration::from_secs(10),
     )
     .await
     .unwrap();
+    session.finish();
+    let live: String = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event.strip_prefix("Stderr:"))
+        .collect();
     println!(
-        "RESULT timed_out={} exit={} stdout={:?} stderr={:?}",
+        "RESULT timed_out={} exit={} stdout={:?} stderr={:?} live={:?}",
         run.timed_out,
         run.exit_code,
         super::shell::decode_shell_stream(&run.stdout),
         super::shell::decode_shell_stream(&run.stderr),
+        live,
     );
 }
 
@@ -320,7 +370,7 @@ fn ambient_login_shell_under_a_controlling_tty_does_not_hang() {
     let screen = pty.screen();
     assert!(status.success(), "child failed:\n{screen:?}");
     assert!(
-        screen.contains("RESULT timed_out=false exit=0 stdout=\"hi\\n\" stderr=\"\""),
+        screen.contains("RESULT timed_out=false exit=0 stdout=\"hi\\n\" stderr=\"\" live=\"\""),
         "echo hi must return cleanly with no job-control noise:\n{screen:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(8), "{screen:?}");
