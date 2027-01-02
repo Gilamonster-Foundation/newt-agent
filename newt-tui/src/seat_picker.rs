@@ -812,8 +812,8 @@ mod tests {
         }
     }
 
-    /// Both doors, the bare command and the `/settings` seat row, open this
-    /// one picker, each through the one macro that runs it. Read through
+    /// Every door, the bare command, the `/settings` seat row and a seat row
+    /// of `/flock tui`, opens this one picker through the one macro. Read through
     /// `slash_registry::production`, which keeps chat.rs's production code
     /// between its test items.
     #[test]
@@ -821,7 +821,7 @@ mod tests {
         let chat = crate::slash_registry::session_source();
         assert_eq!(chat.matches("crate::seat_picker::requested(").count(), 1);
         assert_eq!(chat.matches("crate::seat_picker::run(").count(), 1);
-        assert_eq!(chat.matches("manage_seat!(").count(), 2);
+        assert_eq!(chat.matches("manage_seat!(").count(), 3);
         assert_eq!(chat.matches("Outcome::OpenPicker").count(), 1);
         assert!(!chat.contains("OpenTools"));
         // From `/settings`, the session is refreshed and its family profile

@@ -12,6 +12,63 @@ pub(crate) fn names_flock(body: &str) -> bool {
     crate::slash_parts(body).0 == "flock"
 }
 
+/// Whether a slash body is exactly `/flock tui` (#4083).
+pub(crate) fn names_tui(body: &str) -> bool {
+    body.split_whitespace().eq(["flock", "tui"])
+}
+
+/// What a row of the `/flock tui` menu does.
+#[cfg(any(feature = "rich-tui", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TuiRow {
+    /// Turn shepherding to this.
+    Shepherding(newt_core::config::ShepherdSetting),
+    /// Open the seat picker for this seat's settings field.
+    Seat(crate::settings_form::Field),
+}
+
+/// The `/flock tui` menu (#4083): shepherding, then each seat, each with what
+/// it is now. One menu over `/flock on|off` and the two seat pickers.
+#[cfg(any(feature = "rich-tui", test))]
+pub(crate) fn tui_menu(
+    shepherding: newt_core::config::ShepherdSetting,
+    coder: &str,
+    reviewer: &str,
+) -> newt_interaction::InteractionDefinition {
+    use newt_core::config::ShepherdSetting;
+    let other = match shepherding {
+        ShepherdSetting::On => ShepherdSetting::Off,
+        ShepherdSetting::Off => ShepherdSetting::On,
+    };
+    let toggle = format!("shepherding — currently {shepherding}, choose to turn it {other}");
+    let coder = format!("coder seat — currently {coder}");
+    let reviewer = format!("reviewer seat — currently {reviewer}");
+    newt_core::interaction_form::menu(
+        "flock",
+        "Esc closes",
+        &[("1", &toggle), ("2", &coder), ("3", &reviewer)],
+    )
+}
+
+/// The row a `/flock tui` answer names, given what shepherding is now.
+#[cfg(any(feature = "rich-tui", test))]
+pub(crate) fn tui_row(
+    choice: &str,
+    shepherding: newt_core::config::ShepherdSetting,
+) -> Option<TuiRow> {
+    use crate::settings_form::Field;
+    use newt_core::config::ShepherdSetting;
+    match choice {
+        "1" => Some(TuiRow::Shepherding(match shepherding {
+            ShepherdSetting::On => ShepherdSetting::Off,
+            ShepherdSetting::Off => ShepherdSetting::On,
+        })),
+        "2" => Some(TuiRow::Seat(Field::ShepherdCoder)),
+        "3" => Some(TuiRow::Seat(Field::ShepherdReviewer)),
+        _ => None,
+    }
+}
+
 /// What every `/flock` answer says about getting in and out, using the
 /// operator's configured prefix chord (`ctrl+space` by default).
 fn switch_hint() -> String {
@@ -63,6 +120,15 @@ pub(crate) fn run(
     let typed = format!("/{body}");
     if super::settings::parse_shepherding(&typed).is_some() {
         return vec![super::settings::shepherding_command(&typed)].into();
+    }
+    // #4083: the menu is the chat loop's. Reached here, no menu can open.
+    if sub == Some("tui") {
+        return vec![
+            "/flock tui needs a terminal. The typed forms are /flock on|off, \
+             /settings shepherd-coder and /settings shepherd-reviewer."
+                .into(),
+        ]
+        .into();
     }
     if sub == Some("triage") {
         let triage: Vec<String> = words.map(str::to_owned).collect();
@@ -127,7 +193,7 @@ pub(crate) fn run(
         },
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
-            "usage: /flock · /flock on|off · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
+            "usage: /flock · /flock on|off · /flock tui · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
                 .into(),
         ]
         .into(),
@@ -359,6 +425,56 @@ mod tests {
         )
         .lines[0]
             .contains("already running"));
+    }
+
+    /// #4083: `/flock tui` is one menu over `/flock on|off` and the two
+    /// seat pickers. Row 1 flips shepherding, rows 2 and 3 open a seat.
+    #[test]
+    fn the_flock_menu_flips_shepherding_and_opens_each_seat() {
+        use crate::settings_form::Field;
+        use newt_core::config::ShepherdSetting::{Off, On};
+        assert!(names_tui("flock tui") && names_tui("flock\ttui"));
+        assert!(!names_tui("flock") && !names_tui("flock tui now"));
+        assert_eq!(tui_row("1", Off), Some(TuiRow::Shepherding(On)));
+        assert_eq!(tui_row("1", On), Some(TuiRow::Shepherding(Off)));
+        assert_eq!(tui_row("2", Off), Some(TuiRow::Seat(Field::ShepherdCoder)));
+        assert_eq!(
+            tui_row("3", Off),
+            Some(TuiRow::Seat(Field::ShepherdReviewer))
+        );
+        assert_eq!(tui_row("4", Off), None);
+        let menu = tui_menu(Off, "backend=local model=small", "session");
+        let shown = format!("{menu:?}");
+        for said in [
+            "currently off",
+            "turn it on",
+            "backend=local model=small",
+            "currently session",
+        ] {
+            assert!(shown.contains(said), "{said}: {shown}");
+        }
+        for key in ["1", "2", "3"] {
+            assert!(
+                newt_core::interaction_form::resolve(&menu, key).is_some(),
+                "{key}"
+            );
+        }
+    }
+
+    /// Where no menu can open, `/flock tui` names the typed forms. It must not
+    /// answer with the confined-lane refusal, which is about members.
+    #[test]
+    fn flock_tui_without_a_terminal_names_the_typed_forms() {
+        let said = run("/flock tui", None).lines;
+        for form in [
+            "/flock on|off",
+            "/settings shepherd-coder",
+            "/settings shepherd-reviewer",
+        ] {
+            assert!(said[0].contains(form), "{form}: {said:?}");
+        }
+        let usage = run("/flock nonsense", Some(&flock())).lines;
+        assert!(usage[0].contains("/flock tui"), "{usage:?}");
     }
 
     /// `/shepherding` moved here; the old word must point, not say "unknown".
