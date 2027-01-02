@@ -5,6 +5,16 @@ fn row_is_free() -> bool {
     Terminal::lease_with_caps(LineCaps::Own, Sink::Stdout).is_some()
 }
 
+/// #4010: the row names the part of a chunked summary.
+#[test]
+fn the_summary_row_names_the_part_it_is_on() {
+    assert_eq!(summary_label(None), "summarizing context…");
+    assert_eq!(
+        summary_label(Some((2, 5))),
+        "summarizing context… part 2 of 5"
+    );
+}
+
 #[test]
 #[serial_test::serial(tty_arbiter, prompt_stdin)]
 fn summary_progress_spans_success_and_error() {

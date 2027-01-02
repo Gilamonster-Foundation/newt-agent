@@ -36,6 +36,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   schemas need before any task text. When the configured `num_ctx` is under
   it, doctor names the smallest window that fits and exits with an error
   (#3716).
+- A long context summary shows which part it is on, for example
+  `summarizing context… part 2 of 5` (#4010).
 
 ### Fixed
 
