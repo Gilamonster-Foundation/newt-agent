@@ -937,11 +937,12 @@ impl<W: Write> Screen<W> {
         // Before the first prompt the reader parked the entire header and
         // spacer. Anything above the restored cursor came from scrollback.
         let pulled = self.anchor_footer && self.top == 0 && old_top > 0;
+        let header = self.banner.height();
         if self.banner.height() > 0 || self.padding > 0 || pulled {
             erase_block(&mut buf, old_top, rows.max(1))?;
             self.detach_resized_banner(&mut buf, cols.max(1), rows.max(1), old_top)?;
         }
-        let old_rows = self.rows;
+        let (old_cols, old_rows) = (self.cols, self.rows);
         self.cols = cols.max(1);
         self.rows = rows.max(1);
         let new_h = (editor_rows + status_rows).clamp(1, self.rows);
@@ -996,12 +997,19 @@ impl<W: Write> Screen<W> {
         let gap = self.top.saturating_sub(old_top);
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
+            let shown = old_top.saturating_sub(self.padding);
             if self.anchor_footer {
                 // Detaching the banner preserved the old spacer. The
                 // shorter draft adds rows to it on this same resize.
                 self.padding = self.padding.saturating_add(gap).min(self.top);
             }
-            self.clip_visible(old_top);
+            // A guessed position can count shell rows the terminal returned
+            // as ours, so only a measured one may lead to a repaint.
+            let revealed =
+                measured_top.is_some() && self.reveal_grown(&mut buf, shown, header, old_cols)?;
+            if !revealed {
+                self.clip_visible(old_top);
+            }
             if !self.anchor_footer {
                 buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
             }
@@ -3822,7 +3830,7 @@ mod tests {
             self.paint_block(21, 3);
         }
 
-        fn paint_block(&self, top: u16, height: u16) {
+        pub(super) fn paint_block(&self, top: u16, height: u16) {
             let rows: String = (0..height)
                 .map(|n| format!("\x1b[{};1HB{n}", top + n + 1))
                 .collect();

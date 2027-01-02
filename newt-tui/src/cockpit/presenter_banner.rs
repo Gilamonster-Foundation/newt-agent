@@ -20,6 +20,23 @@ impl Banner {
         self.rows.len() as u16
     }
 
+    /// The header left the screen. Whether the session pins one did not change.
+    pub(super) fn park(&mut self) {
+        *self = Self {
+            pinned: self.pinned,
+            ..Default::default()
+        };
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
+    }
+
+    pub(super) fn pinned(&self) -> bool {
+        self.pinned
+    }
+
     fn paint(&self, buf: &mut Vec<u8>, first_unused: u16) -> io::Result<()> {
         for y in 0..first_unused {
             queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
@@ -236,6 +253,9 @@ impl<W: Write> Screen<W> {
         model: &str,
         working: bool,
     ) -> io::Result<()> {
+        // The reader can be open when the setting changes, or from the start.
+        // Leaving it resizes the primary screen, which needs to know.
+        self.banner.pinned = session.pinned();
         if self.inspection.is_some() {
             return Ok(());
         }
@@ -252,7 +272,6 @@ impl<W: Write> Screen<W> {
         } else {
             Vec::new()
         };
-        self.banner.pinned = session.pinned();
         if !self.banner.stale && self.banner.rows == rows {
             return Ok(());
         }

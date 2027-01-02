@@ -1911,11 +1911,10 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                             as newt_tui::ShepherdHost
                     })
             };
-            if let Some(warning) = session_cfg
-                .as_ref()
-                .and_then(input_window::configured_warning)
-            {
-                eprintln!("newt: {warning}");
+            if let Some(config) = session_cfg.as_ref() {
+                if let Some(warning) = input_window::startup_warning(config, ".").await {
+                    eprintln!("newt: {warning}");
+                }
             }
             // Best-effort: if the DGX node has drifted from [dgx] config, print a
             // one-line notice (→ `newt dgx adopt`) before the session. Never

@@ -191,6 +191,19 @@ pub(crate) fn configured_warning(config: &Config) -> Option<String> {
     ))
 }
 
+/// The one warning chat startup prints about the configured window (#3716).
+/// Under the request floor no task can start, so that finding comes first and
+/// names the window that is needed. Otherwise the crowded tool list, if any.
+pub(crate) async fn startup_warning(config: &Config, workspace: &str) -> Option<String> {
+    if let Some((floor, window, pct)) = floor(config, workspace).await {
+        let (line, under) = floor_line(floor, window, pct);
+        if under {
+            return Some(line.trim_start_matches("FINDING: ").to_string());
+        }
+    }
+    configured_warning(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

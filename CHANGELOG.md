@@ -15,6 +15,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - `/flock on` and `/flock off` turn shepherding on and off. They are short
   for `/flock shepherd on` and `/flock shepherd off`.
+- `/flock tui` opens one menu for shepherding and the coder and reviewer
+  seats. It is a first step toward the seat screen (#4083).
 - `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
   can be built without agent-bridle by turning off their default `confine`
   feature. newt's own programs are unchanged (#4018).
@@ -43,14 +45,25 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `/plan run` asks for approval again, and `/plan clear` drops the plan, even
   when the model is stuck. `/plan` used to be another name for `/roadmap` (#4068).
 
+- An Anthropic backend marks prompt cache breakpoints, so each turn reads
+  the unchanged start of the prompt from the cache at the cache rate. The
+  cost shown does not price cache tokens yet, so it is an upper bound (#4098).
+
 ### Fixed
 
+- A message sent while a context summary is running no longer waits for it.
+  The summary stops, compaction uses its marker, and the message is read next
+  (#4010).
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
   unless your layout has its own label. The model is told that name too.
+- A session on a current Claude model shows its cost instead of
+  `cost unknown`. The built-in price table knew only Claude 3.
 - Prompts, tool errors, help, settings and review notes call the agent by the
   name set with `NEWT_BRAND_NAME` instead of "newt" (#4039). Sessions saved under
   another name still open, and text that names a `newt` command is unchanged.
 
+- Starting a chat with a context window under the request floor prints one
+  warning that names the `num_ctx` that is needed (#3716).
 - The preview of a file being written counts every line it hides, and its marker
   opens the whole file with F4 or `/spill open`. It used to say "1 line hidden"
   and offer no way to see it.
@@ -98,6 +111,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   named in the error, no longer lowers the context ceiling for the rest of the
   turn. The working budget drops and each accepted request raises it again.
   The other backends got this in 0.9.1 (#4010).
+
+- In Docked mode, zooming or enlarging a pane fills it with the conversation
+  again, wrapped for the new width. It used to leave most of the pane blank
+  (#4093).
 
 ## [0.9.1] — 2027-01-01
 

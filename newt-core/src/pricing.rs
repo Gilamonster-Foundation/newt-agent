@@ -206,7 +206,38 @@ fn builtin_rate(model_id: &str, local: bool) -> Option<ModelRate> {
         });
     }
 
-    // --- Anthropic ---
+    // --- Anthropic, current models ---
+    // First-party API rates in USD per million tokens (input, output), as
+    // published on 2026-12-10. Exact ids only: a model this table does not
+    // list stays unknown and never takes a neighbour's price. Claude Haiku 5.5
+    // costs more past a 100K-token prompt, which is not modelled.
+    const CLAUDE_PER_MTOK: &[(&str, f64, f64)] = &[
+        ("claude-fable-5-2", 8.0, 40.0),
+        ("claude-mythos-5-2", 8.0, 40.0),
+        ("claude-fable-5-1", 10.0, 50.0),
+        ("claude-mythos-5-1", 10.0, 50.0),
+        ("claude-fable-5", 10.0, 50.0),
+        ("claude-opus-5-6", 4.0, 20.0),
+        ("claude-opus-5-5", 4.0, 20.0),
+        ("claude-opus-5", 5.0, 25.0),
+        ("claude-opus-4-8", 5.0, 25.0),
+        ("claude-opus-4-7", 5.0, 25.0),
+        ("claude-opus-4-6", 5.0, 25.0),
+        ("claude-sonnet-5-6", 2.0, 10.0),
+        ("claude-sonnet-5-5", 2.0, 10.0),
+        ("claude-sonnet-5", 2.0, 10.0),
+        ("claude-sonnet-4-6", 3.0, 15.0),
+        ("claude-haiku-5-5", 0.1, 0.5),
+        ("claude-haiku-4-5", 1.0, 5.0),
+    ];
+    if let Some((_, input, output)) = CLAUDE_PER_MTOK.iter().find(|(id, _, _)| *id == m) {
+        return Some(ModelRate {
+            input_usd_per_1k: input / 1000.0,
+            output_usd_per_1k: output / 1000.0,
+        });
+    }
+
+    // --- Anthropic, Claude 3 and earlier ---
     if m.contains("claude-3-5-sonnet") || m.contains("claude-3.5-sonnet") {
         return Some(ModelRate {
             input_usd_per_1k: 0.003,
@@ -436,6 +467,39 @@ mod tests {
         let cost = cfg.estimate_cost("my-model-v2", false, Some(&usage(2000, 1000)));
         // 0.5 * 2 + 1.0 * 1 = 2.0
         assert!((cost.unwrap() - 2.0).abs() < 0.0001);
+    }
+
+    /// The table knew only Claude 3, so a session on a current Claude model
+    /// showed "cost unknown". Each cost is a million tokens in and a million out.
+    #[test]
+    fn current_claude_models_have_a_price() {
+        let cfg = PricingConfig::default();
+        let million = usage(1_000_000, 1_000_000);
+        for (model, usd) in [
+            ("claude-fable-5-2", 48.0),
+            ("claude-fable-5-1", 60.0),
+            ("claude-fable-5", 60.0),
+            ("claude-opus-5-6", 24.0),
+            ("claude-opus-5-5", 24.0),
+            ("claude-opus-5", 30.0),
+            ("claude-opus-4-8", 30.0),
+            ("claude-sonnet-5-6", 12.0),
+            ("claude-sonnet-5", 12.0),
+            ("claude-sonnet-4-6", 18.0),
+            ("claude-haiku-5-5", 0.6),
+            ("claude-haiku-4-5", 6.0),
+        ] {
+            let cost = cfg.estimate_cost(model, false, Some(&million));
+            assert!(
+                cost.is_some_and(|cost| (cost - usd).abs() < 1e-6),
+                "{model}: {cost:?}, expected {usd}"
+            );
+        }
+        // A model the table does not list stays unknown. It never takes a
+        // neighbour's price.
+        for model in ["claude-opus-9", "claude-fable-5-3"] {
+            assert_eq!(cfg.estimate_cost(model, false, Some(&million)), None);
+        }
     }
 
     #[test]

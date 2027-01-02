@@ -5,6 +5,64 @@ fn row_is_free() -> bool {
     Terminal::lease_with_caps(LineCaps::Own, Sink::Stdout).is_some()
 }
 
+/// #4010: a message the operator sends during a turn's summary stops the
+/// summary, and stays queued for the next round.
+#[test]
+#[serial_test::serial(tty_arbiter, prompt_stdin)]
+fn a_queued_message_stops_the_turns_summary() {
+    use newt_core::agentic::SteeringInbox;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let steering = Arc::new(newt_core::agentic::SessionSteeringInbox::new());
+
+    // Already queued: the summary is not started at all.
+    steering.submit("next");
+    let started = Arc::new(AtomicBool::new(false));
+    let flag = started.clone();
+    let counting: newt_core::Summarizer = Box::new(move |_| {
+        let flag = flag.clone();
+        Box::pin(async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok(("summary".into(), None))
+        })
+    });
+    let summary = yielding_to_steering(counting, steering.clone(), LineCaps::None, false);
+    let out = runtime.block_on(summary("input".into()));
+    assert!(out.is_err(), "a queued message stops the summary");
+    assert!(!started.load(Ordering::SeqCst), "the summary never ran");
+    assert_eq!(
+        steering.pending(),
+        1,
+        "the message waits for the next round"
+    );
+
+    // Queued while a summary is running: the summary ends.
+    assert_eq!(steering.drain_for_round(), vec!["next"]);
+    let never: newt_core::Summarizer = Box::new(|_| Box::pin(std::future::pending()));
+    let summary = yielding_to_steering(never, steering.clone(), LineCaps::None, false);
+    let typing = steering.clone();
+    let out = runtime.block_on(async {
+        let typed = async {
+            tokio::task::yield_now().await;
+            typing.submit("later");
+        };
+        tokio::join!(summary("input".into()), typed).0
+    });
+    assert!(out.unwrap_err().to_string().contains("queued message"));
+    assert_eq!(steering.pending(), 1);
+
+    // Nothing queued: the summary completes as before.
+    steering.drain_for_round();
+    let fine: newt_core::Summarizer =
+        Box::new(|_| Box::pin(async { Ok(("summary".into(), None)) }));
+    let summary = yielding_to_steering(fine, steering, LineCaps::None, false);
+    assert_eq!(
+        runtime.block_on(summary("input".into())).unwrap().0,
+        "summary"
+    );
+}
+
 /// #4010: the row names the part of a chunked summary.
 #[test]
 fn the_summary_row_names_the_part_it_is_on() {

@@ -131,17 +131,23 @@ impl Session<'_> {
             // The same effective context cap the main loop sends — the
             // summary request must not be silently truncated at Ollama's
             // default window (F5).
+            // #4010: a message the operator queues ends this turn's summary.
             let loop_summarizer = self.tools.smart_config.is_none().then(|| {
-                build_session_summarizer(
-                    &self.memory.sum_cfg,
-                    &self.env.cfg,
-                    &self.backend.inf_url,
-                    &self.backend.inf_model,
-                    self.backend.inf_kind,
-                    &self.backend.inf_key,
-                    limits.window.num_ctx,
+                yielding_to_steering(
+                    build_session_summarizer(
+                        &self.memory.sum_cfg,
+                        &self.env.cfg,
+                        &self.backend.inf_url,
+                        &self.backend.inf_model,
+                        self.backend.inf_kind,
+                        &self.backend.inf_key,
+                        limits.window.num_ctx,
+                        self.ui.color,
+                        self.backend.run_allowance.clone(),
+                    ),
+                    self.members.steering.clone(),
+                    newt_core::tty::LineCaps::detect(),
                     self.ui.color,
-                    self.backend.run_allowance.clone(),
                 )
             });
             // Persona tools guide catalog order. They neither remove

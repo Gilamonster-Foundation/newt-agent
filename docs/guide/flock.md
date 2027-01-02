@@ -126,6 +126,8 @@ formatting.
   to start or stop one.
 - `/flock on` and `/flock off` are short for `/flock shepherd on` and
   `/flock shepherd off`.
+- `/flock tui` opens one menu with shepherding and the coder and reviewer
+  seats. Choose a row to change it. Esc closes the menu.
 - Use `/flock shepherd on` before planning a task with an explicit file list,
   even for one step. Only a flock can enforce the list. If none is available,
   Newt asks before it works without the limit, in every mode. Where nobody can
