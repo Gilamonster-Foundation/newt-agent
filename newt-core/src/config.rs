@@ -84,8 +84,8 @@ mod semantic;
 mod shell;
 mod shepherd;
 pub use shepherd::{
-    seat_model, shepherd_setting, shepherding_hint, AtApproval, SeatModel, ShepherdSeat,
-    ShepherdSetting, SHEPHERD_ENV,
+    seat_model, seat_model_or_session, shepherd_setting, shepherding_hint, AtApproval, SeatModel,
+    ShepherdSeat, ShepherdSetting, SHEPHERD_ENV,
 };
 mod runbook;
 mod skills;

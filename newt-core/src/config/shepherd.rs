@@ -365,13 +365,42 @@ pub fn seat_model(
     seat: ShepherdSeat,
     role_file: &SeatModel,
 ) -> Result<SeatModel, String> {
-    let resolved = SeatModel::resolve(
+    named_seat(cfg, seat, role_file)
+        .and_then(|model| model.check(cfg).map(|()| model))
+        .map_err(|error| format!("shepherd {}: {error}", seat.as_str()))
+}
+
+fn named_seat(
+    cfg: &Config,
+    seat: ShepherdSeat,
+    role_file: &SeatModel,
+) -> Result<SeatModel, String> {
+    SeatModel::resolve(
         std::env::var(seat.env()).ok().as_deref(),
         seat.configured(cfg),
         role_file,
     )
-    .and_then(|model| model.check(cfg).map(|()| model));
-    resolved.map_err(|error| format!("shepherd {}: {error}", seat.as_str()))
+}
+
+/// [`seat_model`] for a session with an operator to tell (#4057): a model
+/// named with no backend follows the session, whole, and is returned beside
+/// the seat so the caller can say it is not used. An unattended run has
+/// nobody to tell and keeps [`seat_model`]'s refusal.
+///
+/// # Errors
+/// As [`seat_model`], except for the model named with no backend.
+pub fn seat_model_or_session(
+    cfg: &Config,
+    seat: ShepherdSeat,
+    role_file: &SeatModel,
+) -> Result<(SeatModel, Option<String>), String> {
+    match named_seat(cfg, seat, role_file) {
+        Ok(SeatModel {
+            backend: None,
+            model: Some(unused),
+        }) => Ok((SeatModel::default(), Some(unused))),
+        _ => seat_model(cfg, seat, role_file).map(|model| (model, None)),
+    }
 }
 
 #[cfg(test)]
@@ -415,6 +444,22 @@ mod tests {
                 "{problem}"
             );
         }
+        // An attended session follows its own model, and can say so.
+        assert_eq!(
+            super::seat_model_or_session(
+                &with_coder(r#"{ model = "ornith" }"#),
+                ShepherdSeat::Coder,
+                &SeatModel::default()
+            ),
+            Ok((SeatModel::default(), Some("ornith".to_string())))
+        );
+        // A backend the config does not define is still refused.
+        assert!(super::seat_model_or_session(
+            &with_coder(r#"{ backend = "gone", model = "ornith" }"#),
+            ShepherdSeat::Coder,
+            &SeatModel::default()
+        )
+        .is_err());
         let blank = with_coder(r#"{ model = " " }"#);
         assert_eq!(
             seat_model(&blank, ShepherdSeat::Coder, &SeatModel::default()),

@@ -127,14 +127,17 @@ formatting.
 - `/flock on` and `/flock off` are short for `/flock shepherd on` and
   `/flock shepherd off`.
 - Use `/flock shepherd on` before planning a task with an explicit file list,
-  even for one step. If no flock is available, Newt stays in plan mode and
-  starts no work. Turn shepherd on and review the plan again.
+  even for one step. Only a flock can enforce the list. If none is available,
+  Newt asks before it works without the limit, in every mode. Where nobody can
+  answer, it stays in plan mode and starts no work.
 - With shepherd on, a coder and reviewer also handle approved multi-step
   plans. With `/flock shepherd off` (the default), the planner can implement
   plans without a file list. CLI plan execution always uses shepherd.
 - `/settings shepherd-coder` and `/settings shepherd-reviewer` select member
   routes. To save a choice, set `shepherd_coder` or `shepherd_reviewer`
-  under `[tui]` with a configured backend and optional model. See the
+  under `[tui]` with a configured backend and optional model. With neither
+  set, both members use the session's backend and model. That also happens when
+  a model is set with no backend, and Newt says so before you approve. See the
   [interactive controls](../../newt-tui/README.md#shepherd-mode-and-the-sub-agent-list).
 - For a plan with an explicit file list, compare the listed paths and host
   checks with your task before approving it. For an ordinary coding step

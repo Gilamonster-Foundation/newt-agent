@@ -17,7 +17,7 @@ use newt_core::agentic::shepherd::{
     return_turn, run_members, split_open_steps, MemberHost, Roles, SeatRoutes, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
-use newt_core::config::{seat_model, BackendOverride, SeatModel, ShepherdSeat};
+use newt_core::config::{seat_model_or_session, BackendOverride, SeatModel, ShepherdSeat};
 use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
@@ -238,6 +238,34 @@ pub(crate) fn seated_on(
     validate_seats(cfg, choice).flock
 }
 
+/// One line for each seat whose model names no backend, so the operator sees
+/// before approving that the session's own model runs there instead. Nothing
+/// is said when that is the model the seat asked for.
+pub(crate) fn unused_seat_models(
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Vec<String> {
+    let (roles, _) = Roles::of_operator();
+    [
+        (ShepherdSeat::Coder, &roles.coder),
+        (ShepherdSeat::Reviewer, &roles.reviewer),
+    ]
+    .into_iter()
+    .filter_map(|(seat, profile)| {
+        let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
+        let (_, unused) = seat_model_or_session(cfg, seat, &own).ok()?;
+        let unused = unused.filter(|model| choice.active_model.as_ref() != Some(model))?;
+        let seat = seat.as_str();
+        Some(newt_core::agentic::shepherd::redact_seat_diagnostic(
+            &format!(
+                "Flock {seat} uses this session's model. `{unused}` is set with no backend; \
+                 choose one with /settings shepherd-{seat}."
+            ),
+        ))
+    })
+    .collect()
+}
+
 pub(crate) struct SeatValidation<T = SeatedRoles> {
     #[cfg(any(feature = "rich-tui", test))]
     pub seats: [Result<SeatModel, String>; 2],
@@ -257,7 +285,8 @@ pub(crate) fn validate_seats(
     ]
     .map(|(seat, profile)| {
         let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
-        let settled = seat_model(cfg, seat, &own)?;
+        // What it does not use is said at approval ([`unused_seat_models`]).
+        let (settled, _) = seat_model_or_session(cfg, seat, &own)?;
         profile.backend.clone_from(&settled.backend);
         profile.model.clone_from(&settled.model);
         Ok(settled)

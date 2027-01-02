@@ -1918,7 +1918,7 @@ pub(crate) fn ask_and_apply(ask: Ask<'_>, field: Field, via: &str) -> Vec<String
 ///
 /// [`seat_model`]: newt_core::config::seat_model
 fn seat_row(cfg: &newt_core::Config, seat: newt_core::config::ShepherdSeat) -> String {
-    use newt_core::config::{seat_model, SeatModel};
+    use newt_core::config::{seat_model_or_session, SeatModel};
     let set = std::env::var(seat.env()).is_ok_and(|text| !text.trim().is_empty())
         || seat.configured(cfg).is_some_and(|entry| {
             !SeatModel::new(entry.backend.as_deref(), entry.model.as_deref()).follows_session()
@@ -1926,8 +1926,11 @@ fn seat_row(cfg: &newt_core::Config, seat: newt_core::config::ShepherdSeat) -> S
     if !set {
         return "role file".to_string();
     }
-    seat_model(cfg, seat, &SeatModel::default())
-        .map_or_else(|problem| problem, |model| model.to_string())
+    match seat_model_or_session(cfg, seat, &SeatModel::default()) {
+        Ok((model, None)) => model.to_string(),
+        Ok((model, Some(unused))) => format!("{model} (`{unused}` names no backend)"),
+        Err(problem) => problem,
+    }
 }
 
 /// Ask one menu and return the chosen option id, or `None` when the operator
@@ -2617,6 +2620,19 @@ mod tests {
         assert_eq!(
             super::seat_row(&cfg, ShepherdSeat::Coder),
             configured.to_string()
+        );
+
+        // A model with no backend is not used, and the row says so.
+        let modelled = newt_core::Config {
+            tui: Some(newt_core::TuiConfig {
+                shepherd_coder: Some(SeatModel::new(None, Some("big"))),
+                ..Default::default()
+            }),
+            ..newt_core::Config::default()
+        };
+        assert_eq!(
+            super::seat_row(&modelled, ShepherdSeat::Coder),
+            "session (`big` names no backend)"
         );
 
         // Passed through as typed, not read as the release word.
