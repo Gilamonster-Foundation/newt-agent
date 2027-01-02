@@ -36,6 +36,7 @@ pub(crate) const LOGO_PLAIN: &str = include_str!("../assets/logos/newt-ascii-40.
 //   - `NEWT_BRAND_LOGO_PREFIX` art filename prefix (default "newt")
 //   - `NEWT_BRAND_NAME`        wordmark beside the logo (default "newt")
 //   - `NEWT_BRAND_TAGLINE`     one-line tagline (default below)
+//   - `NEWT_BRAND_VERSION`     the host's version (default newt's own)
 // A missing/unreadable art file falls back to the compiled-in newt art, so a
 // partial override (or a wrong path) degrades gracefully rather than crashing.
 
@@ -86,6 +87,19 @@ fn brand_or(value: Option<String>, default: &str) -> String {
 /// The wordmark printed beside the logo (`NEWT_BRAND_NAME`, default `newt`).
 pub(crate) fn brand_name() -> String {
     brand_or(std::env::var("NEWT_BRAND_NAME").ok(), DEFAULT_BRAND_NAME)
+}
+
+/// The host's wordmark, or `None` in newt itself.
+#[cfg(all(unix, feature = "rich-tui"))]
+pub(crate) fn host_name() -> Option<String> {
+    std::env::var("NEWT_BRAND_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// The version beside the wordmark (`NEWT_BRAND_VERSION`, default newt's own).
+pub(crate) fn brand_version() -> String {
+    newt_core::build_info::harness_version()
 }
 
 /// The one-line splash tagline (`NEWT_BRAND_TAGLINE`).
@@ -190,7 +204,7 @@ pub(crate) fn logo_for_size(cols: u16, rows: u16) -> (Cow<'static, str>, u16) {
 /// (e.g. "[initial setup]").
 pub(crate) fn crawl_header(context: Option<&str>) -> String {
     let ctx = context.map(|c| format!("  [{c}]")).unwrap_or_default();
-    format!("\n{}\nv{}{}\n", brand_tagline(), crate::VERSION, ctx)
+    format!("\n{}\nv{}{}\n", brand_tagline(), brand_version(), ctx)
 }
 
 /// The one-line splash top header: `{brand} agent v{VERSION} [context]`.
@@ -199,7 +213,7 @@ pub(crate) fn splash_top_header(context: &str) -> String {
     format!(
         "{} agent  ·  v{}  [{}]",
         brand_name(),
-        crate::VERSION,
+        brand_version(),
         context
     )
 }

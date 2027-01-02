@@ -25,8 +25,8 @@ use newt_core::agentic::NEWT_ORANGE_CT;
 
 use crate::setup_tui::{drain_setup, is_abort_key, setup_status_line, SetupHandle};
 use crate::{
-    brand_active, brand_logo, brand_plugins, brand_tagline, logo_for_size, LOGO_PLAIN, NEWT_ORANGE,
-    VERSION,
+    brand_active, brand_logo, brand_plugins, brand_tagline, brand_version, logo_for_size,
+    LOGO_PLAIN, NEWT_ORANGE,
 };
 
 fn row_is_blank(row: &str) -> bool {
@@ -84,7 +84,7 @@ fn blank_band(rows: &[&str], need: usize) -> Option<(usize, usize)> {
 fn splash_block() -> Vec<Vec<(String, Option<CtColor>)>> {
     let mut block = vec![
         vec![(brand_tagline(), Some(NEWT_ORANGE_CT))],
-        vec![(format!("v{VERSION}"), Some(CtColor::DarkGrey))],
+        vec![(format!("v{}", brand_version()), Some(CtColor::DarkGrey))],
     ];
     if let Some(plugins) = brand_plugins() {
         block.push(vec![(plugins, Some(CtColor::DarkGrey))]);
@@ -286,7 +286,7 @@ fn show_splash_color(
     queue!(
         out,
         SetForegroundColor(CtColor::DarkGrey),
-        Print(format!("v{VERSION}")),
+        Print(format!("v{}", brand_version())),
         ResetColor
     )?;
     if let Some(plugins) = brand_plugins() {
@@ -343,7 +343,10 @@ fn show_splash_plain(
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(brand_tagline(), orange_bold)));
-            lines.push(Line::from(Span::styled(format!("v{VERSION}"), dim)));
+            lines.push(Line::from(Span::styled(
+                format!("v{}", brand_version()),
+                dim,
+            )));
             if let Some(plugins) = brand_plugins() {
                 lines.push(Line::from(Span::styled(plugins, dim)));
             }

@@ -40,10 +40,29 @@ pub fn harness_name() -> String {
         .unwrap_or_else(|| DEFAULT_BRAND_NAME.to_string())
 }
 
+/// The version shown beside [`harness_name`]: `NEWT_BRAND_VERSION`, which a host
+/// that embeds newt sets to its own, else [`VERSION_WITH_COMMIT`].
+#[must_use]
+pub fn harness_version() -> String {
+    version_or_newts(std::env::var("NEWT_BRAND_VERSION").ok())
+}
+
+fn version_or_newts(host: Option<String>) -> String {
+    host.filter(|version| !version.trim().is_empty())
+        .unwrap_or_else(|| VERSION_WITH_COMMIT.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    fn a_host_can_show_its_own_version() {
+        assert_eq!(version_or_newts(Some("1.2.3 (abc)".into())), "1.2.3 (abc)");
+        assert_eq!(version_or_newts(Some("  ".into())), VERSION_WITH_COMMIT);
+        assert_eq!(version_or_newts(None), VERSION_WITH_COMMIT);
+    }
 
     #[test]
     fn build_version_contains_package_and_source_identity() {
