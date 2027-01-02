@@ -276,9 +276,10 @@ pub use artifact_read::{
     ArtifactSource, PromptArtifactSink, SessionArtifactStore, StoreArtifactStore,
 };
 pub use compress::{
-    compress_user_initiated, compress_user_initiated_for_task, CompressCounters, CompressState,
-    FloorTrend, ManualCompressOutcome, ManualCompressPolicy, SummarizeFn, SummarizeFuture,
-    Summarizer, CONTINUATION_PREFIX, PLAN_APPROVAL_PREFIX, SUMMARY_END_MARKER, SUMMARY_PREFIX,
+    compress_user_initiated, compress_user_initiated_for_task, summary_part, CompressCounters,
+    CompressState, FloorTrend, ManualCompressOutcome, ManualCompressPolicy, SummarizeFn,
+    SummarizeFuture, Summarizer, CONTINUATION_PREFIX, PLAN_APPROVAL_PREFIX, SUMMARY_END_MARKER,
+    SUMMARY_PREFIX,
 };
 pub use content_spill::{
     session_output_cid, SessionSpillStore, SpillCid, SpillCidError, SpillProvenance, SpillRecordV1,

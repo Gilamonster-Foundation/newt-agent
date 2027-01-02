@@ -76,11 +76,16 @@ mod prompt_calibration;
 pub type SummarizeFuture =
     Pin<Box<dyn Future<Output = anyhow::Result<(String, Option<crate::TokenUsage>)>> + Send>>;
 
+tokio::task_local! {
+    /// The part of a chunked middle being summarized: `(part, of)`.
+    static SUMMARY_PART: (usize, usize);
+}
+
 /// Which part of a chunked summary the running request is, as `(part, of)`.
 /// `None` for a summary that fits one request and for the pass that combines
 /// the parts. A progress row reads it when the summarizer is called (#4010).
 pub fn summary_part() -> Option<(usize, usize)> {
-    None
+    SUMMARY_PART.try_with(|part| *part).ok()
 }
 
 /// The summarizer injected into the agentic loop (`ChatCtx::summarizer`):
@@ -2286,7 +2291,8 @@ async fn summarize_middle(
             cap_chars / 3,
             shape,
         ));
-        if let Some(s) = run_summary(summarizer, req).await {
+        let part = SUMMARY_PART.scope((i + 1, n), run_summary(summarizer, req));
+        if let Some(s) = part.await {
             partials.push(s);
         }
     }
