@@ -26,6 +26,60 @@ impl Session<'_> {
             .then_some(id))
     }
 
+    /// #4062: a plan that waits for a decision is asked about again once
+    /// shepherding was turned on or off. A queued planner turn or member run
+    /// goes first and ends in a question of its own.
+    fn ask_again_about_a_waiting_plan(&mut self) -> anyhow::Result<()> {
+        if !self.ui.interactive
+            || self.plans.pending_plan_turn.is_some()
+            || self.plans.pending_shepherd.is_some()
+        {
+            return Ok(());
+        }
+        let plan = newt_core::StepLedger::snapshot(self.stores.step_ledger);
+        let Some(entry) = self
+            .plans
+            .waiting_plan
+            .as_ref()
+            .filter(|waiting| {
+                waiting.asks_again(
+                    newt_core::config::shepherd_setting(&self.env.cfg),
+                    &self.history.active_conversation_id,
+                    &plan,
+                    &self.preferences.conversation_mode_states,
+                    self.members.shepherd_host.is_some(),
+                )
+            })
+            .map(|waiting| waiting.entry)
+        else {
+            return Ok(());
+        };
+        // A posture or a revoked grant may have narrowed this since the plan
+        // was first asked about, so it is worked out as a new turn would.
+        let recalled = self.permissions.permission_state.recalled_caveats(
+            self.permissions.cap.caveats(),
+            self.permissions.cap.delegation().map(|d| d.caveats()),
+        )?;
+        let caveats = meet_persona_caveats(
+            effective_caveats(&recalled, newt_policy::posture::active_posture().as_ref()),
+            self.context.active_persona.as_ref(),
+        );
+        // Prompts may have passed since the steps were last on screen.
+        let cols = crossterm::terminal::size()
+            .map(|(c, _)| c as usize)
+            .unwrap_or(80)
+            .max(20);
+        let _ = newt_core::agentic::write_plan_checklist(
+            &mut std::io::stdout(),
+            &plan,
+            cols,
+            self.env.workspace,
+            self.ui.color,
+        );
+        self.plans.pending_reapproval = Some(AwaitingApproval { entry, caveats });
+        Ok(())
+    }
+
     fn step(&mut self) -> anyhow::Result<Step> {
         #[cfg(feature = "mesh")]
         if self
@@ -213,6 +267,8 @@ impl Session<'_> {
         // through launch. The child checks its destination before inference.
         // #3370: `/flock shepherd on|off` changed what approving the unanswered
         // plan does, so its question is asked again here, before any input.
+        // #4062: so does changing it at the prompt, however it was changed.
+        self.ask_again_about_a_waiting_plan()?;
         if let Some(awaiting) = self.plans.pending_reapproval.take() {
             let ledger_now = newt_core::StepLedger::snapshot(self.stores.step_ledger);
             let ledger_plan = newt_core::plan_block(self.stores.step_ledger);
@@ -228,6 +284,23 @@ impl Session<'_> {
                 false,
                 || awaiting.caveats.clone(),
             );
+            // No turn follows to save what the answer changed.
+            let plan = newt_core::StepLedger::snapshot(self.stores.step_ledger);
+            let id = &self.history.active_conversation_id;
+            if let Some(store) = self
+                .history
+                .conversation_store
+                .as_ref()
+                .filter(|store| plan != ledger_now && store.exists(id).unwrap_or(false))
+            {
+                if let Err(error) = store.update_plan_snapshot(id, &plan) {
+                    print_newt(
+                        &format!("Could not save the plan: {error:#}"),
+                        self.ui.color,
+                        self.ui.verbose,
+                    );
+                }
+            }
             println!();
             return Ok(Step::Prompt);
         }

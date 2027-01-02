@@ -692,6 +692,7 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,
@@ -737,6 +738,7 @@ fn pending_plan_completion_nudge_is_state_driven() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,
@@ -804,6 +806,7 @@ fn pending_plan_completion_nudge_is_state_driven() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![Step {
             role: None,
             result: None,

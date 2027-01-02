@@ -41,6 +41,7 @@ async fn output_budget_planning_tracks_cap_and_measures_pinned_range() {
                     base_ref: None,
                     target: Some(pin),
                     target_paths: None,
+                    lift_target_paths: false,
                     steps: vec![],
                 },
             );

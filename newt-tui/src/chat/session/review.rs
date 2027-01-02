@@ -33,9 +33,14 @@ macro_rules! ask_plan_approval {
         // operator is told why they are not, before the
         // question, and the plain approval
         // stays available.
-        let member_roles = (shepherd_at.at != newt_core::config::AtApproval::Implement)
+        let member_roles = (shepherd_at.at != newt_core::config::AtApproval::Implement
+            && !ledger_now.lift_target_paths)
             .then(|| crate::shepherd_run::seated_on(&$session.env.cfg, &$session.backend.choice));
+        // Members can't be handed a plan whose limit is in question: the
+        // operator settles that first.
+        let lift_proposed = ledger_now.lift_target_paths && ledger_now.target_paths.is_some();
         let route = match member_roles {
+            _ if lift_proposed => PlanApprovalRoute::ThisSession,
             Some(Ok(roles)) => PlanApprovalRoute::Flock(Box::new(roles)),
             #[cfg(feature = "rich-tui")]
             Some(Err(_))
@@ -157,6 +162,7 @@ macro_rules! ask_plan_approval {
                         .or(ledger_plan),
                 },
                 file_limited: ledger_now.target_paths.is_some(),
+                lift_proposed,
                 auto_approve: $session.preferences.active_operating_mode == OperatingMode::FullAuto,
                 shepherd: shepherd_at,
             },
@@ -176,7 +182,7 @@ macro_rules! ask_plan_approval {
                 .store(false, std::sync::atomic::Ordering::Release);
             ($session.ui.signal)(crate::cockpit::session::Signal::ApprovedPlan(mount));
         }
-        if let Some((plan, _)) = unlimited.filter(|_| effects.file_limit_lifted) {
+        if let Some(plan) = plan_after_question(ledger_now, &effects) {
             newt_core::StepLedger::restore($session.stores.step_ledger, &plan);
         }
         if let Some(start) = start {
@@ -209,13 +215,22 @@ macro_rules! ask_plan_approval {
                 $session.ui.verbose,
             );
         }
+        let implementing = effects
+            .queued
+            .as_ref()
+            .is_some_and(|turn| turn.kind == PlanTurnKind::Approval);
         if let Some(queued) = effects.queued {
             $session.plans.pending_plan_turn = Some(queued);
         }
         print_newt(&effects.notice, $session.ui.color, $session.ui.verbose);
         // #3370: `/flock shepherd` in the discussion field ran there; the
-        // same plan is asked about again. At the chat prompt the command
-        // only changes the setting.
+        // same plan is asked about again. A change at the chat prompt asks
+        // about a plan that still waits (`ask_again_about_a_waiting_plan`).
+        $session.plans.waiting_plan = (!effects.abandoned && !implementing).then(|| WaitingPlan {
+            entry,
+            asked_under: setting,
+            conversation: $session.history.active_conversation_id.clone(),
+        });
         if let Some(reply) = effects.shepherding {
             print_newt(&reply, $session.ui.color, $session.ui.verbose);
             $session.plans.pending_reapproval = Some(AwaitingApproval {

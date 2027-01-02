@@ -96,6 +96,10 @@ pub struct PlanSnapshot {
     /// alone never authorizes or restricts an edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_paths: Option<super::shepherd::MemberWrites>,
+    /// The planner asks to drop `target_paths` (#4062). The list stands until
+    /// the operator agrees at plan approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lift_target_paths: bool,
     /// The ordered steps with each one's status. `#[serde(default)]` so the
     /// historically-true empty backfill (`{}`) on an older db parses cleanly.
     #[serde(default)]
@@ -312,6 +316,9 @@ pub(crate) fn build_plan_block(ledger: &dyn StepLedger, total_cap: usize) -> Opt
             "Proposed member edits only in {}\n",
             serde_json::json!(files)
         ));
+        if plan.lift_target_paths {
+            body.push_str("Removing this limit is proposed; the operator decides\n");
+        }
     }
     if let Some(target) = plan.target {
         body.push_str(&format!(
@@ -468,7 +475,9 @@ pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> boo
     if before == after || after.is_empty() {
         return false;
     }
-    if before.target_paths != after.target_paths {
+    if before.target_paths != after.target_paths
+        || before.lift_target_paths != after.lift_target_paths
+    {
         return true;
     }
     if after.target_paths.is_some() {
@@ -614,8 +623,8 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
                     "cwd": {"type":"string","description":"Repository for this plan, relative to the session workspace. Set this when working in a nested checkout."},
                     "base_ref": {"type":"string","description":"Git revision members should start from. For an existing PR use its headRefOid from gh pr view. Members must be able to resolve the commit locally."},
                     "target_paths": {
-                        "type": "array", "items": {"type": "string"}, "minItems":1,
-                        "description": "List the existing project files a coder may edit. Put target_paths beside plan at the top level. Only these files will be writable. Set verify on each step for the host to run."
+                        "type": "array", "items": {"type": "string"},
+                        "description": "List the existing project files a coder may edit. Put target_paths beside plan at the top level. Only these files will be writable, and only a flock can enforce that. Set verify on each step for the host to run. Omit to keep the current list. Send [] to ask the operator to remove it, for example to work without a flock."
                     },
                     "target": {
                         "type": "object",
@@ -888,7 +897,15 @@ pub(crate) fn execute_update_plan(
                     Ok(base_ref) => base_ref,
                     Err(why) => return why,
                 };
+                let asks_to_lift = args.get("target_paths").is_some_and(|value| {
+                    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                });
+                // The operator's pending brief survives status updates and
+                // changes to its wording. A new task can start unscoped.
+                let pending = continues || earlier.iter().any(|s| s.status != StepStatus::Done);
                 let target_paths = match args.get("target_paths") {
+                    // The planner can ask; only the operator removes a limit.
+                    Some(_) if asks_to_lift => prior.target_paths.filter(|_| pending),
                     Some(value) => match serde_json::from_value(value.clone()) {
                         Ok(files) => Some(files),
                         Err(_) => {
@@ -896,15 +913,14 @@ pub(crate) fn execute_update_plan(
                                 .into()
                         }
                     },
-                    // The operator's pending brief survives status updates and
-                    // changes to its wording. A new task can start unscoped.
-                    None if continues || earlier.iter().any(|s| s.status != StepStatus::Done) => {
-                        prior.target_paths
-                    }
-                    None => None,
+                    None => prior.target_paths.filter(|_| pending),
                 };
+                let lift_target_paths = target_paths.is_some()
+                    && (asks_to_lift
+                        || prior.lift_target_paths && args.get("target_paths").is_none());
                 let mut proposal = PlanSnapshot {
                     target_paths,
+                    lift_target_paths,
                     cwd,
                     base_ref,
                     steps,
@@ -1327,6 +1343,7 @@ mod tests {
             base_ref: None,
             target: None,
             target_paths: None,
+            lift_target_paths: false,
             steps: steps
                 .iter()
                 .map(|(d, status)| Step {
@@ -1818,12 +1835,7 @@ mod assigned_plan_tests {
         );
         assert!(output.contains("src/parser.rs"));
         assert!(!fresh_multi_step_plan(&initial, &ledger.snapshot()));
-        for invalid in [
-            json!([]),
-            json!(null),
-            json!(["src/"]),
-            json!(["src/x", 42]),
-        ] {
+        for invalid in [json!(["src/"]), json!(["src/x", 42])] {
             let mut bad = input.clone();
             bad["target_paths"] = invalid;
             assert!(
@@ -1832,6 +1844,39 @@ mod assigned_plan_tests {
             );
             assert_eq!(ledger.snapshot(), initial);
         }
+        // #4062: the planner asks to drop the list; it stands until the
+        // operator agrees, through a status tick as well.
+        for none in [json!([]), json!(null)] {
+            ledger.restore(&initial);
+            let mut lift = input.clone();
+            lift["target_paths"] = none;
+            let output = execute_update_plan(&lift, &ledger, false, 0);
+            assert!(output.contains("the operator decides"), "{output}");
+            let asked = ledger.snapshot();
+            assert_eq!(asked.target_paths, initial.target_paths);
+            assert!(asked.lift_target_paths);
+            assert!(fresh_multi_step_plan(&initial, &asked));
+            let tick = json!({"plan":[{"step":"Trim whitespace","status":"in_progress"}]});
+            execute_update_plan(&tick, &ledger, false, 0);
+            assert!(ledger.snapshot().lift_target_paths);
+            // Naming files again withdraws the request.
+            execute_update_plan(&input, &ledger, false, 0);
+            assert!(!ledger.snapshot().lift_target_paths);
+            // A finished plan's list does not reach an unrelated new task.
+            let done = json!({"plan":[{"step":"Trim whitespace","status":"completed"}]});
+            execute_update_plan(&done, &ledger, false, 0);
+            let mut next = lift.clone();
+            next["plan"] = json!([{"step":"Write the release notes"}]);
+            execute_update_plan(&next, &ledger, false, 0);
+            assert_eq!(ledger.snapshot().target_paths, None);
+            assert!(!ledger.snapshot().lift_target_paths);
+            // A plan with no list has nothing to ask about.
+            ledger.clear();
+            execute_update_plan(&lift, &ledger, false, 0);
+            assert_eq!(ledger.snapshot().target_paths, None);
+            assert!(!ledger.snapshot().lift_target_paths);
+        }
+        ledger.restore(&initial);
         let mut changed = input.clone();
         changed["target_paths"] = json!(["src/other.rs"]);
         execute_update_plan(&changed, &ledger, false, 0);

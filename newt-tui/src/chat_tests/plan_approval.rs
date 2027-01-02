@@ -390,13 +390,13 @@ impl PermissionGate for ScriptedGate {
     ) -> HumanQuestionOutcome {
         assert_eq!(
             options.iter().map(|o| o.id).collect::<Vec<_>>(),
-            if question.contains("without the limit") {
+            if question.contains("[y/N/") {
                 vec!["no", "yes", "discuss", "abandon"]
             } else {
                 vec!["yes", "no", "discuss", "abandon"]
             },
-            "the plan question offers exactly its four answers, yes first unless \
-             approving lifts a limit"
+            "the plan question offers exactly its four answers, first the one a \
+             blank answer means"
         );
         self.ask_question(question)
     }
@@ -1238,6 +1238,7 @@ fn awaiting_flock<'a>(
             ledger_plan: None,
         },
         file_limited: false,
+        lift_proposed: false,
         auto_approve: false,
         shepherd: ShepherdAt {
             at: newt_core::config::AtApproval::Shepherd,
@@ -1707,6 +1708,121 @@ fn lifting_a_file_list_keeps_the_steps_and_their_progress() {
     assert!(block.contains("Trim the input") && block.contains("cargo test"));
     assert!(!block.contains("src/parser.rs"), "{block}");
     assert!(without_file_limit(&unlimited).is_none(), "asked only once");
+
+    // #4062: only a yes changes the list. Anything else drops the request.
+    let asked = newt_core::PlanSnapshot {
+        lift_target_paths: true,
+        ..plan.clone()
+    };
+    let yes = PlanApprovalEffects {
+        file_limit_lifted: true,
+        ..Default::default()
+    };
+    assert_eq!(plan_after_question(&asked, &yes), Some(unlimited));
+    let no = PlanApprovalEffects::default();
+    assert_eq!(plan_after_question(&asked, &no), Some(plan.clone()));
+    assert_eq!(plan_after_question(&plan, &no), None);
+}
+
+/// #4062: the planner can ask to drop the list, with the flock on or off. The
+/// question says who asks, and nothing but a yes drops it.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn a_planner_that_asks_to_drop_the_list_needs_the_operators_yes() {
+    for (reply, lifted) in [(answer("y"), true), (answer(""), false)] {
+        let states = ConversationModeStates::default();
+        let parent = objective("trim parser");
+        let mut request = awaiting_flock(&states, &parent);
+        request.file_limited = true;
+        request.lift_proposed = true;
+        request.auto_approve = true;
+        let mut gate = ScriptedGate::new([reply]);
+        let (effects, start) = finish_plan_approval(
+            Some(&mut gate),
+            request,
+            PlanApprovalRoute::ThisSession,
+            || panic!("no checkout"),
+            || panic!("no grant"),
+        );
+        assert!(gate.asked[0].contains("The planner asks to remove"));
+        assert!(!gate.asked[0].contains("To keep the limit"));
+        assert!(start.is_none());
+        assert_eq!(effects.file_limit_lifted, lifted);
+    }
+}
+
+/// #4062: a plan without a list also says where landed steps are, and so does
+/// the turn that implements the rest. Approving it lifts nothing.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn leaving_landed_flock_steps_behind_is_said_before_and_after_approval() {
+    let states = ConversationModeStates::default();
+    let parent = objective("trim parser");
+    states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+        checkout: None,
+        tip: Some("abc123".into()),
+        corrected: false,
+    }));
+    let mut request = awaiting_flock(&states, &parent);
+    request.shepherd = ShepherdAt::OFF;
+    let mut gate = ScriptedGate::new([answer("y")]);
+    let (effects, _) = finish_plan_approval(
+        Some(&mut gate),
+        request,
+        PlanApprovalRoute::ThisSession,
+        || panic!("no checkout"),
+        || panic!("no grant"),
+    );
+    assert!(gate.asked[0].contains("abc123"), "{}", gate.asked[0]);
+    assert!(!gate.asked[0].contains("limits which files"));
+    assert!(!effects.file_limit_lifted);
+    assert!(effects.queued.unwrap().text.contains("abc123"));
+}
+
+/// #4062: live, two of four steps were done, the operator turned the flock
+/// off, and nothing asked about the plan that waited.
+#[test]
+fn turning_shepherding_off_asks_again_about_the_plan_that_waits() {
+    use newt_core::agentic::PlanModeControl as _;
+    use newt_core::config::ShepherdSetting::{Off, On};
+    let plan: newt_core::PlanSnapshot = serde_json::from_value(serde_json::json!({
+        "steps": [
+            {"description": "Fix the parser", "status": "Done"},
+            {"description": "Trim the input", "status": "Active", "verify": "cargo test"}
+        ],
+        "target_paths": ["src/parser.rs"]
+    }))
+    .unwrap();
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
+    let waiting = WaitingPlan {
+        entry: PlanEntry::ModelDuringAct,
+        asked_under: On,
+        conversation: "c1".into(),
+    };
+    let asks =
+        |now, conversation, plan: &_| waiting.asks_again(now, conversation, plan, &states, true);
+    assert!(asks(Off, "c1", &plan));
+    assert!(!asks(On, "c1", &plan), "unchanged, so asked only once");
+    assert!(!asks(Off, "c2", &plan), "another conversation's plan");
+    let mut finished = plan.clone();
+    finished.steps[1].status = newt_core::StepStatus::Done;
+    assert!(!asks(Off, "c1", &finished));
+    // One open step and no list: a flock would not have taken it either.
+    let (unlimited, _) = without_file_limit(&plan).unwrap();
+    assert!(!asks(Off, "c1", &unlimited));
+    // Turned back on, the same plan can go to the flock after all.
+    let off = WaitingPlan {
+        asked_under: Off,
+        ..waiting.clone()
+    };
+    assert!(off.asks_again(On, "c1", &plan, &states, true));
+    // `/mode dev` left plan mode, so the plan no longer waits.
+    states.plan.set_plan_mode(false).unwrap();
+    assert!(!waiting.asks_again(Off, "c1", &plan, &states, true));
+    // A plan made under `/mode plan` sets no clamp, and its answer was no.
+    states.plan.set_undecided(true);
+    assert!(waiting.asks_again(Off, "c1", &plan, &states, true));
 }
 
 /// #3674: a declined plan left the lane idle under its read-only clamp, so

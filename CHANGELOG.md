@@ -74,6 +74,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 - With the flock off, a plan that lists its files no longer ends in a refusal.
   newt asks whether to work in this session without the limit. Full-auto asks
   too (#4060).
+- A plan made for a flock can be continued without one. Turning shepherding on
+  or off asks again about the waiting plan, with its finished steps kept. The
+  planner can ask to remove a plan's file list, and the operator decides. If the
+  flock finished steps in a commit of its own, the question names it (#4062).
 
 - On the Responses backend, a request refused as too large, with no window
   named in the error, no longer lowers the context ceiling for the rest of the

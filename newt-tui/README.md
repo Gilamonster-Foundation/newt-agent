@@ -362,7 +362,9 @@ With shepherd on, a coder and a reviewer handle approved file assignments and
 multi-step plans. The planner stays read-only. With `/flock shepherd off` (the
 default), the planner can implement plans without a file list. To switch at an
 approval prompt, choose Discuss and type `/flock shepherd on`. Newt asks about
-the same plan again. At the chat prompt the command only changes the setting.
+the same plan again. At the chat prompt the command changes the setting, and if
+a plan still waits for your decision, Newt asks about it under the new setting.
+That is how to continue a flock's plan without the flock.
 
 `/flock shepherd` alone shows the state, `/psyche` shows it too, and its rich panel toggles it.
 For an ordinary coding step with a file list, the dialog shows the step’s

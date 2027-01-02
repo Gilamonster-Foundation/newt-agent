@@ -787,6 +787,31 @@ struct PendingPlanTurn {
 /// inside when there is one (a `render_report` draft), and the initiative exit
 /// guidance always does — that guidance used to be `exit_plan_mode`'s own
 /// ack, and this is the turn it now belongs to.
+/// The plan to keep once its question ended, when that differs from the one
+/// asked about: without the list after a yes, and after anything else with the
+/// list and no request to drop it, so it is next asked about as it stands.
+fn plan_after_question(
+    asked: &newt_core::PlanSnapshot,
+    effects: &PlanApprovalEffects,
+) -> Option<newt_core::PlanSnapshot> {
+    if effects.file_limit_lifted {
+        without_file_limit(asked).map(|(plan, _)| plan)
+    } else {
+        (asked.lift_target_paths && !effects.abandoned).then(|| newt_core::PlanSnapshot {
+            lift_target_paths: false,
+            ..asked.clone()
+        })
+    }
+}
+
+/// What approving a plan in this session gives up. The question says it first.
+struct ApprovalCaution {
+    text: String,
+    lifts_file_limit: bool,
+    /// What the turn that implements the plan is told.
+    handoff: String,
+}
+
 /// A plan with its file list removed, and the block that seeds the turn that
 /// implements it. `None` when it has no list.
 fn without_file_limit(
@@ -795,6 +820,7 @@ fn without_file_limit(
     plan.target_paths.as_ref()?;
     let plan = newt_core::PlanSnapshot {
         target_paths: None,
+        lift_target_paths: false,
         ..plan.clone()
     };
     let ledger = newt_core::agentic::SessionStepLedger::default();
@@ -988,6 +1014,8 @@ struct PlanApprovalRequest<'a> {
     parent: Option<&'a newt_core::TurnPromptContext>,
     seed: PlanApprovalSeed<'a>,
     file_limited: bool,
+    /// The planner itself asked to drop the list.
+    lift_proposed: bool,
     auto_approve: bool,
     shepherd: ShepherdAt,
 }
@@ -1030,13 +1058,15 @@ fn decide_plan_approval(
         parent,
         seed,
         file_limited,
+        lift_proposed,
         mut auto_approve,
         mut shepherd,
     } = request;
-    let mut lift_file_limit = None;
     // Only advice that can work here: on, when it is off and would take this
     // plan; the seats, when shepherding would take it and could not start.
-    let keep_limit = if shepherd.hint {
+    let keep_limit = if lift_proposed {
+        ""
+    } else if shepherd.hint {
         " To keep the limit, use /flock shepherd on."
     } else if shepherd.at == newt_core::config::AtApproval::Shepherd {
         " To keep the limit, set up the flock with /settings shepherd-coder and \
@@ -1044,6 +1074,17 @@ fn decide_plan_approval(
     } else {
         ""
     };
+    // The commit that holds landed steps is not in this checkout, and
+    // approving here lets go of the run that knows it.
+    let landed = matches!(route, PlanApprovalRoute::ThisSession)
+        .then(|| states.stopped_run().and_then(|stopped| stopped.tip))
+        .flatten()
+        .map(|tip| format!("Steps the flock finished are in commit {tip}, not in this checkout."));
+    let mut caution = landed.as_ref().map(|landed| ApprovalCaution {
+        text: format!("{landed} Approving here doesn't bring them in."),
+        lifts_file_limit: false,
+        handoff: landed.clone(),
+    });
     let flock = match route {
         PlanApprovalRoute::Flock(seated) => match prepare_checkout() {
             Ok(checkout) => Some((seated, checkout)),
@@ -1054,19 +1095,25 @@ fn decide_plan_approval(
         PlanApprovalRoute::ThisSession if file_limited && gate.is_some() => {
             shepherd.at = newt_core::config::AtApproval::Implement;
             auto_approve = false;
-            // The commit that holds landed steps is not in this checkout, and
-            // approving here lets go of the run that knows it.
-            let landed = states.stopped_run().and_then(|stopped| stopped.tip);
-            let landed = landed.map_or_else(String::new, |tip| {
-                format!(
-                    " Steps the flock finished are in commit {tip}, not in this checkout. \
-                     Approving here doesn't bring them in."
-                )
-            });
-            lift_file_limit = Some(format!(
+            let asked = if lift_proposed {
+                "The planner asks to remove this plan's limit on which files may change."
+            } else {
                 "This plan limits which files may change. This session can't enforce that; \
-                 only a flock can. Approving works here without the limit.{keep_limit}{landed}"
-            ));
+                 only a flock can."
+            };
+            let landed_text = caution
+                .as_ref()
+                .map_or_else(String::new, |landed| format!(" {}", landed.text));
+            let lifted = "The operator lifted this plan's limit on which files may change.";
+            caution = Some(ApprovalCaution {
+                text: format!(
+                    "{asked} Approving works here without the limit.{keep_limit}{landed_text}"
+                ),
+                lifts_file_limit: true,
+                handoff: landed
+                    .as_ref()
+                    .map_or_else(|| lifted.to_owned(), |landed| format!("{lifted} {landed}")),
+            });
             None
         }
         PlanApprovalRoute::ThisSession if file_limited => {
@@ -1107,9 +1154,10 @@ fn decide_plan_approval(
         auto_approve,
         shepherd,
         brief.as_ref(),
-        lift_file_limit.as_deref(),
+        caution.as_ref(),
     );
-    effects.file_limit_lifted = lift_file_limit.is_some() && effects.approved;
+    effects.file_limit_lifted =
+        effects.approved && caution.is_some_and(|caution| caution.lifts_file_limit);
     let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), flock) {
         Some(crate::shepherd_run::ShepherdStart {
             parent,
@@ -1139,6 +1187,45 @@ fn decide_plan_approval(
 struct AwaitingApproval {
     entry: newt_core::agentic::PlanEntry,
     caveats: newt_core::Caveats,
+}
+
+/// #4062: the last plan question, kept while its plan may still wait, so that
+/// turning shepherding on or off asks it again under the new setting. Holds no
+/// authority: prompts later, what members may do is worked out afresh.
+#[derive(Clone)]
+struct WaitingPlan {
+    entry: newt_core::agentic::PlanEntry,
+    /// What shepherding was when the question was asked.
+    asked_under: newt_core::config::ShepherdSetting,
+    conversation: String,
+}
+
+impl WaitingPlan {
+    /// Whether the change to `now` alters what approving `plan` does.
+    fn asks_again(
+        &self,
+        now: newt_core::config::ShepherdSetting,
+        conversation: &str,
+        plan: &newt_core::PlanSnapshot,
+        states: &ConversationModeStates,
+        host: bool,
+    ) -> bool {
+        use newt_core::agentic::PlanModeControl as _;
+        let landed = states
+            .stopped_run()
+            .is_some_and(|stopped| stopped.tip.is_some());
+        let at = |setting| ShepherdAt::for_plan(setting, plan, landed, host).at;
+        now != self.asked_under
+            && conversation == self.conversation
+            // `/mode plan` and an inferred plan turn set no clamp of their
+            // own; the undecided question is what shows that plan waits.
+            && (states.plan.is_plan_mode() || states.plan.is_undecided())
+            && plan
+                .steps
+                .iter()
+                .any(|step| step.status != newt_core::StepStatus::Done)
+            && (plan.target_paths.is_some() || at(now) != at(self.asked_under))
+    }
 }
 
 /// #3370: what the `shepherd` setting adds to one approval question.
@@ -1433,8 +1520,7 @@ fn run_plan_approval_with(
     auto_approve: bool,
     shepherd: ShepherdAt,
     brief: Option<&newt_core::PlanSnapshot>,
-    // What to say when approving also lifts the plan's file list.
-    lift_file_limit: Option<&str>,
+    caution: Option<&ApprovalCaution>,
 ) -> PlanApprovalEffects {
     let PlanApprovalSeed {
         exit_guidance,
@@ -1458,14 +1544,14 @@ fn run_plan_approval_with(
         }
     };
     let lifted;
-    let question = if let Some(warning) = lift_file_limit {
-        lifted = format!("{warning}\n{}", question.replace("[Y/n/", "[y/N/"));
+    let question = if let Some(caution) = caution {
+        lifted = format!("{}\n{}", caution.text, question.replace("[Y/n/", "[y/N/"));
         lifted.as_str()
     } else {
         question
     };
     let hinted;
-    let question = if shepherd.hint && lift_file_limit.is_none() {
+    let question = if shepherd.hint && caution.is_none() {
         hinted = format!("{}\n{question}", newt_core::config::shepherding_hint());
         hinted.as_str()
     } else {
@@ -1501,10 +1587,10 @@ fn run_plan_approval_with(
         question
     };
     let to_members = shepherd.at == AtApproval::Shepherd;
-    // A blank submission takes the first choice. Lifting a limit needs a
-    // deliberate yes, so there `no` comes first.
+    // A blank submission takes the first choice. Where approving gives
+    // something up, that is `no`.
     let mut choices = newt_core::agentic::PLAN_APPROVAL_CHOICES.to_vec();
-    if lift_file_limit.is_some() {
+    if caution.is_some() {
         choices.sort_by_key(|choice| choice.id != "no");
     }
     let mut shepherding = None;
@@ -1518,7 +1604,7 @@ fn run_plan_approval_with(
             Some(gate) => {
                 match gate.ask_choice(question, &choices) {
                     HumanQuestionOutcome::Answer(answer)
-                        if lift_file_limit.is_some() && answer.trim().is_empty() =>
+                        if caution.is_some() && answer.trim().is_empty() =>
                     {
                         PlanVerdict::StayClamped { feedback: None }
                     }
@@ -1591,14 +1677,13 @@ fn run_plan_approval_with(
                             plan.as_ref()
                                 .map(|p| p.draft.markdown.as_str())
                                 .or(ledger_plan),
-                            // A draft or an earlier call may still name the list.
-                            &if lift_file_limit.is_some() {
-                                format!(
-                                    "The operator lifted this plan's limit on which files may \
-                                     change.\n\n{exit_guidance}"
-                                )
-                            } else {
-                                exit_guidance.to_string()
+                            // A draft or an earlier call may still name the
+                            // list, and the plan shows landed steps as done.
+                            &match caution {
+                                Some(caution) => {
+                                    format!("{}\n\n{exit_guidance}", caution.handoff)
+                                }
+                                None => exit_guidance.to_string(),
                             },
                         ),
                         parent: Box::new(parent.clone()),
