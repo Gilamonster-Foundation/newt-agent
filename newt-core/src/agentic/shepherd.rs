@@ -42,6 +42,7 @@ mod attempt_count;
 pub mod build_grant;
 mod call_budget;
 mod copied;
+pub mod flock_workspace;
 mod lost;
 pub mod mechanical;
 mod plan_limits;
@@ -51,6 +52,7 @@ pub(super) use stopped::restore_stopped_return;
 pub use stopped::{return_turn, RETURN_TURN_CAP};
 pub mod verdict_call;
 pub mod verify;
+pub mod worktree_host;
 pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].
@@ -943,7 +945,7 @@ impl MemberEnd {
 }
 
 /// One acceptance command's result, as its host observed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRun {
     /// `None` when the command could not be run or was killed by a signal.
     pub exit: Option<i32>,

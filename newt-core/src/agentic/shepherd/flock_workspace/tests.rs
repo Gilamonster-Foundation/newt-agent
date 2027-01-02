@@ -113,10 +113,10 @@ fn infer_test_command_priority() {
 
 #[test]
 fn flock_normalize_commands_come_from_tooling_packs() {
-    // #880: the toolchain→formatter mapping is DATA (newt_core::tooling), so
+    // #880: the toolchain→formatter mapping is DATA (crate::tooling), so
     // a Cargo repo resolves `cargo fmt` and an unmarked dir resolves nothing.
     // (The pack detection/merge/multiple-toolchain logic is tested in
-    // newt_core::tooling; here we confirm the flock wires through to it.)
+    // crate::tooling; here we confirm the flock wires through to it.)
     let dir = tempfile::tempdir().unwrap();
     assert!(flock_normalize_commands(dir.path()).is_empty());
     std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();

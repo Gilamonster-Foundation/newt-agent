@@ -162,6 +162,15 @@ jobs:
           -p newt-agent --lib shepherd_host::
           -- --ignored --test-threads=1
 
+      - name: Run shepherd member group-kill grounding (#3605)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: >-
+          bash .github/scripts/cargo-test-nonempty.sh
+          --require-test dropping_a_spawned_member_kills_its_whole_group
+          -p newt-core --lib agentic::shepherd::worktree_host::
+          -- --ignored --test-threads=1
+
       # HOOK PARITY: CI-only; settings_update_fs is ignored by ordinary tests.
       - name: Run settings concurrent-update filesystem grounding (#3090)
         shell: bash

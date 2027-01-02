@@ -1,5 +1,24 @@
 use super::*;
-use crate::flock_workspace::tests::git_repo;
+use crate::flock_workspace::git;
+
+fn git_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "t@t"],
+        vec!["config", "user.name", "t"],
+        // Keep line endings verbatim so checked-out content matches on
+        // Windows runners (default autocrlf would turn "\n" into "\r\n").
+        vec!["config", "core.autocrlf", "false"],
+    ] {
+        git(p, &args).unwrap();
+    }
+    std::fs::write(p.join("hello.txt"), "world\n").unwrap();
+    git(p, &["add", "-A"]).unwrap();
+    git(p, &["commit", "-qm", "init"]).unwrap();
+    dir
+}
 
 #[test]
 fn plan_author_prompt_steers_to_minimal_action_only_subtasks() {

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use newt_core::scope_grounding::definition_grep_pattern;
+use crate::scope_grounding::definition_grep_pattern;
 
 /// Infer the verification command for a repo at `dir`, in priority order:
 /// a `justfile` → `just check`; a `Cargo.toml` → `cargo test`; a Python project
@@ -27,7 +27,7 @@ pub fn infer_test_command(dir: &Path) -> Option<String> {
 /// off the gate's `fmt --check` (#880).
 ///
 /// De-hard-coded: the toolchain → formatter mapping is DATA — composable
-/// [`newt_core::tooling`] packs (built-in + `~/.newt/tooling/*.toml` drop-ins),
+/// [`crate::tooling`] packs (built-in + `~/.newt/tooling/*.toml` drop-ins),
 /// so a polyglot repo runs SEVERAL formatters and an unknown repo runs NONE. The
 /// `NEWT_FLOCK_NORMALIZE` env override wins (a single command, or `none`/empty to
 /// DISABLE) — configuration over convention.
@@ -35,9 +35,7 @@ pub fn flock_normalize_commands(dir: &Path) -> Vec<String> {
     match std::env::var("NEWT_FLOCK_NORMALIZE") {
         Ok(v) if v.trim().is_empty() || v.trim().eq_ignore_ascii_case("none") => Vec::new(),
         Ok(v) => vec![v],
-        Err(_) => {
-            newt_core::tooling::resolved_phase_commands(dir, newt_core::tooling::Phase::Format)
-        }
+        Err(_) => crate::tooling::resolved_phase_commands(dir, crate::tooling::Phase::Format),
     }
 }
 
@@ -65,14 +63,14 @@ fn grep_found(tree: &str, out: &str) -> Vec<(String, usize, String)> {
 /// content, so this routes through `hardened_git`, which disarms the git
 /// config-gadget surface (`core.fsmonitor`, hooks, `diff.external`, pager, …).
 /// Diff callers additionally pass `--no-ext-diff --no-textconv`.
-pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+pub fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     git_untrimmed(dir, args).map(|out| out.trim().to_string())
 }
 
 /// [`git`] with its output exactly as git wrote it: for `-z` output, where
 /// a leading space belongs to the first path.
 pub(crate) fn git_untrimmed(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = newt_core::git_hardening::hardened_git(dir, args)?.output()?;
+    let out = crate::git_hardening::hardened_git(dir, args)?.output()?;
     if !out.status.success() {
         anyhow::bail!(
             "git {} (status={}): {}",
@@ -90,7 +88,7 @@ pub(crate) fn git_untrimmed(dir: &Path, args: &[&str]) -> anyhow::Result<String>
 /// when planning from a subdir. `core.quotepath=false` keeps non-ASCII paths
 /// raw instead of C-quoted (a quoted path would be an unusable fence entry).
 /// (#812, #840)
-pub(crate) fn def_sites_grep(repo_dir: &Path) -> impl Fn(&str) -> Vec<String> + '_ {
+pub fn def_sites_grep(repo_dir: &Path) -> impl Fn(&str) -> Vec<String> + '_ {
     move |sym: &str| -> Vec<String> {
         git(
             repo_dir,
@@ -131,7 +129,7 @@ impl WorktreeWorkspace {
     /// `base_ref` (any git commit-ish — a sha, branch, or `HEAD`). `base` must be
     /// a git repo with at least one commit.
     pub fn create(base: &Path, id: &str, base_ref: &str) -> anyhow::Result<Self> {
-        let scratch = newt_core::scratch::ensure_scratch(base)?;
+        let scratch = crate::scratch::ensure_scratch(base)?;
         let worktree = scratch.join("worktrees").join(id);
         if let Some(parent) = worktree.parent() {
             std::fs::create_dir_all(parent)?;
@@ -393,7 +391,7 @@ impl Drop for WorktreeWorkspace {
 /// GitHub issue/PR references in `goal`: `(owner, repo, kind, number)` for each
 /// `github.com/<owner>/<repo>/(issues|pull)/<n>` URL. Tolerant of trailing
 /// punctuation on the number and of the URL sitting in surrounding prose.
-pub(crate) fn github_refs(goal: &str) -> Vec<(String, String, String, String)> {
+pub fn github_refs(goal: &str) -> Vec<(String, String, String, String)> {
     let mut refs = Vec::new();
     for token in goal.split(|c: char| c.is_whitespace() || "([]<>`".contains(c)) {
         let Some(path) = token

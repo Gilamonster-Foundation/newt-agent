@@ -21,7 +21,7 @@ pub mod dgx_vllm;
 mod dock_cmd;
 mod doctor;
 pub mod flock_plan;
-pub mod flock_workspace;
+pub use newt_core::agentic::shepherd::flock_workspace;
 mod frame_cmd;
 mod headless;
 pub mod help_suite;
@@ -605,56 +605,6 @@ impl BackendArgs {
             card: self.card.clone(),
         }
     }
-
-    /// The flags that tell a member process `route`: the inverse of
-    /// [`to_override`](Self::to_override), field for field. A key is said as
-    /// the name of its variable or the path of its file, never as itself: an
-    /// override has no field for one. An endpoint is said as given: the
-    /// routes members are told refuse one with a credential the redactor
-    /// finds (userinfo, or a query value under a key that names one).
-    pub(crate) fn route_argv(route: &newt_core::config::BackendOverride) -> Vec<String> {
-        // An enum without a label is said as its config file spells it.
-        fn said(value: impl serde::Serialize) -> Option<String> {
-            serde_json::to_value(value)
-                .ok()?
-                .as_str()
-                .map(str::to_string)
-        }
-        let tiers = route.tiers.as_ref().filter(|tiers| !tiers.is_empty());
-        [
-            ("--backend-name", route.name.clone()),
-            ("--backend-endpoint", route.endpoint.clone()),
-            ("--backend-model", route.model.clone()),
-            ("--backend-model-path", route.model_path.clone()),
-            (
-                "--backend-tiers",
-                tiers.map(|tiers| tiers.iter().filter_map(said).collect::<Vec<_>>().join(",")),
-            ),
-            ("--backend-kind", route.kind.map(|kind| kind.label().into())),
-            (
-                "--backend-engine",
-                route.engine.map(|engine| engine.label().into()),
-            ),
-            ("--backend-api", route.api.map(|api| api.label().into())),
-            ("--backend-api-key-env", route.api_key_env.clone()),
-            ("--backend-api-key-file", route.api_key_file.clone()),
-            ("--backend-serving", route.serving.and_then(said)),
-            ("--backend-host", route.host.clone()),
-            (
-                "--backend-coexist",
-                route.coexist.map(|coexist| coexist.to_string()),
-            ),
-            (
-                "--backend-ram-gib",
-                route.ram_gib.map(|gib| gib.to_string()),
-            ),
-            ("--backend-card", route.card.clone()),
-        ]
-        .into_iter()
-        .filter_map(|(flag, value)| Some([flag.to_string(), value?]))
-        .flatten()
-        .collect()
-    }
 }
 
 /// Which posture axes the `--backend-*` flag group owns for THIS invocation.
@@ -812,6 +762,22 @@ pub struct HeadlessPromptArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Run one shepherd check behind this newt's fence, for a program that
+    /// embeds newt and has none. Prints the result as one JSON line.
+    #[command(hide = true)]
+    MemberCheck {
+        /// Only say whether this computer can fence a member.
+        #[arg(long)]
+        probe: bool,
+        /// The step's worktree.
+        #[arg(long, required_unless_present = "probe")]
+        cwd: Option<PathBuf>,
+        /// End the command after this long.
+        #[arg(long, default_value_t = 2700)]
+        deadline_secs: u64,
+        #[arg(last = true, required_unless_present = "probe")]
+        command: Option<String>,
+    },
     /// Standalone TUI coder.
     Code {
         /// Optional working path.
@@ -1940,6 +1906,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 crate::shepherd_host::WorktreeHost::new(dir)
                     .ok()
                     .map(|host| {
+                        let host = host.with_flock(crate::shepherd_host::flock_launcher);
                         std::sync::Arc::new(host.with_default_check(check))
                             as newt_tui::ShepherdHost
                     })
@@ -2166,6 +2133,16 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             std::process::exit(code);
         }
         Command::Identity { cmd } => identity_cmd::run(cli.config.as_deref(), cmd),
+        Command::MemberCheck {
+            probe: _,
+            cwd: Some(cwd),
+            deadline_secs,
+            command: Some(command),
+        } => {
+            let deadline = std::time::Duration::from_secs(deadline_secs);
+            crate::shepherd_host::member_check(&cwd, &command, deadline).await
+        }
+        Command::MemberCheck { .. } => crate::shepherd_host::probe(),
         Command::Init => newt_tui::run_init(newt_tui::color_supported()),
         Command::Setup {
             target,
@@ -2724,12 +2701,12 @@ mod tests {
                 ..session
             },
         ] {
-            let argv = BackendArgs::route_argv(&route);
+            let argv = crate::shepherd_host::route_argv(&route);
             let cli = Cli::try_parse_from(std::iter::once("newt".to_string()).chain(argv.clone()))
                 .unwrap();
             assert_eq!(cli.backend.to_override(), route, "{argv:?}");
         }
-        assert!(BackendArgs::route_argv(&BackendOverride::default()).is_empty());
+        assert!(crate::shepherd_host::route_argv(&BackendOverride::default()).is_empty());
     }
 
     #[test]

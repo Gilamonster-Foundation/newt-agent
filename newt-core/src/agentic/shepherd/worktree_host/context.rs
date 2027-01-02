@@ -2,7 +2,7 @@
 //! alongside ordinary supervision so projection cannot block work or delay
 //! cancellation. The event trace, written separately, carries the expected
 //! content ID. Missing, damaged or incomplete records remain unavailable.
-use newt_core::agentic::context_history::{ContextHistory, MAX_MEMBER_PACKET};
+use crate::agentic::context_history::{ContextHistory, MAX_MEMBER_PACKET};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::task::JoinSet;
 
