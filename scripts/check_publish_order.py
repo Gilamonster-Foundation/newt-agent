@@ -22,7 +22,7 @@ PUBLISH_JOBS = (
     "publish-pypi",
     "publish-pypi-sdist",
 )
-ACCEPTANCE = ("setup-acceptance", "mcp-import-acceptance")
+ACCEPTANCE = ("setup-acceptance", "mcp-import-acceptance", "dock-drive-acceptance")
 RELEASE_GATES = (
     *ACCEPTANCE,
     "build-binaries",

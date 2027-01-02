@@ -201,7 +201,7 @@ class PrePushTests(unittest.TestCase):
             manifest = self.root / name / "Cargo.toml"
             manifest.write_text(manifest.read_text().replace('path = ', 'version = "=0.1.0", path = '))
             self.git("add", "--", str(manifest.relative_to(self.root)))
-        gates = "[setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]"
+        gates = "[setup-acceptance, mcp-import-acceptance, dock-drive-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]"
         crates_gates = gates[:-1] + ", crates-io-preflight]"  # #3163: source uploads wait for one more
         hold = "    if: needs.crates-io-preflight.outputs.source_release == 'true'\n"
         workflow = (
@@ -211,7 +211,7 @@ class PrePushTests(unittest.TestCase):
             " | python3 scripts/check_publish_order.py --crates-io -\n"
             + "".join(f"  {job}:\n    needs: {gates}\n" for job in ("build-npm", "publish-npm-meta", "publish-pypi"))
             + f"  publish-pypi-sdist:\n    needs: {crates_gates}\n{hold}"
-            + "".join(f"  {job}:\n    needs: [setup-acceptance, mcp-import-acceptance]\n" for job in ("github-release", "sbom-attest"))
+            + "".join(f"  {job}:\n    needs: [setup-acceptance, mcp-import-acceptance, dock-drive-acceptance]\n" for job in ("github-release", "sbom-attest"))
             + f"  publish-crates:\n    needs: {crates_gates}\n{hold}    strategy:\n      matrix:\n        crate: [crate-a, crate-b]\n"
         )
         return base, self.commit(".github/workflows/release.yml", workflow), workflow

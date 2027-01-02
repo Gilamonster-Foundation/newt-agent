@@ -14,13 +14,14 @@ on:
     # Sundays 05:30 UTC — alongside the other weekly real-resource tiers.
     - cron: "30 5 * * 0"
   workflow_dispatch: {}
+  # release.yml calls this as its `dock-drive-acceptance` tier (#4032), on
+  # every release/** push and every v* tag. A tag is therefore not a
+  # trigger here: it would start a second run in the same group.
+  workflow_call: {}
   # Also run when the harness itself changes, so a harness edit is validated;
   # feature-code changes rely on the weekly run + an on-demand dispatch.
   push:
     branches: [main, "release/**"]
-    # GitHub does not apply a path filter to a tag push: every v* tag runs
-    # this, as every tag did before the branch filter was added.
-    tags: ["v*"]
     paths:
       - "newt-web/tests/drive/**"
       - ".github/workflows/newt-web-drive.yml"
@@ -33,7 +34,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: newt-web-drive-${{ github.ref }}
+  # `github.workflow` is the caller's name when release.yml calls this, so
+  # a called run and a push run on one ref do not cancel each other.
+  group: newt-web-drive-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
