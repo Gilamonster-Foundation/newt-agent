@@ -59,8 +59,10 @@ pub(crate) fn run(
     let body = line.trim_start().trim_start_matches('/');
     let mut words = body.split_whitespace().skip(1);
     let sub = words.next();
-    if sub == Some("shepherd") {
-        return vec![super::settings::shepherding_command(&format!("/{body}"))].into();
+    // One parser decides what the shepherd toggle is, short form included.
+    let typed = format!("/{body}");
+    if super::settings::parse_shepherding(&typed).is_some() {
+        return vec![super::settings::shepherding_command(&typed)].into();
     }
     if sub == Some("triage") {
         let triage: Vec<String> = words.map(str::to_owned).collect();
@@ -125,7 +127,7 @@ pub(crate) fn run(
         },
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
-            "usage: /flock · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
+            "usage: /flock · /flock on|off · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
                 .into(),
         ]
         .into(),
@@ -412,6 +414,30 @@ mod tests {
         assert!(!new_lines[0].contains("C-a"));
         newt_core::process_env::remove_var("NEWT_PREFIX_KEY");
         crate::prefix::invalidate();
+    }
+
+    /// `/flock on` and `/flock off` are the short form of the shepherd
+    /// toggle. Like it, they need no flock and refuse a stray argument.
+    #[test]
+    fn on_and_off_are_the_short_shepherd_toggle() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        let said = run("/flock on", None).lines;
+        assert!(said[0].contains("shepherding"), "{said:?}");
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("on")
+        );
+        let refused = run("/flock off now", None).lines;
+        assert!(refused[0].starts_with("usage:"), "{refused:?}");
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("on")
+        );
+        run("/flock OFF", None);
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("off")
+        );
     }
 
     #[test]

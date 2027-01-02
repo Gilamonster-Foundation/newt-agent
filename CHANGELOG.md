@@ -13,6 +13,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 
 ### Added
 
+- `/flock on` and `/flock off` turn shepherding on and off. They are short
+  for `/flock shepherd on` and `/flock shepherd off`.
 - `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
   can be built without agent-bridle by turning off their default `confine`
   feature. newt's own programs are unchanged (#4018).
