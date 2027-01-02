@@ -223,10 +223,9 @@ async fn responses_context_exceeded_bounds_consecutive_retries() {
     overflow_scenario("responses", false).await;
 }
 
-/// #4000: a refusal that names no window and no numbers lowers the working
-/// budget, but it must NOT pin the hard ceiling. The next `get_context_remaining`
-/// self-read must still report the ceiling declared by `num_ctx`.
-async fn numberless_refusal_scenario(wire: &'static str, expected_requests: usize) {
+/// The run behind the numberless-refusal tests: one refusal that names
+/// nothing, then accepted rounds. Returns every request body in order.
+async fn numberless_refusal_requests(wire: &'static str, expected_requests: usize) -> Vec<Value> {
     let _settings = default_loop_settings();
     let server = MockServer::start().await;
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -286,6 +285,14 @@ async fn numberless_refusal_scenario(wire: &'static str, expected_requests: usiz
     assert!(result.is_ok(), "{wire}: {result:?}");
     let requests = requests.lock().unwrap();
     assert!(requests.len() >= expected_requests, "{wire}: {requests:#?}");
+    requests.clone()
+}
+
+/// #4000: a refusal that names no window and no numbers lowers the working
+/// budget, but it must NOT pin the hard ceiling. The next `get_context_remaining`
+/// self-read must still report the ceiling declared by `num_ctx`.
+async fn numberless_refusal_scenario(wire: &'static str, expected_requests: usize) {
+    let requests = numberless_refusal_requests(wire, expected_requests).await;
     // Request 3 carries the tool result of `get_context_remaining` from round 2.
     let third = &requests[2];
     let messages = third["messages"].as_array().expect("messages array");
@@ -349,4 +356,37 @@ async fn ollama_numberless_refusal_does_not_pin_the_ceiling() {
 #[tokio::test]
 async fn anthropic_numberless_refusal_does_not_pin_the_ceiling() {
     numberless_refusal_scenario("anthropic", 3).await;
+}
+
+/// #4010: the Responses self-read reports the budget the loop enforces, so it
+/// shows the lowered working budget after a refusal that names nothing. The
+/// refusal must still not pin it: each accepted round reports more room, and
+/// never more than the ceiling declared by `num_ctx`.
+#[tokio::test]
+async fn responses_numberless_refusal_does_not_pin_the_budget() {
+    let requests = numberless_refusal_requests("responses", 4).await;
+    // Requests 3 and 4 each end with the self-read of the round before.
+    let reported = |request: &Value| -> usize {
+        let report = request["input"]
+            .as_array()
+            .expect("input array")
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .filter_map(|item| item["output"].as_str())
+            .rfind(|output| output.starts_with("Context budget:"))
+            .unwrap_or_else(|| panic!("no Context budget result in {request:#?}"));
+        report
+            .split("input ceiling of ~")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|token| token.parse().ok())
+            .unwrap_or_else(|| panic!("no number after 'input ceiling of ~' in: {report}"))
+    };
+    let (first, second) = (reported(&requests[2]), reported(&requests[3]));
+    assert!(
+        first < second,
+        "an accepted round must report more room after the refusal: {first} then {second}"
+    );
+    // 80% of the declared 2,097,152 window.
+    assert!(second <= 1_677_721, "{second}");
 }

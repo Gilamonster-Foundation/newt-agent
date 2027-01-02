@@ -851,12 +851,15 @@ pub(super) fn emit_context_window_400(
 ///   learned ceiling is the retained state.
 /// * `soft_send_budget` (the cached cap composed with the ceiling) and
 ///   `learned_hard_ceiling` are kept as SEPARATE fields — they diverge at
-///   construction and only collapse after a cw-400 (fail-closed; see
-///   [`Self::recover_from_cw400`]).
+///   construction and only collapse after a cw-400 that names a limit
+///   (fail-closed; see [`Self::recover_from_cw400`]). A refusal that names
+///   nothing lowers the soft budget alone
+///   ([`Self::recover_from_inferred_refusal`], #4010).
 /// * `max_ok_input` and the authoritative flag are construction inputs consumed
 ///   into `soft_send_budget` / `preflight_budget`; the Responses path has no
 ///   accepted-side ceiling raise (deferred, `mod.rs` ~6253), so neither is
-///   retained as a field.
+///   retained as a field. [`Self::accepted`] raises the soft budget only, and
+///   only back toward what it was before an unnamed refusal.
 pub(super) struct ResponsesBudgetState {
     /// Configured context window, echoed by `get_context_remaining`.
     num_ctx: Option<u32>,
@@ -885,6 +888,9 @@ pub(super) struct ResponsesBudgetState {
     /// today it is consumed only by `preflight_budget`; a future proactive-
     /// compaction consumer (deferred, `mod.rs` ~6253) reads it directly.
     mid_loop_trim_tokens: Option<usize>,
+    /// #4010: the soft budget from before a refusal that named nothing, while
+    /// accepted rounds are stepping back toward it.
+    inferred: InferredRefusal,
 }
 
 impl ResponsesBudgetState {
@@ -921,6 +927,7 @@ impl ResponsesBudgetState {
             soft_send_budget,
             preflight_budget,
             mid_loop_trim_tokens,
+            inferred: InferredRefusal::default(),
         }
     }
 
@@ -1013,8 +1020,40 @@ impl ResponsesBudgetState {
             .map_or(recovered_budget, |ceiling| recovered_budget.min(ceiling));
         self.soft_send_budget = Some(new_budget);
         self.learned_hard_ceiling = Some(new_budget);
+        // The limit is the ceiling now: nothing steps back past it.
+        self.inferred.named();
         self.preflight_budget =
             authoritative_request_budget(self.soft_send_budget, true, self.mid_loop_trim_tokens);
+    }
+
+    /// #4010: lower the working budget after a refusal that named no window
+    /// and no numbers. `recovered_budget` is a guess derived from the refused
+    /// request, so the learned ceiling stays where it is and
+    /// [`Self::accepted`] steps the soft budget back toward its value from
+    /// before. Preflight follows the soft budget, as does the self-read.
+    pub(super) fn recover_from_inferred_refusal(&mut self, recovered_budget: usize) {
+        self.inferred.refused(self.soft_send_budget);
+        self.soft_send_budget = Some(
+            self.learned_hard_ceiling
+                .map_or(recovered_budget, |ceiling| recovered_budget.min(ceiling)),
+        );
+        self.preflight_budget =
+            authoritative_request_budget(self.soft_send_budget, true, self.mid_loop_trim_tokens);
+    }
+
+    /// #4010: a round was accepted. After an unnamed refusal this steps the
+    /// soft budget a quarter of the way back toward what it was, never past
+    /// it. Otherwise it changes nothing.
+    pub(super) fn accepted(&mut self) {
+        let stepped = self.inferred.accepted(self.soft_send_budget);
+        if stepped != self.soft_send_budget {
+            self.soft_send_budget = stepped;
+            self.preflight_budget = authoritative_request_budget(
+                self.soft_send_budget,
+                true,
+                self.mid_loop_trim_tokens,
+            );
+        }
     }
 
     /// The compaction target for the cw-400 recovery's `compress` call: the
