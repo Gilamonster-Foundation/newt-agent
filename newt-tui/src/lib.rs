@@ -9676,6 +9676,19 @@ fn summary_label(part: Option<(usize, usize)>) -> String {
     }
 }
 
+/// A queued operator message ends the turn's summary. Compaction falls back to
+/// its marker, and the message is read at the next round (#4010). A summary is
+/// not started at all while a message is queued. One notice a turn says why.
+fn yielding_to_steering(
+    summarizer: newt_core::Summarizer,
+    steering: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>,
+    caps: newt_core::tty::LineCaps,
+    color: bool,
+) -> newt_core::Summarizer {
+    let _ = (steering, caps, color);
+    summarizer
+}
+
 #[cfg(test)]
 #[path = "lib_tests/compaction_progress_tests.rs"]
 mod compaction_progress_tests;

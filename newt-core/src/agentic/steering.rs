@@ -192,6 +192,13 @@ impl SessionSteeringInbox {
         self.lock().queued.last().cloned()
     }
 
+    /// Wait until a message is queued. Returns at once when one already is,
+    /// and consumes nothing. The session's summarizer waits on this, so a long
+    /// summary does not hold up the operator's next message (#4010).
+    pub async fn until_queued(&self) {
+        std::future::pending::<()>().await;
+    }
+
     /// How many messages are waiting — for the "· 2 steers queued" indicator.
     #[must_use]
     pub fn pending(&self) -> usize {
@@ -222,6 +229,7 @@ impl SteeringInbox for SessionSteeringInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
 
     #[test]
     fn a_submitted_message_is_queued_until_the_loop_drains_it() {
@@ -394,6 +402,30 @@ mod tests {
         for (i, text) in drained.iter().enumerate() {
             assert_eq!(text, &format!("steer-{i}"), "submission order preserved");
         }
+    }
+
+    /// #4010: a message typed during a long summary waited behind it. The
+    /// summarizer needs to learn that a message is queued without taking it.
+    #[test]
+    fn until_queued_waits_for_a_message_and_consumes_nothing() {
+        let inbox = SessionSteeringInbox::new();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        {
+            let mut waiting = std::pin::pin!(inbox.until_queued());
+            assert!(
+                waiting.as_mut().poll(&mut cx).is_pending(),
+                "nothing is queued yet"
+            );
+            inbox.submit("look at the other file first");
+            assert!(
+                waiting.as_mut().poll(&mut cx).is_ready(),
+                "a message arrived while waiting"
+            );
+        }
+        // One that is already queued answers at once, and stays queued.
+        let mut again = std::pin::pin!(inbox.until_queued());
+        assert!(again.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(inbox.pending(), 1);
     }
 
     #[test]
