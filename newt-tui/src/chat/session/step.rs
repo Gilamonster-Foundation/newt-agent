@@ -54,6 +54,29 @@ impl Session<'_> {
         else {
             return Ok(());
         };
+        self.ask_about_plan(entry, &plan)
+    }
+
+    pub(super) fn print_plan(&self, plan: &newt_core::PlanSnapshot) {
+        let cols = crossterm::terminal::size()
+            .map(|(c, _)| c as usize)
+            .unwrap_or(80)
+            .max(20);
+        let _ = newt_core::agentic::write_plan_checklist(
+            &mut std::io::stdout(),
+            plan,
+            cols,
+            self.env.workspace,
+            self.ui.color,
+        );
+    }
+
+    /// Show `plan` and ask about it at the top of the next step.
+    pub(super) fn ask_about_plan(
+        &mut self,
+        entry: newt_core::agentic::PlanEntry,
+        plan: &newt_core::PlanSnapshot,
+    ) -> anyhow::Result<()> {
         // A posture or a revoked grant may have narrowed this since the plan
         // was first asked about, so it is worked out as a new turn would.
         let recalled = self.permissions.permission_state.recalled_caveats(
@@ -65,22 +88,17 @@ impl Session<'_> {
             self.context.active_persona.as_ref(),
         );
         // Prompts may have passed since the steps were last on screen.
-        let cols = crossterm::terminal::size()
-            .map(|(c, _)| c as usize)
-            .unwrap_or(80)
-            .max(20);
-        let _ = newt_core::agentic::write_plan_checklist(
-            &mut std::io::stdout(),
-            &plan,
-            cols,
-            self.env.workspace,
-            self.ui.color,
-        );
+        self.print_plan(plan);
         self.plans.pending_reapproval = Some(AwaitingApproval { entry, caveats });
         Ok(())
     }
 
     fn step(&mut self) -> anyhow::Result<Step> {
+        // Noted here, where every way of changing the mode has taken effect.
+        if self.preferences.active_operating_mode != OperatingMode::Plan {
+            self.preferences.mode_before_plan =
+                super::plan_commands::mode_to_return_to(self.preferences.active_operating_mode);
+        }
         #[cfg(feature = "mesh")]
         if self
             .tools

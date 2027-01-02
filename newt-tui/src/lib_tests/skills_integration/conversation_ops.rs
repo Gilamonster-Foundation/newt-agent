@@ -33,41 +33,6 @@ fn conversation_commands_parse_expected_actions() {
 
 // -- /recall (Step 17.4, #246) ------------------------------------------
 
-/// **`/tree` and `/plan` retire under the same per-subcommand rule** (#2009
-/// PR12).
-///
-/// `/roadmap` reads AND mutates, so retiring its two aliases wholesale would
-/// either break `/tree` on a pipe (§3.3 protects reads) or let `/plan done`
-/// mutate through a shim that is supposed to be dying. The door is decided per
-/// subcommand, exactly as `/conversation`'s was.
-#[test]
-fn the_roadmap_read_subcommands_are_the_ones_a_retired_door_may_serve() {
-    use super::roadmap_subcommand_reads as reads;
-
-    // Reads: `/tree` and a bare `/plan` land here, and they keep working.
-    assert!(reads(""), "bare /roadmap renders");
-    assert!(reads("show"));
-    assert!(reads("tree"), "the word /tree retired into");
-    assert!(reads("show 3"), "an argument does not make it a write");
-    assert!(reads("list"));
-
-    // Mutators: reachable through `/roadmap`, never through a retired door.
-    for sub in [
-        "new x",
-        "use 3",
-        "add task x",
-        "next",
-        "bind",
-        "done",
-        "drive",
-        "import p",
-    ] {
-        assert!(!reads(sub), "`{sub}` mutates");
-    }
-    // `export` writes a file, so it is not a read for this purpose either.
-    assert!(!reads("export json"));
-}
-
 /// `tree` is a REAL subcommand, not just a pointer.
 ///
 /// The retirement message names `/roadmap tree`, and a pointer to something

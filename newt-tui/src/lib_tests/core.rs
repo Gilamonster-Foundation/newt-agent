@@ -1422,7 +1422,8 @@ fn command_help_covers_every_listed_command_and_folds_aliases() {
     assert_eq!(command_help_page("restart"), command_help_page("new"));
     assert_eq!(command_help_page("emacs"), command_help_page("vi"));
     assert_eq!(command_help_page("quit"), command_help_page("exit"));
-    assert_eq!(command_help_page("plan"), command_help_page("roadmap"));
+    // #4068: the session's plan and the saved roadmaps are two things.
+    assert_ne!(command_help_page("plan"), command_help_page("roadmap"));
     assert_eq!(command_help_page("allow"), command_help_page("permissions"));
     assert!(help_lines().iter().any(|l| l.contains("/status")));
     assert!(help_lines().iter().any(|l| l.contains("/allow")));

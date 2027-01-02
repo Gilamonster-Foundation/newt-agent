@@ -69,7 +69,10 @@ pub(crate) struct ApprovedCheckout {
 }
 
 impl ApprovedCheckout {
-    pub(crate) fn scoped_review(&self) -> Option<newt_core::PlanSnapshot> {
+    /// The plan with the checks members will run, and which open steps the
+    /// main session does. Those come from the plan as written: a default
+    /// check filled in below must not change who owns a step.
+    pub(crate) fn scoped_review(&self) -> Option<(newt_core::PlanSnapshot, Vec<usize>)> {
         let steps = self.scoped.as_ref()?;
         let mut view = self.plan.as_ref().clone();
         let (_, main) = split_open_steps(&view);
@@ -80,7 +83,7 @@ impl ApprovedCheckout {
         for ((_, shown), member) in open.zip(steps) {
             shown.verify.clone_from(&member.verify);
         }
-        Some(view)
+        Some((view, main))
     }
 }
 

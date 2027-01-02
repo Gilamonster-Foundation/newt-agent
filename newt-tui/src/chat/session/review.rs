@@ -68,9 +68,8 @@ macro_rules! ask_plan_approval {
         };
         // A plan approved for this session loses its file list with the
         // approval, so the turn that implements it is not told of one.
-        let unlimited = matches!(route, PlanApprovalRoute::ThisSession)
-            .then(|| without_file_limit(ledger_now))
-            .flatten();
+        // A flock that can't start may end in the same question.
+        let unlimited = without_file_limit(ledger_now);
         // Resolve the selected checkout first. The approval window and the
         // transcript must show the same commands, including its defaults.
         let checkout = if let PlanApprovalRoute::Flock(seated) = &route {

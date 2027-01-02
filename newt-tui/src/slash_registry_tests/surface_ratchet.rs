@@ -249,10 +249,18 @@ use super::*;
 ///
 /// Two aliases return to the settings row, so the command count holds.
 /// `/edit-mode` stays retired.
+///
+/// # 35/46 → 36/47: `/plan` holds the session's own plan (#4068)
+///
+/// A new command under an old name, and the operator asked for it: a plan the
+/// model could neither finish nor drop left the session with no way out.
+/// `/plan` was an alias of `/roadmap`, which holds the saved trees. These are
+/// three controls over the plan now in progress, they never ask the model, and
+/// no setting or roadmap subcommand can stand in for them.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 35,
+        slash_commands().count() <= 36,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
@@ -267,7 +275,7 @@ fn the_registered_surface_only_shrinks() {
         Surface::Retired(_)
     ));
     assert!(
-        slash_tokens().len() <= 46,
+        slash_tokens().len() <= 47,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

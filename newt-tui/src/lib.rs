@@ -56,7 +56,7 @@ mod roadmap_cmds;
 // The test-only names are imported by `lib_tests/skills_integration.rs`
 // directly, so no re-export here is dead in a non-test build. Named, not a glob.
 pub(crate) use roadmap_cmds::{
-    autocapture_commit_after_turn, git_head_short, handle_roadmap_command, roadmap_subcommand_reads,
+    autocapture_commit_after_turn, git_head_short, handle_roadmap_command,
 };
 mod persona_route;
 mod preference_pins;

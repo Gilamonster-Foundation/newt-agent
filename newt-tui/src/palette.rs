@@ -1325,6 +1325,22 @@ mod tests {
         }
     }
 
+    /// #4068: live, `/plan run` and Enter completed to `/plan`, whose
+    /// description named the other two, and showed the plan instead.
+    #[test]
+    fn each_plan_command_completes_to_itself() {
+        for command in ["/plan", "/plan run", "/plan clear"] {
+            let mut s = PaletteState::from_corpus();
+            for end in 1..=command.len() {
+                s.on_buffer_change(&command[..end - 1], &command[..end]);
+            }
+            assert_eq!(
+                palette_step(&mut s, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                PaletteStep::CompleteTo(command.to_string()),
+            );
+        }
+    }
+
     /// Review finding 4 (#1674): the event-loop interception contracts, unit-
     /// tested through the pure `palette_step` seam the loop dispatches on.
     #[test]

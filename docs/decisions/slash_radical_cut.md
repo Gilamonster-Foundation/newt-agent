@@ -45,7 +45,7 @@ Everything else is a section, a field, or a deep link. Sixteen verbs pass. Sixty
 | `/compress` (`/compact`) | the context-wedged rescue, wanted exactly mid-turn when the modal is barred |
 | `/remember` | deterministic verbatim capture without spending an inference turn; free prose tail, works on a pipe |
 | `/dock` | security kill-switch — emergencies do not navigate menus, and it must work headless on a wedged box |
-| `/roadmap` | plan-loop performer (next/done/drive) rendering work-product; absorbs `/tree`, `/plan` |
+| `/roadmap` | plan-loop performer (next/done/drive) rendering work-product; absorbs `/tree` (and `/plan` until #4068) |
 | `/nav <verb> <args>` | 13 deterministic zero-inference code queries + `/search` + `/retrieval` under one prefix — **OPERATOR-CALL** (§6 Q1) |
 | `/spill` | mid-run inspection of truncated tool output — charter-barred content viewer — **OPERATOR-CALL** (§6 Q4) |
 | `/cd` | shell reflex; registered into the registry for the first time |
@@ -114,7 +114,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/permissions` | Section `/settings permissions` (posture field + audit + grants + decision reopen) | posture Journal (Missing −1); audit None_; grants/reopen parked SectionAction rows | PR10 |
 | `/rename` (`/name`) | **VERB** — Q5 answered *conversation metadata* (see §7 Q5); the free-text carve-out was ported anyway and generalized to `Text` fields | parked Missing → event journal, with the conversation ops | PR5 (answered) |
 | `/resume` | **VERB** — absorbs `/recall` + `/conversation` | run-state; parked | PR6 grows it |
-| `/roadmap` | **VERB** — absorbs `/tree`, `/plan` | parked Missing → event journal | PR12 |
+| `/roadmap` | **VERB** — absorbs `/tree` (and `/plan` until #4068) | parked Missing → event journal | PR12 |
 | `/spill` | **VERB** (OPERATOR-CALL Q4); its `detail` knob leaves for Context | views None_; `reset` parked Missing | PR7 splits knob |
 | `/tab` | **VERB** (OPERATOR-CALL Q3) | parked Missing (view state) | survives |
 | `/transcript` | **VERB** | None_ | — |
@@ -131,7 +131,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/mode` | Native | Journal; Missing −1 | PR4 |
 | `/nudge` | Native (landed) | Journal (landed) | done |
 | `/persona` | **VERB** — it PERFORMS (criterion 1): `chat.rs:5500` rotates the conversation id, then resets memory, the system prompt, the artifact store, the preference pin and the backend route. A CRUD panel is its own later slice | parked Missing → event journal | corrected in PR5 |
-| `/plan` | Retired → `/roadmap` (old Absorb row quoted in place) | never writes; redirect says "(nothing changed)" | PR12 |
+| `/plan` | **VERB** again since #4068: shows, runs or clears the session's own plan. PR12 had retired it → `/roadmap` | never writes a setting | PR12, #4068 |
 | `/posture` | Native (Permissions) | Journal; Missing −1 | PR10 |
 | `/prompt` | Native (Text); **quoted-template parsing preserved in the deep link**; rich edit via the panel field editor, never `InteractionView` | Journal; Missing −1 | PR5 |
 | `/retrieval` | Retired → `/nav retrieval` — mis-registration fixed (only live handler is the nav ledger); old Absorb row quoted in place | None_ | PR11 |

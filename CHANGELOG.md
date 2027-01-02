@@ -35,6 +35,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   it, doctor names the smallest window that fits and exits with an error
   (#3716).
 
+- `/plan` shows the plan the session is working on and what it waits for.
+  `/plan run` asks for approval again, and `/plan clear` drops the plan, even
+  when the model is stuck. `/plan` used to be another name for `/roadmap` (#4068).
+
 ### Fixed
 
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
@@ -78,6 +82,15 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   or off asks again about the waiting plan, with its finished steps kept. The
   planner can ask to remove a plan's file list, and the operator decides. If the
   flock finished steps in a commit of its own, the question names it (#4062).
+
+- Under `/mode plan`, a plan you said no to is asked about again when the
+  planner submits it unchanged. It used to say it was ready for approval and ask
+  nothing.
+- A flock plan can end with a step that reports to the operator. The main
+  session does that step, and it needs no check. The approval question now names
+  every step the main session does outside the plan's file list. If the flock still can't start
+  after the planner corrected the plan once, newt asks whether to do the work in
+  this session, and no longer repeats the refusal (#4067).
 
 - On the Responses backend, a request refused as too large, with no window
   named in the error, no longer lowers the context ceiling for the rest of the
