@@ -438,6 +438,39 @@ mod tests {
         assert!((cost.unwrap() - 2.0).abs() < 0.0001);
     }
 
+    /// The table knew only Claude 3, so a session on a current Claude model
+    /// showed "cost unknown". Each cost is a million tokens in and a million out.
+    #[test]
+    fn current_claude_models_have_a_price() {
+        let cfg = PricingConfig::default();
+        let million = usage(1_000_000, 1_000_000);
+        for (model, usd) in [
+            ("claude-fable-5-2", 48.0),
+            ("claude-fable-5-1", 60.0),
+            ("claude-fable-5", 60.0),
+            ("claude-opus-5-6", 24.0),
+            ("claude-opus-5-5", 24.0),
+            ("claude-opus-5", 30.0),
+            ("claude-opus-4-8", 30.0),
+            ("claude-sonnet-5-6", 12.0),
+            ("claude-sonnet-5", 12.0),
+            ("claude-sonnet-4-6", 18.0),
+            ("claude-haiku-5-5", 0.6),
+            ("claude-haiku-4-5", 6.0),
+        ] {
+            let cost = cfg.estimate_cost(model, false, Some(&million));
+            assert!(
+                cost.is_some_and(|cost| (cost - usd).abs() < 1e-6),
+                "{model}: {cost:?}, expected {usd}"
+            );
+        }
+        // A model the table does not list stays unknown. It never takes a
+        // neighbour's price.
+        for model in ["claude-opus-9", "claude-fable-5-3"] {
+            assert_eq!(cfg.estimate_cost(model, false, Some(&million)), None);
+        }
+    }
+
     #[test]
     fn claude_models_have_rates() {
         let cfg = PricingConfig::default();
