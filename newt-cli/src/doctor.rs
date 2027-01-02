@@ -108,6 +108,14 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     if let Some(warning) = crate::input_window::configured_warning(&config) {
         println!("  {warning}");
     }
+    // #3716: a window under the request floor can start no task. Say so here
+    // and fail the check at the end, after everything else has been reported.
+    let mut under_floor = false;
+    if let Some((floor, window, pct)) = crate::input_window::floor(&config, ".").await {
+        let (line, under) = crate::input_window::floor_line(floor, window, pct);
+        println!("  {line}");
+        under_floor = under;
+    }
 
     println!("\nConfigured backends:");
     for entry in config.backends() {
@@ -312,6 +320,11 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
         }
     }
 
+    if under_floor {
+        anyhow::bail!(
+            "the configured context window is under the request floor (see the finding above)"
+        );
+    }
     Ok(())
 }
 

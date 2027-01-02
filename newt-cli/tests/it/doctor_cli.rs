@@ -654,10 +654,20 @@ endpoint = "{}"
         server.uri()
     );
     let config = write_config(&text);
+    // #3716: a 4096 window is under the request floor. Doctor names the
+    // window that is needed and fails. A roomy window passes.
     doctor(&config, &home)
         .assert()
+        .failure()
+        .stdout(predicate::str::contains("num_ctx = 4096"))
+        .stdout(predicate::str::contains("is under the request floor"))
+        .stdout(predicate::str::contains("Set num_ctx to at least"))
+        .stderr(predicate::str::contains("under the request floor"));
+    let roomy = write_config(&text.replace("num_ctx = 4096", "num_ctx = 131072"));
+    doctor(&roomy, &home)
+        .assert()
         .success()
-        .stdout(predicate::str::contains("num_ctx = 4096"));
+        .stdout(predicate::str::contains("Request floor:"));
     common::newt_at(home.path())
         .env("NEWT_NO_MODEL_PULL", "1")
         .args([
