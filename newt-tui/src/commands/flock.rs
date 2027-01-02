@@ -14,8 +14,7 @@ pub(crate) fn names_flock(body: &str) -> bool {
 
 /// Whether a slash body is exactly `/flock tui` (#4083).
 pub(crate) fn names_tui(body: &str) -> bool {
-    let _ = body;
-    false
+    body.split_whitespace().eq(["flock", "tui"])
 }
 
 /// What a row of the `/flock tui` menu does.
@@ -36,8 +35,19 @@ pub(crate) fn tui_menu(
     coder: &str,
     reviewer: &str,
 ) -> newt_interaction::InteractionDefinition {
-    let _ = (shepherding, coder, reviewer);
-    newt_core::interaction_form::menu("flock", "Esc closes", &[])
+    use newt_core::config::ShepherdSetting;
+    let other = match shepherding {
+        ShepherdSetting::On => ShepherdSetting::Off,
+        ShepherdSetting::Off => ShepherdSetting::On,
+    };
+    let toggle = format!("shepherding — currently {shepherding}, choose to turn it {other}");
+    let coder = format!("coder seat — currently {coder}");
+    let reviewer = format!("reviewer seat — currently {reviewer}");
+    newt_core::interaction_form::menu(
+        "flock",
+        "Esc closes",
+        &[("1", &toggle), ("2", &coder), ("3", &reviewer)],
+    )
 }
 
 /// The row a `/flock tui` answer names, given what shepherding is now.
@@ -46,8 +56,17 @@ pub(crate) fn tui_row(
     choice: &str,
     shepherding: newt_core::config::ShepherdSetting,
 ) -> Option<TuiRow> {
-    let _ = (choice, shepherding);
-    None
+    use crate::settings_form::Field;
+    use newt_core::config::ShepherdSetting;
+    match choice {
+        "1" => Some(TuiRow::Shepherding(match shepherding {
+            ShepherdSetting::On => ShepherdSetting::Off,
+            ShepherdSetting::Off => ShepherdSetting::On,
+        })),
+        "2" => Some(TuiRow::Seat(Field::ShepherdCoder)),
+        "3" => Some(TuiRow::Seat(Field::ShepherdReviewer)),
+        _ => None,
+    }
 }
 
 /// What every `/flock` answer says about getting in and out, using the
@@ -101,6 +120,15 @@ pub(crate) fn run(
     let typed = format!("/{body}");
     if super::settings::parse_shepherding(&typed).is_some() {
         return vec![super::settings::shepherding_command(&typed)].into();
+    }
+    // #4083: the menu is the chat loop's. Reached here, no menu can open.
+    if sub == Some("tui") {
+        return vec![
+            "/flock tui needs a terminal. The typed forms are /flock on|off, \
+             /settings shepherd-coder and /settings shepherd-reviewer."
+                .into(),
+        ]
+        .into();
     }
     if sub == Some("triage") {
         let triage: Vec<String> = words.map(str::to_owned).collect();
@@ -165,7 +193,7 @@ pub(crate) fn run(
         },
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
-            "usage: /flock · /flock on|off · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
+            "usage: /flock · /flock on|off · /flock tui · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
                 .into(),
         ]
         .into(),

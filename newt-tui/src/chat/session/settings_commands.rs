@@ -310,6 +310,37 @@ impl Session<'_> {
             println!();
             return Ok(Some(Step::Prompt));
         }
+        // #4083: `/flock tui` is one menu over `/flock on|off` and the two
+        // seat pickers. It comes back after each change and closes on Esc.
+        #[cfg(feature = "rich-tui")]
+        if crate::commands::flock::names_tui(command.body)
+            && std::io::IsTerminal::is_terminal(&std::io::stdout())
+        {
+            use crate::commands::flock::{tui_menu, tui_row, TuiRow};
+            use crate::settings_form::Field;
+            loop {
+                let shepherding = crate::settings_form::shepherding();
+                let menu = tui_menu(
+                    shepherding,
+                    &Field::ShepherdCoder.current(),
+                    &Field::ShepherdReviewer.current(),
+                );
+                let row = crate::settings_form::ask_choice(self.ui.ask_surface, &menu)
+                    .and_then(|choice| tui_row(&choice, shepherding));
+                match row {
+                    Some(TuiRow::Shepherding(to)) => print_newt(
+                        &crate::settings_form::set_shepherding(to, "/flock tui"),
+                        self.ui.color,
+                        self.ui.verbose,
+                    ),
+                    Some(TuiRow::Seat(field)) => manage_seat!(field),
+                    None => break,
+                }
+            }
+            self.ui.surface.save_history();
+            println!();
+            return Ok(Some(Step::Prompt));
+        }
         #[cfg(feature = "rich-tui")]
         if panel_tokens.as_slice() == ["settings"]
             && std::io::IsTerminal::is_terminal(&std::io::stdout())

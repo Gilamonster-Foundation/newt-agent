@@ -161,7 +161,9 @@ impl Session<'_> {
             };
         // #3569: durable sub-agents, and `/flock shepherd` (what
         // `/shepherding` was).
-        if crate::commands::flock::names_flock(command.body) {
+        if crate::commands::flock::names_flock(command.body)
+            && !crate::commands::flock::names_tui(command.body)
+        {
             let capture = || {
                 let route =
                     crate::shepherd_run::follow_route(&self.env.cfg, &self.backend.choice, false)?;
