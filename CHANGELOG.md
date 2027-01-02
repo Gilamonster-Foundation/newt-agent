@@ -50,6 +50,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   (#4010).
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
   unless your layout has its own label. The model is told that name too.
+- A session on a current Claude model shows its cost instead of
+  `cost unknown`. The built-in price table knew only Claude 3.
 - Prompts, tool errors, help, settings and review notes call the agent by the
   name set with `NEWT_BRAND_NAME` instead of "newt" (#4039). Sessions saved under
   another name still open, and text that names a `newt` command is unchanged.
