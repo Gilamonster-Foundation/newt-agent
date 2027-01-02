@@ -1120,7 +1120,12 @@ struct SystemShapeResponder;
 impl Respond for SystemShapeResponder {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let body = body_json(req);
-        let system = body["system"].as_str().unwrap_or_default();
+        // #4098: the loop sends `system` as one block with a cache mark.
+        let marked = body["system"][0]["cache_control"]["type"] == "ephemeral";
+        let system = body["system"][0]["text"]
+            .as_str()
+            .filter(|_| marked)
+            .unwrap_or_default();
         let messages = body["messages"].as_array().cloned().unwrap_or_default();
         let no_system_roles = !messages.iter().any(|m| m["role"] == "system");
         let first_is_user = messages.first().is_some_and(|m| m["role"] == "user");

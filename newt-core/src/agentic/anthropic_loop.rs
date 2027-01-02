@@ -1190,7 +1190,7 @@ pub(crate) async fn anthropic_chat_complete_with_prompt_and_artifacts(
             );
 
             let use_tools = tools_supported && !tools_anthropic.is_empty();
-            let body = anthropic_wire::build_messages_body(
+            let mut body = anthropic_wire::build_messages_body(
                 model,
                 output_recovery
                     .allowance(Some(max_tokens))
@@ -1200,6 +1200,7 @@ pub(crate) async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 use_tools.then_some(tools_anthropic.as_slice()),
                 streaming_enabled,
             );
+            anthropic_wire::mark_cache_breakpoints(&mut body);
             // #2937: capture per-round final body after tools gate.
             if let Some(sink) = report_sink {
                 // Annotate active card before the join loses the message boundary.
