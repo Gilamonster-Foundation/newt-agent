@@ -41,6 +41,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 
 ### Fixed
 
+- Starting a chat with a context window under the request floor prints one
+  warning that names the `num_ctx` that is needed (#3716).
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
   unless your layout has its own label. The model is told that name too.
 - Prompts, tool errors, help, settings and review notes call the agent by the
