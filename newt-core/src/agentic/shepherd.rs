@@ -255,11 +255,85 @@ fn inspection_step(task: &str) -> bool {
     };
     // A compound instruction opts in by wording only when *each* action is
     // investigative. “Inspect the failure and correct it” stays an edit.
-    lower
-        .replace(" and ", "+")
-        .replace(" then ", "+")
+    every_clause(&lower, inspection)
+}
+
+/// Whether each action of a compound, lowercase instruction is `kind`.
+fn every_clause(lower: &str, kind: impl Fn(&str) -> bool) -> bool {
+    let joined = lower.replace(" and ", "+").replace(" then ", "+");
+    // ", and " leaves an empty clause between its two separators.
+    let mut clauses = joined
         .split(['+', ';', ','])
-        .all(|clause| inspection(clause.trim()))
+        .map(str::trim)
+        .filter(|clause| !clause.is_empty())
+        .peekable();
+    clauses.peek().is_some() && clauses.all(kind)
+}
+
+/// Whether a step asks for a check and for no edit. Only its command can
+/// judge it: with none, a coder that rightly changes nothing is sent back.
+fn check_only_step(task: &str) -> bool {
+    every_clause(&task.to_ascii_lowercase(), |clause| {
+        let words: Vec<_> = clause
+            .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        matches!(
+            words.first(),
+            Some(&("run" | "rerun" | "re-run" | "verify" | "confirm" | "cargo"))
+        ) && !words.contains(&"--fix")
+            && words.iter().any(|word| {
+                matches!(
+                    *word,
+                    "test" | "tests" | "check" | "checks" | "clippy" | "lint" | "pass" | "passes"
+                )
+            })
+    })
+}
+
+/// The number of the first step that is done because its check passed, with
+/// no commit. The check ran in one checkout and says nothing about another.
+#[must_use]
+pub fn passed_check_step(plan: &PlanSnapshot) -> Option<usize> {
+    let passed = |step: &crate::agentic::Step| {
+        step.status == StepStatus::Done
+            && step
+                .result
+                .as_deref()
+                .is_some_and(|result| !result.starts_with(FINDINGS_PREFIX))
+    };
+    plan.steps.iter().position(passed).map(|index| index + 1)
+}
+
+/// Refuse, before any member starts, a step that only runs a check and has
+/// neither a command nor a repository default to run.
+///
+/// # Errors
+/// Names the step and what the planner should add.
+pub fn require_check_commands(
+    plan: &PlanSnapshot,
+    coder: &RoleProfile,
+    default: Option<&str>,
+) -> Result<(), String> {
+    let given = |command: Option<&str>| command.is_some_and(|c| !c.trim().is_empty());
+    if given(default) && coder.runs_gate(PostGate::Acceptance) {
+        return Ok(());
+    }
+    let missing = plan.steps.iter().position(|step| {
+        step.status != StepStatus::Done
+            && step.role.is_none()
+            && !given(step.verify.as_deref())
+            && !main_session_step(step)
+            && !expects_findings(&step.description, None, coder)
+            && check_only_step(&step.description)
+    });
+    missing.map_or(Ok(()), |index| {
+        Err(format!(
+            "Step {} only runs a check, so it needs that command in verify. The harness runs \
+             it, and the step passes with no change. Use update_plan to add it.",
+            index + 1
+        ))
+    })
 }
 
 /// Which member steps will deliver a reviewed report at approval. Use the same

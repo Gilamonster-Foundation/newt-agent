@@ -346,6 +346,7 @@ impl Session<'_> {
                         .set_stopped_run(Some(crate::shepherd_run::Stopped {
                             tip: end.tip,
                             checkout: Some((host.root(), anchor)),
+                            corrected: false,
                         }));
                     self.plans.pending_plan_turn = Some(PendingPlanTurn {
                         text,

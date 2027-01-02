@@ -55,6 +55,14 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 - Under `--ambient`, the two lines an interactive Bash prints when it has no
   terminal no longer appear in the live output of a running command. They were
   already left out of the result (#3997).
+- After a flock run stops with nothing landed, a corrected plan can move to
+  another repository. newt used to look for the stopped run's commit there and
+  refuse every correction. If steps did land, the message says how to continue
+  that run or leave it. Changing a plan's `cwd` also drops the old `base_ref`.
+- A flock step that only runs a check, such as "Run cargo test", is sent back
+  for its command before any member starts. Without one, three coders were
+  turned down for changing nothing.
+- The planner also gets one turn to correct a plan refused after a stopped run.
 - On the Responses backend, a request refused as too large, with no window
   named in the error, no longer lowers the context ceiling for the rest of the
   turn. The working budget drops and each accepted request raises it again.

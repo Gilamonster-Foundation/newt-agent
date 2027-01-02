@@ -37,6 +37,10 @@ fn roster() -> Arc<Roster> {
 struct Host {
     /// A plan can bind a different checkout with its own default command.
     bound: Option<Arc<Self>>,
+    /// The checkout at `widget`, with a history of its own.
+    nested: Option<Arc<Self>>,
+    /// Where this host is; empty for `/ws`.
+    at: &'static str,
     default: Mutex<Option<&'static str>>,
     checks: Mutex<Vec<String>>,
     hang: bool,
@@ -59,7 +63,7 @@ struct Host {
 #[async_trait]
 impl MemberHost for Host {
     fn root(&self) -> String {
-        "/ws".to_string()
+        if self.at.is_empty() { "/ws" } else { self.at }.to_string()
     }
     fn open(&self, base_ref: &str) -> Result<String, String> {
         self.opened.lock().unwrap().push(base_ref.to_string());
@@ -157,6 +161,19 @@ impl MemberHost for Host {
         _: &str,
         _: &Caveats,
     ) -> Result<(Arc<dyn MemberHost>, String), String> {
+        if let Some(nested) = &self.nested {
+            let (host, head) = match plan.cwd.as_deref() {
+                Some("widget") => (nested.clone(), "widget"),
+                _ => (self.clone(), "outer"),
+            };
+            return match plan.base_ref.as_deref() {
+                Some(other) if other != head => Err(format!(
+                    "The selected revision {other:?} is unavailable in this checkout. \
+                     Fetch the requested revision and set update_plan base_ref to its full commit ID."
+                )),
+                _ => Ok((host, head.to_owned())),
+            };
+        }
         Ok((
             self.bound.clone().unwrap_or(self),
             plan.base_ref
@@ -527,6 +544,7 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
     let stopped = Stopped {
         checkout: Some((host.root(), "original".into())),
         tip: Some("c0".into()),
+        ..Stopped::default()
     };
     let approved = checkout_for_approval(
         host.clone(),
@@ -547,6 +565,158 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
 
     assert_eq!(*host.opened.lock().unwrap(), ["adopted-head"]);
     assert!(!ended.notice.contains("on top of"), "{}", ended.notice);
+}
+
+/// A folder of checkouts: `/ws` at `outer`, and `/ws/widget` at `widget`.
+/// Neither holds the other's commit.
+fn two_checkouts() -> Arc<dyn MemberHost> {
+    Arc::new(Host {
+        nested: Some(Arc::new(Host {
+            at: "/ws/widget",
+            ..Host::default()
+        })),
+        ..Host::default()
+    })
+}
+
+fn resume(
+    host: Arc<dyn MemberHost>,
+    plan: &PlanSnapshot,
+    stopped: &Stopped,
+) -> Result<ApprovedCheckout, String> {
+    checkout_for_approval(
+        host.clone(),
+        std::path::Path::new(&host.root()),
+        plan,
+        &newt_core::TurnPromptContext::ephemeral_operator("conv", "test it", "test it"),
+        &Caveats::top(),
+        Some(stopped),
+        &Roles::bundled().coder,
+    )
+}
+
+/// A run that landed nothing used to hold the corrected plan to its own
+/// checkout: the old repository's commit was looked up in the new one, and
+/// no `base_ref` the planner sent could get past the check.
+#[test]
+fn a_stopped_run_that_landed_nothing_lets_the_plan_choose_another_repository() {
+    let host = two_checkouts();
+    let stopped = Stopped {
+        checkout: Some(("/ws".into(), "outer".into())),
+        ..Stopped::default()
+    };
+    let mut plan = ledger(&[("Trim a.rs", StepStatus::Active)]).snapshot();
+
+    // The same plan keeps the commit that was approved.
+    let same = resume(host.clone(), &plan, &stopped).unwrap();
+    assert_eq!((&*same.host.root(), &*same.start), ("/ws", "outer"));
+
+    plan.cwd = Some("widget".into());
+    for base_ref in [None, Some("widget".to_owned())] {
+        plan.base_ref = base_ref;
+        let moved = resume(host.clone(), &plan, &stopped).unwrap();
+        assert_eq!(moved.host.root(), "/ws/widget");
+        assert_eq!((&*moved.anchor, &*moved.start), ("widget", "widget"));
+    }
+}
+
+/// The fixture's `widget` stands for the stopped run's repository here: a
+/// plan that names no checkout must not fall back to the session's own.
+#[test]
+fn a_plan_that_names_no_checkout_stays_with_the_stopped_run() {
+    let host = two_checkouts();
+    let stopped = Stopped {
+        checkout: Some(("widget".into(), "widget".into())),
+        ..Stopped::default()
+    };
+    let mut plan = ledger(&[("Trim a.rs", StepStatus::Active)]).snapshot();
+    // `outer` resolves only in the session's directory.
+    plan.base_ref = Some("outer".into());
+    assert!(resume(host, &plan, &stopped).is_err());
+}
+
+/// A check that passed in one repository was shown as done in the next.
+#[test]
+fn a_check_that_passed_elsewhere_is_not_carried_to_another_repository() {
+    let host = two_checkouts();
+    let stopped = Stopped {
+        checkout: Some(("/ws".into(), "outer".into())),
+        ..Stopped::default()
+    };
+    let mut plan = ledger(&[
+        ("Run the tests", StepStatus::Done),
+        ("Trim a.rs", StepStatus::Active),
+    ])
+    .snapshot();
+    plan.steps[0].result = Some("nothing to change; its check passes".into());
+    assert!(resume(host.clone(), &plan, &stopped).is_ok());
+    plan.cwd = Some("widget".into());
+    let Err(why) = resume(host.clone(), &plan, &stopped) else {
+        panic!("a check was carried to another repository");
+    };
+    assert!(
+        why.contains("Step 1") && why.contains("/ws/widget"),
+        "{why}"
+    );
+    // What a step found can still be read there.
+    plan.steps[0].result = Some("Findings: the parser is in a.rs".into());
+    assert!(resume(host, &plan, &stopped).is_ok());
+}
+
+/// Landed steps are on a branch of the stopped run's repository. A plan for
+/// another one would leave them behind, so it is refused with a way out.
+#[test]
+fn a_stopped_run_that_landed_work_keeps_its_repository_and_says_how_to_leave_it() {
+    let host = two_checkouts();
+    let stopped = Stopped {
+        checkout: Some(("/ws".into(), "outer".into())),
+        tip: Some("landed".into()),
+        ..Stopped::default()
+    };
+    let mut plan = ledger(&[("Trim a.rs", StepStatus::Active)]).snapshot();
+    plan.cwd = Some("widget".into());
+    let Err(why) = resume(host.clone(), &plan, &stopped) else {
+        panic!("the landed steps were left behind");
+    };
+    assert!(why.contains("/ws @ outer"), "{why}");
+    assert!(why.contains("/new"), "{why}");
+    assert!(!why.contains("Fetch the requested revision"), "{why}");
+    // What it asks for is accepted.
+    plan.cwd = None;
+    plan.base_ref = Some("outer".into());
+    let resumed = resume(host, &plan, &stopped).unwrap();
+    assert_eq!((&*resumed.anchor, &*resumed.start), ("outer", "landed"));
+}
+
+/// Live, "Run cargo test ..." with no command spent three coders, each sent
+/// back because it changed nothing. The plan is corrected before any starts.
+#[test]
+fn a_step_that_only_runs_a_check_needs_its_command_before_members_start() {
+    let run = "Run cargo test for the display module to verify green";
+    let mut plan = ledger(&[("Read", StepStatus::Done), (run, StepStatus::Active)]).snapshot();
+    let start = |plan: &PlanSnapshot, default| {
+        let host = Arc::new(Host {
+            default: Mutex::new(default),
+            ..Host::default()
+        });
+        checkout_for_approval(
+            host,
+            std::path::Path::new("/ws"),
+            plan,
+            &newt_core::TurnPromptContext::ephemeral_operator("conv", "test", "test"),
+            &Caveats::top(),
+            None,
+            &Roles::bundled().coder,
+        )
+    };
+    let Err(why) = start(&plan, None) else {
+        panic!("a check with no command was offered to members");
+    };
+    assert!(why.contains("Step 2") && why.contains("verify"), "{why}");
+    // The repository's own check settles it, and so does the step's.
+    assert!(start(&plan, Some("just check")).is_ok());
+    plan.steps[1].verify = Some("cargo test --lib display".into());
+    assert!(start(&plan, None).is_ok());
 }
 
 #[test]

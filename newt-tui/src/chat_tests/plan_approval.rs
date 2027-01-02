@@ -1249,6 +1249,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_flock_until_real_ap
     let stopped = crate::shepherd_run::Stopped {
         checkout: Some(("/ws".into(), "approved-anchor".into())),
         tip: Some("landed".into()),
+        ..Default::default()
     };
     states.set_stopped_run(Some(stopped.clone()));
     let mut gate = ScriptedGate::new([]);
@@ -1342,6 +1343,7 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
     let stopped = crate::shepherd_run::Stopped {
         checkout: Some(("/ws".into(), "approved-anchor".into())),
         tip: Some("landed".into()),
+        ..Default::default()
     };
     states.set_stopped_run(Some(stopped.clone()));
     let mut gate = ScriptedGate::new([HumanQuestionOutcome::Cancelled]);
@@ -1463,6 +1465,33 @@ fn repaired_seats_still_need_a_resolved_checkout_before_flock_approval() {
         parent.active().root_prompt_id()
     );
     assert!(turn.text.contains("the PR head is not available locally"));
+}
+
+/// A stopped run already filled the slot that remembered the correction, so
+/// a plan refused after a stop left the session idle with no turn queued.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn a_plan_refused_after_a_stopped_run_is_corrected_once() {
+    let states = ConversationModeStates::default();
+    let parent = objective("test the display");
+    presented_plan(&states, &parent, "# test it");
+    let checkout = Some(("/ws".to_string(), "outer".to_string()));
+    states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+        checkout: checkout.clone(),
+        ..Default::default()
+    }));
+    for corrected in [true, false] {
+        let (effects, start) = finish_plan_approval(
+            Some(&mut ScriptedGate::new([])),
+            awaiting_flock(&states, &parent),
+            repair_approval_route([answer("1"), answer("3")], true),
+            || Err("Step 2 needs a verify command.".into()),
+            || panic!("nothing was approved"),
+        );
+        assert!(start.is_none());
+        assert_eq!(effects.queued.is_some(), corrected);
+        assert_eq!(states.stopped_run().unwrap().checkout, checkout);
+    }
 }
 
 /// #3834. The approval window used to hide the repository default behind
