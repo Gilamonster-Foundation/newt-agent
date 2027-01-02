@@ -29,11 +29,12 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   members and each step's checks (gilamonster-agent#138).
 - `/flock shepherd on` says when the session has no way to run members (#4040).
 - A program that embeds newt can show its own version with `NEWT_BRAND_VERSION`.
-
 - `newt doctor` reports the request floor: what the system prompt and the tool
   schemas need before any task text. When the configured `num_ctx` is under
   it, doctor names the smallest window that fits and exits with an error
   (#3716).
+- `/flock on` and `/flock off` turn shepherding on and off. They are short
+  for `/flock shepherd on` and `/flock shepherd off`.
 
 ### Fixed
 
@@ -42,9 +43,6 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 - Prompts, tool errors, help, settings and review notes call the agent by the
   name set with `NEWT_BRAND_NAME` instead of "newt" (#4039). Sessions saved under
   another name still open, and text that names a `newt` command is unchanged.
-
-### Fixed
-
 - The preview of a file being written counts every line it hides, and its marker
   opens the whole file with F4 or `/spill open`. It used to say "1 line hidden"
   and offer no way to see it.
@@ -54,11 +52,9 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   configuration (#3939).
 - newt no longer warns about a summarizer that names its own `endpoint` in
   `summarizer.toml`. It still warns when the summary shares the session's server.
-
 - Under `--ambient`, the two lines an interactive Bash prints when it has no
   terminal no longer appear in the live output of a running command. They were
   already left out of the result (#3997).
-
 - On the Responses backend, a request refused as too large, with no window
   named in the error, no longer lowers the context ceiling for the rest of the
   turn. The working budget drops and each accepted request raises it again.

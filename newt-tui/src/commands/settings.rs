@@ -288,8 +288,15 @@ pub(crate) fn parse_shepherding(
 ) -> Option<Result<Option<newt_core::config::ShepherdSetting>, String>> {
     use newt_core::config::ShepherdSetting;
     let body = line.trim_start().strip_prefix('/')?.trim_start_matches('/');
-    let mut words = body.split_whitespace();
-    (words.next()? == "flock" && words.next() == Some("shepherd")).then(|| {
+    let mut words = body.split_whitespace().peekable();
+    if words.next()? != "flock" {
+        return None;
+    }
+    // `/flock on` and `/flock off` are the short form of `/flock shepherd on|off`.
+    let short = words
+        .peek()
+        .is_some_and(|w| w.eq_ignore_ascii_case("on") || w.eq_ignore_ascii_case("off"));
+    (short || words.next() == Some("shepherd")).then(|| {
         let args: Vec<String> = words.map(str::to_ascii_lowercase).collect();
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [] => Ok(None),

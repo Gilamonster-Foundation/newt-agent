@@ -59,8 +59,10 @@ pub(crate) fn run(
     let body = line.trim_start().trim_start_matches('/');
     let mut words = body.split_whitespace().skip(1);
     let sub = words.next();
-    if sub == Some("shepherd") {
-        return vec![super::settings::shepherding_command(&format!("/{body}"))].into();
+    // One parser decides what the shepherd toggle is, short form included.
+    let typed = format!("/{body}");
+    if super::settings::parse_shepherding(&typed).is_some() {
+        return vec![super::settings::shepherding_command(&typed)].into();
     }
     if sub == Some("triage") {
         let triage: Vec<String> = words.map(str::to_owned).collect();
@@ -125,7 +127,7 @@ pub(crate) fn run(
         },
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
-            "usage: /flock · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
+            "usage: /flock · /flock on|off · /flock new [name] · /flock stop <name> · /flock review <name> · /flock triage help · /flock shepherd [on|off]"
                 .into(),
         ]
         .into(),
