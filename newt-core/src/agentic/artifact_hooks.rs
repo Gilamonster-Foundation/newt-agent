@@ -441,6 +441,7 @@ fn bounded_plan(plan: &PlanSnapshot) -> PlanSnapshot {
         base_ref: None,
         target: plan.target.clone(),
         target_paths: plan.target_paths.clone(),
+        lift_target_paths: plan.lift_target_paths,
         steps: plan
             .steps
             .iter()
@@ -1321,6 +1322,7 @@ mod tests {
             base_ref: None,
             target: None,
             target_paths: None,
+            lift_target_paths: false,
             steps: (0..(MAX_STEPS + 5))
                 .map(|index| Step {
                     role: None,

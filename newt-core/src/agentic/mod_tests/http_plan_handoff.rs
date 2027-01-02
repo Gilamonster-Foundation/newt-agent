@@ -8,6 +8,7 @@ async fn pending_plan_final_answer_nudges_before_handoff() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,
@@ -69,6 +70,7 @@ async fn findings_summary_with_stale_plan_nudges_update_plan_then_continues() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,
@@ -170,6 +172,7 @@ async fn completed_plan_final_answer_is_accepted() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![Step {
             role: None,
             result: None,
@@ -197,6 +200,7 @@ async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,
@@ -265,6 +269,7 @@ async fn run_empty_reply_with_open_plan(
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![Step {
             role: None,
             result: None,

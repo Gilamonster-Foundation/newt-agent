@@ -197,6 +197,7 @@ pub(super) struct Plans {
     pub(super) last_member_host: Option<crate::ShepherdHost>,
     pub(super) pending_shepherd: Option<crate::shepherd_run::ShepherdStart>,
     pub(super) pending_reapproval: Option<AwaitingApproval>,
+    pub(super) waiting_plan: Option<WaitingPlan>,
     pub(super) repeated_failures: newt_core::loop_watch::RepeatedFailureWatch,
 }
 

@@ -320,6 +320,7 @@ fn escalated_narration_nudge_names_attempt_cap_and_active_step() {
         base_ref: None,
         target: None,
         target_paths: None,
+        lift_target_paths: false,
         steps: vec![
             Step {
                 role: None,

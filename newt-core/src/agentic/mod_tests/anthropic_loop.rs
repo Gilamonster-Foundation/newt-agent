@@ -2656,6 +2656,7 @@ async fn an_empty_reply_with_an_open_plan_is_nudged_once() {
             base_ref: None,
             target: None,
             target_paths: None,
+            lift_target_paths: false,
             steps: vec![Step {
                 role: None,
                 result: None,

@@ -171,6 +171,7 @@ impl Plans {
             last_member_host,
             pending_shepherd,
             pending_reapproval,
+            waiting_plan: None,
             repeated_failures,
         }
     }
