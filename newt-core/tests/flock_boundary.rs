@@ -28,7 +28,7 @@ fn shepherd_uses_only_the_shared_flock_runner_and_host_helpers() {
         },
         &mut |path, code, _| {
             let relative = path.strip_prefix(&root).unwrap();
-            saw_host |= relative.ends_with("newt-cli/src/shepherd_host.rs");
+            saw_host |= relative.ends_with("newt-core/src/agentic/shepherd/worktree_host.rs");
             saw_runner |= relative.ends_with("newt-core/src/agentic/shepherd.rs");
             if code
                 .split(|ch: char| !ch.is_alphanumeric() && ch != '_')

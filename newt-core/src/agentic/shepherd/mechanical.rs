@@ -187,6 +187,10 @@ fn exact(task: &str) -> Option<Move> {
     })
 }
 
+/// Whether this build can carry a move out. A host that can't leaves the step
+/// to a coder.
+pub const CAN_MOVE: bool = cfg!(all(feature = "ast", feature = "confine"));
+
 /// Carry `mv` out on the files of the checkout at `dir`. Returns the new
 /// file's path, relative to `dir`, or `None` when the step named no source
 /// file and no file declares any of its items: it was not such a move.

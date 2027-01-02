@@ -1,10 +1,10 @@
 //! Pin a plan's selected repository and base before the operator approves it.
 use std::path::{Path, PathBuf};
 
-use newt_core::{git_hardening, git_staging, Caveats};
+use crate::{git_hardening, git_staging, Caveats};
 use newt_policy::caveats::permits_path;
 
-use crate::flock_workspace::git;
+use crate::agentic::shepherd::flock_workspace::git;
 
 pub(super) fn plan_checkout(
     launch: &Path,
@@ -45,7 +45,7 @@ pub(super) fn plan_checkout(
         }
         Ok((repo, common))
     };
-    let mut pulls = crate::flock_workspace::github_refs(prompt);
+    let mut pulls = crate::agentic::shepherd::flock_workspace::github_refs(prompt);
     pulls.retain(|(_, _, kind, _)| kind == "pull");
     pulls.sort();
     pulls.dedup();
@@ -114,7 +114,7 @@ pub(super) fn plan_checkout(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::flock_workspace::WorktreeWorkspace;
+    use crate::agentic::shepherd::flock_workspace::WorktreeWorkspace;
 
     /// Grounds the shepherd's mocked placement against independent repositories
     /// with distinct commits, plus a local PR ref behind the nested checkout.
@@ -143,7 +143,7 @@ mod tests {
         let pr_head = git(&child, &["rev-parse", "HEAD"]).unwrap();
         git(&child, &["update-ref", "refs/pull/17/head", &pr_head]).unwrap();
         git(&child, &["commit", "--allow-empty", "-qm", "later"]).unwrap();
-        let access = newt_core::Scope::only([outer.to_string_lossy().into_owned()]);
+        let access = crate::Scope::only([outer.to_string_lossy().into_owned()]);
         let grants = Caveats {
             fs_read: access.clone(),
             fs_write: access,
@@ -158,7 +158,7 @@ mod tests {
         let member =
             WorktreeWorkspace::create(dunce::simplified(&repo), "placement", &base).unwrap();
         assert_eq!(git(member.path(), &["rev-parse", "HEAD"]).unwrap(), pr_head);
-        let session = newt_core::worktree_adoption::WorktreeSession::default();
+        let session = crate::worktree_adoption::WorktreeSession::default();
         session.record_shepherd_worktree(member.path(), "task", &repo);
         assert_eq!(
             session.task_root(&outer).unwrap().as_deref(),
@@ -179,7 +179,7 @@ mod tests {
             (subdir, pr_head.clone())
         );
         let denied = Caveats {
-            fs_write: newt_core::Scope::none(),
+            fs_write: crate::Scope::none(),
             ..grants.clone()
         };
         assert!(

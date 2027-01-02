@@ -1,8 +1,8 @@
 //! A PR describes the committed range, including work from a resumed run.
 
-use crate::flock_workspace::git;
-use newt_core::agentic::shepherd::Check;
-use newt_core::worktree_adoption::ShepherdDraft;
+use crate::agentic::shepherd::flock_workspace::git;
+use crate::agentic::shepherd::Check;
+use crate::worktree_adoption::ShepherdDraft;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -17,7 +17,7 @@ pub(super) fn draft(
     branch: &str,
     checks: &LandingChecks,
 ) -> anyhow::Result<ShepherdDraft> {
-    let base = newt_core::git_hardening::origin_default_branch_name(repo)
+    let base = crate::git_hardening::origin_default_branch_name(repo)
         .ok_or_else(|| anyhow::anyhow!("origin has no recorded default branch"))?;
     let oid = git(
         repo,

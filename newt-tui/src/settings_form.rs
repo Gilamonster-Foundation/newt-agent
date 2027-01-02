@@ -1682,6 +1682,24 @@ pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
     newt_core::config::shepherd_setting(&cfg)
 }
 
+/// Whether the session has nothing to run members with (#4040).
+static NO_MEMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called once, when a session starts.
+pub(crate) fn session_runs_members(able: bool) {
+    NO_MEMBERS.store(!able, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn shepherding_receipt(to: newt_core::config::ShepherdSetting, no_members: bool) -> String {
+    let receipt = format!("shepherding → {to}");
+    if no_members && to != newt_core::config::ShepherdSetting::Off {
+        return format!(
+            "{receipt}, but this session can't run members, so it will implement plans itself"
+        );
+    }
+    receipt
+}
+
 /// `/flock shepherd on|off` (#3370) and the `/psyche` panel's toggle: the session
 /// override the next plan approval reads, recorded like any other setting.
 pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting, via: &str) -> String {
@@ -1697,7 +1715,8 @@ pub(crate) fn record_shepherding(
 ) -> Result<(String, Option<SettingChange>), String> {
     recorded_values("shepherding", from.as_str().into(), via, || {
         newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, to.as_str());
-        Ok((format!("shepherding → {to}"), to.as_str().into()))
+        let no_members = NO_MEMBERS.load(std::sync::atomic::Ordering::Relaxed);
+        Ok((shepherding_receipt(to, no_members), to.as_str().into()))
     })
 }
 
@@ -1956,6 +1975,16 @@ pub(crate) fn ask_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4040: with nothing to run members, "on" alone would promise too much.
+    #[test]
+    fn turning_shepherding_on_says_when_the_session_cannot_run_members() {
+        use newt_core::config::ShepherdSetting::{Off, On};
+        assert_eq!(shepherding_receipt(On, false), "shepherding → on");
+        assert_eq!(shepherding_receipt(Off, true), "shepherding → off");
+        let told = shepherding_receipt(On, true);
+        assert!(told.contains("can't run members"), "{told}");
+    }
 
     /// Every test that reaches [`apply_and_record`] holds this. It serializes
     /// the process-global dials AND turns the receipt journal off, so a unit

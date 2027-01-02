@@ -1039,4 +1039,129 @@ mod tests {
         let activity = &roster.rows()[0].activity;
         assert!(activity.contains("could not deliver"), "{activity}");
     }
+
+    fn a_member() -> (std::sync::Arc<newt_core::agentic::roster::Roster>, Member) {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("coder", None, "a step");
+        (roster, member)
+    }
+
+    fn heard(tail: &[&str]) -> crate::shepherd_host::Heard {
+        let mut heard = crate::shepherd_host::Heard::default();
+        heard.tail = tail.iter().map(|line| (*line).to_string()).collect();
+        heard
+    }
+
+    #[test]
+    fn a_stopped_durable_member_ends_as_stopped_not_failed() {
+        let (roster, member) = a_member();
+        finish(member, Some("stopped by the operator"), None, &heard(&[]));
+        let row = &roster.rows()[0];
+        assert_eq!(row.outcome, "stopped");
+        assert_eq!(row.state, newt_core::agentic::roster::MemberState::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_member_that_exits_by_itself_reports_its_exit_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let status = std::process::ExitStatus::from_raw(9);
+        finish(member, None, Some(status), &heard(&[]));
+        assert!(
+            roster.rows()[0].outcome.contains("signal: 9"),
+            "{}",
+            roster.rows()[0].outcome
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_member_killed_after_an_old_warning_names_the_kill_not_the_warning() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let said = heard(&["warning: deprecated flag"]);
+        finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(9)),
+            &said,
+        );
+        let outcome = &roster.rows()[0].outcome;
+        assert!(!outcome.contains("warning"), "{outcome}");
+        assert!(outcome.contains("signal: 9"), "{outcome}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_members_failure_line_is_bounded() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let said = heard(&[&"e".repeat(20_000)]);
+        finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(1 << 8)),
+            &said,
+        );
+        assert!(
+            roster.rows()[0].outcome.chars().count() <= 300,
+            "outcome is {} chars",
+            roster.rows()[0].outcome.chars().count()
+        );
+        for event in roster.drain_events() {
+            assert!(
+                event.line(roster.now()).chars().count() <= 400,
+                "event line too long: {}",
+                event.line(roster.now())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_members_exit_line_is_redacted_and_falls_back_when_silent() {
+        use std::os::unix::process::ExitStatusExt;
+        // Exit 1 with a diagnostic line: the endpoint is redacted.
+        let (roster, member) = a_member();
+        let said = heard(&["error: http://10.0.0.1:8080/v1 refused"]);
+        finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(1 << 8)),
+            &said,
+        );
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "exit status: 1: error: [endpoint omitted] refused"
+        );
+
+        // No status, nothing heard: a plain fallback.
+        let (roster, member) = a_member();
+        finish(member, None, None, &heard(&[]));
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: the process exited"
+        );
+
+        // No status, only blank lines: the same fallback.
+        let (roster, member) = a_member();
+        let said = heard(&["  "]);
+        finish(member, None, None, &said);
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: the process exited"
+        );
+    }
+
+    #[test]
+    fn a_durable_member_with_no_exit_status_reports_its_last_line() {
+        let (roster, member) = a_member();
+        finish(member, None, None, &heard(&["error: backend refused"]));
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: error: backend refused"
+        );
+    }
 }

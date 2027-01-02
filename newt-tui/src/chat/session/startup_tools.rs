@@ -13,6 +13,7 @@ impl Launch<'_> {
     ) -> Members {
         #[cfg(all(unix, feature = "rich-tui"))]
         surface.set_agents(crate::session_view::SessionMembers::new(roster.clone()));
+        crate::settings_form::session_runs_members(shepherd_host.is_some());
         // #3569: durable sub-agents, where the host can confine one.
         let flock = shepherd_host
             .as_ref()

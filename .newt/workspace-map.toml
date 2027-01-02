@@ -21,7 +21,7 @@ entry = "newt-tui/src/lib.rs"
 [[crate]]
 name = "newt-cli"
 purpose = "the `newt` binary: clap surface, doctor, flock plans, dgx expert commands"
-paths = ["newt-cli/src/lib.rs", "newt-cli/src/doctor.rs", "newt-cli/src/dgx.rs", "newt-cli/src/flock_plan.rs", "newt-cli/src/flock_plan/dispatch.rs", "newt-cli/src/flock_workspace.rs"]
+paths = ["newt-cli/src/lib.rs", "newt-cli/src/doctor.rs", "newt-cli/src/dgx.rs", "newt-cli/src/flock_plan.rs", "newt-cli/src/flock_plan/dispatch.rs"]
 entry = "newt-cli/src/main.rs"
 
 [[crate]]
