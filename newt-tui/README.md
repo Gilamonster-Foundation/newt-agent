@@ -354,9 +354,9 @@ These choices apply to chat. [CLI plans](../docs/guide/flock.md) always
 use shepherd when executed.
 
 Use `/flock shepherd on` before asking for edits limited to a list of files.
-Even a single step with a file list needs an available flock. Otherwise Newt
-stays in plan mode and starts no work. Turn shepherd on and review the plan
-again.
+Only a flock can enforce the list, even for a single step. Without one, Newt
+asks whether to work in this session without the limit, in every mode. Where
+nobody can answer, it stays in plan mode and starts no work.
 
 With shepherd on, a coder and a reviewer handle approved file assignments and
 multi-step plans. The planner stays read-only. With `/flock shepherd off` (the
@@ -414,8 +414,10 @@ seat to its configured value. The durable form is
 with its backend: a seat never takes one from the session and the other from
 its setting, because the session can move to a backend that does not serve the
 seat's model. A backend the config does not define, or a model named with no
-backend, is refused when you set it, and members are not offered while a seat
-names one. At interactive plan approval, the rich TUI opens the flock
+backend, is refused when you set it with `/settings`. If the configuration
+names a model with no backend, that seat follows the session in chat, and the
+plan approval says so. Members are not offered while a seat names an undefined
+backend. At interactive plan approval, the rich TUI opens the flock
 configuration menu when a seat cannot start. Each seat opens the same
 backend and model picker used by `/settings`. The menu shows errors for each
 affected seat and any shared flock error. Edits apply to this session. After

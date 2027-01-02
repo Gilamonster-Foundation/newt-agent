@@ -61,6 +61,11 @@ macro_rules! ask_plan_approval {
             }
             None => PlanApprovalRoute::ThisSession,
         };
+        // A plan approved for this session loses its file list with the
+        // approval, so the turn that implements it is not told of one.
+        let unlimited = matches!(route, PlanApprovalRoute::ThisSession)
+            .then(|| without_file_limit(ledger_now))
+            .flatten();
         // Resolve the selected checkout first. The approval window and the
         // transcript must show the same commands, including its defaults.
         let checkout = if let PlanApprovalRoute::Flock(seated) = &route {
@@ -100,6 +105,12 @@ macro_rules! ask_plan_approval {
                     $session.ui.color,
                     $session.ui.verbose,
                 );
+                for line in crate::shepherd_run::unused_seat_models(
+                    &$session.env.cfg,
+                    &$session.backend.choice,
+                ) {
+                    print_newt(&line, $session.ui.color, $session.ui.verbose);
+                }
                 for (seat, route) in [("coder", &routes.coder), ("reviewer", &routes.reviewer)] {
                     let backend = route.name.as_deref().unwrap_or("cli");
                     let model = route.model.as_deref().unwrap_or("backend default model");
@@ -140,7 +151,10 @@ macro_rules! ask_plan_approval {
                     exit_guidance: &newt_core::agentic::exit_plan_mode_result(
                         newt_core::initiative::effective_initiative(),
                     ),
-                    ledger_plan,
+                    ledger_plan: unlimited
+                        .as_ref()
+                        .and_then(|(_, block)| block.as_deref())
+                        .or(ledger_plan),
                 },
                 file_limited: ledger_now.target_paths.is_some(),
                 auto_approve: $session.preferences.active_operating_mode == OperatingMode::FullAuto,
@@ -161,6 +175,9 @@ macro_rules! ask_plan_approval {
                 .drafting
                 .store(false, std::sync::atomic::Ordering::Release);
             ($session.ui.signal)(crate::cockpit::session::Signal::ApprovedPlan(mount));
+        }
+        if let Some((plan, _)) = unlimited.filter(|_| effects.file_limit_lifted) {
+            newt_core::StepLedger::restore($session.stores.step_ledger, &plan);
         }
         if let Some(start) = start {
             $session.plans.pending_shepherd = Some(start);

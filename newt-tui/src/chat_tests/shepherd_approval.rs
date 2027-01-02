@@ -77,6 +77,7 @@ fn approve(
         auto_approve,
         shepherd,
         None,
+        None,
     )
 }
 
@@ -908,6 +909,7 @@ fn assigned_plan_approval_shows_files_and_the_host_check() {
         false,
         at(AtApproval::Shepherd),
         Some(&plan),
+        None,
     );
     assert!(effects.shepherd.is_none() && effects.queued.is_none());
     assert!(gate.asked[0].contains("src/parser.rs"));
