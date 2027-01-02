@@ -13,6 +13,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
+- `/flock on` and `/flock off` turn shepherding on and off. They are short
+  for `/flock shepherd on` and `/flock shepherd off`.
 - `newt-tui`, `newt-git`, `newt-identity`, `newt-inference` and `newt-mcp-client`
   can be built without agent-bridle by turning off their default `confine`
   feature. newt's own programs are unchanged (#4018).
@@ -34,6 +36,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   schemas need before any task text. When the configured `num_ctx` is under
   it, doctor names the smallest window that fits and exits with an error
   (#3716).
+- A long context summary shows which part it is on, for example
+  `summarizing context… part 2 of 5` (#4010).
 
 - `/plan` shows the plan the session is working on and what it waits for.
   `/plan run` asks for approval again, and `/plan clear` drops the plan, even

@@ -9659,14 +9659,21 @@ fn with_summary_progress(
     color: bool,
 ) -> newt_core::Summarizer {
     Box::new(move |prompt| {
-        Box::pin(newt_core::tty::with_spinner(
-            caps,
-            "summarizing context…",
-            newt_core::tty::Sink::Stdout,
-            color,
-            summarizer(prompt),
-        ))
+        let label = summary_label(newt_core::agentic::summary_part());
+        let summary = summarizer(prompt);
+        Box::pin(async move {
+            newt_core::tty::with_spinner(caps, &label, newt_core::tty::Sink::Stdout, color, summary)
+                .await
+        })
     })
+}
+
+/// The progress row's text. A chunked summary names the part it is on (#4010).
+fn summary_label(part: Option<(usize, usize)>) -> String {
+    match part {
+        Some((part, of)) => format!("summarizing context… part {part} of {of}"),
+        None => "summarizing context…".to_string(),
+    }
 }
 
 #[cfg(test)]

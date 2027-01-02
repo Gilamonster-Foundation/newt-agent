@@ -288,8 +288,15 @@ pub(crate) fn parse_shepherding(
 ) -> Option<Result<Option<newt_core::config::ShepherdSetting>, String>> {
     use newt_core::config::ShepherdSetting;
     let body = line.trim_start().strip_prefix('/')?.trim_start_matches('/');
-    let mut words = body.split_whitespace();
-    (words.next()? == "flock" && words.next() == Some("shepherd")).then(|| {
+    let mut words = body.split_whitespace().peekable();
+    if words.next()? != "flock" {
+        return None;
+    }
+    // `/flock on` and `/flock off` are the short form of `/flock shepherd on|off`.
+    let short = words
+        .peek()
+        .is_some_and(|w| w.eq_ignore_ascii_case("on") || w.eq_ignore_ascii_case("off"));
+    (short || words.next() == Some("shepherd")).then(|| {
         let args: Vec<String> = words.map(str::to_ascii_lowercase).collect();
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [] => Ok(None),
@@ -599,6 +606,20 @@ mod tests {
         );
         assert_eq!(super::parse_shepherding("/flock shepherd"), Some(Ok(None)));
         assert_eq!(super::parse_shepherding("/flock shepherdon"), None);
+        // The short form.
+        assert_eq!(
+            super::parse_shepherding("/flock on"),
+            Some(Ok(Some(newt_core::config::ShepherdSetting::On)))
+        );
+        assert_eq!(
+            super::parse_shepherding("/flock Off"),
+            Some(Ok(Some(newt_core::config::ShepherdSetting::Off)))
+        );
+        assert!(matches!(
+            super::parse_shepherding("/flock on off"),
+            Some(Err(_))
+        ));
+        assert_eq!(super::parse_shepherding("/flock online"), None);
         // The old word and the other `/flock` verbs are not this command.
         assert_eq!(super::parse_shepherding("/shepherding on"), None);
         assert_eq!(super::parse_shepherding("/flock new"), None);

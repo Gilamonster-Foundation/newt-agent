@@ -124,6 +124,8 @@ formatting.
 
 - `/flock` lists members. Use `/flock new [name]` or `/flock stop <name>`
   to start or stop one.
+- `/flock on` and `/flock off` are short for `/flock shepherd on` and
+  `/flock shepherd off`.
 - Use `/flock shepherd on` before planning a task with an explicit file list,
   even for one step. Only a flock can enforce the list. If none is available,
   Newt asks before it works without the limit, in every mode. Where nobody can
