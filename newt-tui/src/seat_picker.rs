@@ -154,7 +154,9 @@ fn settle(
     ask: Ask<'_>,
     models: &mut Models<'_>,
 ) -> Vec<String> {
-    let current = newt_core::config::seat_model(cfg, seat, own).ok();
+    let current = newt_core::config::seat_model_or_session(cfg, seat, own)
+        .ok()
+        .map(|(model, _)| model);
     let offered = offered(&cfg.backends);
     let label = session_label(session);
     let Some(picked) = ask_seat(seat, &offered, &label, current.as_ref(), ask, models) else {

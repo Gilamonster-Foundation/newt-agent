@@ -390,8 +390,13 @@ impl PermissionGate for ScriptedGate {
     ) -> HumanQuestionOutcome {
         assert_eq!(
             options.iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["yes", "no", "discuss", "abandon"],
-            "the plan question offers exactly its four answers, yes first"
+            if question.contains("without the limit") {
+                vec!["no", "yes", "discuss", "abandon"]
+            } else {
+                vec!["yes", "no", "discuss", "abandon"]
+            },
+            "the plan question offers exactly its four answers, yes first unless \
+             approving lifts a limit"
         );
         self.ask_question(question)
     }
@@ -453,6 +458,7 @@ fn assert_discussion_reaches_planner(feedback: &str) {
             },
             false,
             ShepherdAt { at, hint: false },
+            None,
             None,
         );
         assert_eq!(gate.asked.len(), 2);
@@ -1601,9 +1607,107 @@ fn scoped_approval_cannot_fall_through_to_this_session() {
     assert!(start.is_none() && effects.queued.is_none());
     assert!(states.plan.is_plan_mode());
     assert!(effects.notice.contains("No work started"));
+    // The flock may be off on purpose: the other way out is named too.
+    assert!(effects.notice.contains("/mode dev"), "{}", effects.notice);
 }
 
 // Model: gpt-6.3-astra | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 22:44 EST | Date: 2026-12-27
+
+/// #4060. With the flock turned off, a plan with a file list was refused and
+/// nothing was asked. A person decides, in every mode, and only an approval
+/// drops the list.
+#[cfg(feature = "rich-tui")]
+#[test]
+fn a_file_list_without_a_flock_is_the_operators_to_lift() {
+    use newt_core::agentic::PlanModeControl as _;
+    for auto_approve in [false, true] {
+        for (reply, lifted) in [
+            (answer("y"), true),
+            (answer("n"), false),
+            (answer(""), false),
+            (HumanQuestionOutcome::Cancelled, false),
+        ] {
+            let states = ConversationModeStates::default();
+            let parent = objective("trim parser");
+            states.plan.set_plan_mode(true).unwrap();
+            states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+                checkout: None,
+                tip: Some("abc123".into()),
+                corrected: false,
+            }));
+            let mut request = awaiting_flock(&states, &parent);
+            request.shepherd = ShepherdAt {
+                at: newt_core::config::AtApproval::Implement,
+                hint: true,
+            };
+            request.file_limited = true;
+            request.auto_approve = auto_approve;
+            let mut gate = ScriptedGate::new([reply]);
+            let (effects, start) = finish_plan_approval(
+                Some(&mut gate),
+                request,
+                PlanApprovalRoute::ThisSession,
+                || panic!("no checkout"),
+                || panic!("no grant"),
+            );
+            assert_eq!(gate.asked.len(), 1, "full-auto still asks");
+            for said in [
+                "which files may change",
+                "/flock shepherd on",
+                "abc123",
+                "[y/N/",
+            ] {
+                assert!(gate.asked[0].contains(said), "{said}: {}", gate.asked[0]);
+            }
+            assert!(start.is_none());
+            assert_eq!(effects.file_limit_lifted, lifted);
+            assert_eq!(states.plan.is_plan_mode(), !lifted);
+            assert_eq!(states.stopped_run().is_some(), !lifted);
+            assert_eq!(
+                effects
+                    .queued
+                    .is_some_and(|turn| turn.text.contains("operator lifted")),
+                lifted
+            );
+        }
+    }
+    // Shepherding is on and a seat is broken: turning it on again is no help.
+    let states = ConversationModeStates::default();
+    let parent = objective("trim parser");
+    let mut request = awaiting_flock(&states, &parent);
+    request.file_limited = true;
+    let mut gate = ScriptedGate::new([answer("n")]);
+    finish_plan_approval(
+        Some(&mut gate),
+        request,
+        PlanApprovalRoute::ThisSession,
+        || panic!("no checkout"),
+        || panic!("no grant"),
+    );
+    assert!(gate.asked[0].contains("/settings shepherd-coder"));
+    assert!(!gate.asked[0].contains("/flock shepherd on"));
+}
+
+/// #4060: lifting the limit keeps every step and its progress, and the turn
+/// that implements the plan is not told of a list.
+#[test]
+fn lifting_a_file_list_keeps_the_steps_and_their_progress() {
+    let plan: newt_core::PlanSnapshot = serde_json::from_value(serde_json::json!({
+        "steps": [
+            {"description": "Fix the parser", "status": "Done"},
+            {"description": "Trim the input", "status": "Active", "verify": "cargo test"}
+        ],
+        "target_paths": ["src/parser.rs"]
+    }))
+    .unwrap();
+    let (unlimited, block) = without_file_limit(&plan).unwrap();
+    let block = block.unwrap();
+    assert!(unlimited.target_paths.is_none());
+    assert_eq!(unlimited.steps, plan.steps);
+    assert!(block.contains("Trim the input") && block.contains("cargo test"));
+    assert!(!block.contains("src/parser.rs"), "{block}");
+    assert!(without_file_limit(&unlimited).is_none(), "asked only once");
+}
 
 /// #3674: a declined plan left the lane idle under its read-only clamp, so
 /// the next brief ran 48 rounds of reads. Until the plan is settled the floor

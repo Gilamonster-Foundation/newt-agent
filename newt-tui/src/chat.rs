@@ -787,6 +787,22 @@ struct PendingPlanTurn {
 /// inside when there is one (a `render_report` draft), and the initiative exit
 /// guidance always does — that guidance used to be `exit_plan_mode`'s own
 /// ack, and this is the turn it now belongs to.
+/// A plan with its file list removed, and the block that seeds the turn that
+/// implements it. `None` when it has no list.
+fn without_file_limit(
+    plan: &newt_core::PlanSnapshot,
+) -> Option<(newt_core::PlanSnapshot, Option<String>)> {
+    plan.target_paths.as_ref()?;
+    let plan = newt_core::PlanSnapshot {
+        target_paths: None,
+        ..plan.clone()
+    };
+    let ledger = newt_core::agentic::SessionStepLedger::default();
+    newt_core::StepLedger::restore(&ledger, &plan);
+    let block = newt_core::plan_block(&ledger);
+    Some((plan, block))
+}
+
 fn plan_approval_seed_text(approved_plan: Option<&str>, exit_guidance: &str) -> String {
     // The prefix is this prose's coordinate — see its doc in `compress.rs`.
     let prefix = newt_core::agentic::PLAN_APPROVAL_PREFIX;
@@ -842,6 +858,9 @@ struct PlanApprovalSeed<'a> {
 struct PlanApprovalEffects {
     /// Release the reviewed steps to the progress panel only on approval.
     approved: bool,
+    /// The operator approved work in this session without the plan's file
+    /// list. The loop drops it from the saved plan.
+    file_limit_lifted: bool,
     /// The one turn that runs next without the operator typing — at most one,
     /// only on approval or a discussion answer.
     queued: Option<PendingPlanTurn>,
@@ -1011,18 +1030,52 @@ fn decide_plan_approval(
         parent,
         seed,
         file_limited,
-        auto_approve,
+        mut auto_approve,
         mut shepherd,
     } = request;
+    let mut lift_file_limit = None;
+    // Only advice that can work here: on, when it is off and would take this
+    // plan; the seats, when shepherding would take it and could not start.
+    let keep_limit = if shepherd.hint {
+        " To keep the limit, use /flock shepherd on."
+    } else if shepherd.at == newt_core::config::AtApproval::Shepherd {
+        " To keep the limit, set up the flock with /settings shepherd-coder and \
+         /settings shepherd-reviewer."
+    } else {
+        ""
+    };
     let flock = match route {
         PlanApprovalRoute::Flock(seated) => match prepare_checkout() {
             Ok(checkout) => Some((seated, checkout)),
             Err(why) => return (unresolved_member_plan(states, parent, &why), None),
         },
+        // Only members can be held to a file list (#3834). A person may still
+        // choose to work without it (#4060); nothing else may.
+        PlanApprovalRoute::ThisSession if file_limited && gate.is_some() => {
+            shepherd.at = newt_core::config::AtApproval::Implement;
+            auto_approve = false;
+            // The commit that holds landed steps is not in this checkout, and
+            // approving here lets go of the run that knows it.
+            let landed = states.stopped_run().and_then(|stopped| stopped.tip);
+            let landed = landed.map_or_else(String::new, |tip| {
+                format!(
+                    " Steps the flock finished are in commit {tip}, not in this checkout. \
+                     Approving here doesn't bring them in."
+                )
+            });
+            lift_file_limit = Some(format!(
+                "This plan limits which files may change. This session can't enforce that; \
+                 only a flock can. Approving works here without the limit.{keep_limit}{landed}"
+            ));
+            None
+        }
         PlanApprovalRoute::ThisSession if file_limited => {
             use newt_core::agentic::PlanModeControl as _;
             let notice = match states.plan.set_plan_mode(true) {
-                Ok(()) => "File-limited plans require an available flock. Use /flock shepherd on and review the plan again. No work started.".to_owned(),
+                Ok(()) => format!(
+                    "This plan limits which files may change, and only a flock can enforce \
+                     that.{keep_limit} To work without this plan, use /mode dev. No work started."
+                ),
                 Err(error) => format!("File-limited plan stopped. {error}"),
             };
             return (
@@ -1054,7 +1107,9 @@ fn decide_plan_approval(
         auto_approve,
         shepherd,
         brief.as_ref(),
+        lift_file_limit.as_deref(),
     );
+    effects.file_limit_lifted = lift_file_limit.is_some() && effects.approved;
     let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), flock) {
         Some(crate::shepherd_run::ShepherdStart {
             parent,
@@ -1356,6 +1411,7 @@ fn run_plan_approval(
         auto_approve,
         ShepherdAt::OFF,
         None,
+        None,
     )
 }
 
@@ -1377,6 +1433,8 @@ fn run_plan_approval_with(
     auto_approve: bool,
     shepherd: ShepherdAt,
     brief: Option<&newt_core::PlanSnapshot>,
+    // What to say when approving also lifts the plan's file list.
+    lift_file_limit: Option<&str>,
 ) -> PlanApprovalEffects {
     let PlanApprovalSeed {
         exit_guidance,
@@ -1399,8 +1457,15 @@ fn run_plan_approval_with(
             "Approve this plan? [Y/n/discuss/abandon] "
         }
     };
+    let lifted;
+    let question = if let Some(warning) = lift_file_limit {
+        lifted = format!("{warning}\n{}", question.replace("[Y/n/", "[y/N/"));
+        lifted.as_str()
+    } else {
+        question
+    };
     let hinted;
-    let question = if shepherd.hint {
+    let question = if shepherd.hint && lift_file_limit.is_none() {
         hinted = format!("{}\n{question}", newt_core::config::shepherding_hint());
         hinted.as_str()
     } else {
@@ -1436,7 +1501,12 @@ fn run_plan_approval_with(
         question
     };
     let to_members = shepherd.at == AtApproval::Shepherd;
-    let choices = newt_core::agentic::PLAN_APPROVAL_CHOICES;
+    // A blank submission takes the first choice. Lifting a limit needs a
+    // deliberate yes, so there `no` comes first.
+    let mut choices = newt_core::agentic::PLAN_APPROVAL_CHOICES.to_vec();
+    if lift_file_limit.is_some() {
+        choices.sort_by_key(|choice| choice.id != "no");
+    }
     let mut shepherding = None;
     let verdict = if auto_approve {
         PlanVerdict::Approved
@@ -1446,7 +1516,12 @@ fn run_plan_approval_with(
             // permission prompt uses, with `discuss` opening the one
             // free-text follow-up whose words go back to the model.
             Some(gate) => {
-                match gate.ask_choice(question, choices) {
+                match gate.ask_choice(question, &choices) {
+                    HumanQuestionOutcome::Answer(answer)
+                        if lift_file_limit.is_some() && answer.trim().is_empty() =>
+                    {
+                        PlanVerdict::StayClamped { feedback: None }
+                    }
                     HumanQuestionOutcome::Answer(answer) if answer == "discuss" => {
                         // The decision is already Discussion. Its free text is
                         // feedback, never a second approval/rejection answer.
@@ -1516,7 +1591,15 @@ fn run_plan_approval_with(
                             plan.as_ref()
                                 .map(|p| p.draft.markdown.as_str())
                                 .or(ledger_plan),
-                            exit_guidance,
+                            // A draft or an earlier call may still name the list.
+                            &if lift_file_limit.is_some() {
+                                format!(
+                                    "The operator lifted this plan's limit on which files may \
+                                     change.\n\n{exit_guidance}"
+                                )
+                            } else {
+                                exit_guidance.to_string()
+                            },
                         ),
                         parent: Box::new(parent.clone()),
                         kind: PlanTurnKind::Approval,

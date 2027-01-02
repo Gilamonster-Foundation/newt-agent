@@ -1818,16 +1818,39 @@ fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() 
     );
     choice.declared = true;
     let invalid = validate_seats(&cfg, &choice);
+    // #4057: a model with no backend follows the session, which here has no
+    // model of its own, and the operator is told which one is not used.
     assert!(invalid.seats[0]
         .as_ref()
         .unwrap_err()
-        .contains("names no backend"));
+        .contains("session has no model"));
+    let said = unused_seat_models(&cfg, &choice);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].contains("coder") && said[0].contains("pinned"),
+        "{said:?}"
+    );
     assert!(invalid.seats[1]
         .as_ref()
         .unwrap_err()
         .contains("is not configured"));
-    let error = invalid.flock.unwrap_err();
-    assert!(error.contains("shepherd coder") && error.contains("shepherd reviewer"));
+    assert!(invalid.flock.unwrap_err().contains("shepherd reviewer"));
+
+    // Live: both seats named only a model, and the flock could not start.
+    let models_only = config(
+        SeatModel::new(None, Some("live-model")),
+        SeatModel::new(None, Some("pinned")),
+    );
+    let mut live = choice.clone();
+    live.active_model = Some("live-model".into());
+    let (_, _, routes) = validate_seats(&models_only, &live).flock.unwrap();
+    for route in [&routes.coder, &routes.reviewer] {
+        assert_eq!(route.name.as_deref(), Some("lab"));
+        assert_eq!(route.model.as_deref(), Some("live-model"));
+    }
+    let said = unused_seat_models(&models_only, &live);
+    assert_eq!(said.len(), 1, "the coder asked for the session's model");
+    assert!(said[0].contains("reviewer"), "{said:?}");
 
     for seat in ShepherdSeat::ALL {
         newt_core::process_env::set_var(seat.env(), "session");

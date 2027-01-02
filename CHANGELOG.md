@@ -68,6 +68,13 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   turned down for changing nothing.
 - The planner also gets one turn to correct a plan refused after a stopped run.
 
+- A flock member whose configured model names no backend now uses the session's
+  backend and model, and the approval says so. It used to stop the flock with a
+  setup question. `newt plan --execute` still refuses such a setting (#4057).
+- With the flock off, a plan that lists its files no longer ends in a refusal.
+  newt asks whether to work in this session without the limit. Full-auto asks
+  too (#4060).
+
 - On the Responses backend, a request refused as too large, with no window
   named in the error, no longer lowers the context ceiling for the rest of the
   turn. The working budget drops and each accepted request raises it again.
