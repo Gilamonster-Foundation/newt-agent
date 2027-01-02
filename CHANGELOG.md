@@ -28,6 +28,12 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   `WorktreeHost::with_program` a newt to start, and that newt confines the
   members and each step's checks (gilamonster-agent#138).
 - `/flock shepherd on` says when the session has no way to run members (#4040).
+- A program that embeds newt can show its own version with `NEWT_BRAND_VERSION`.
+
+### Fixed
+
+- The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
+  unless your layout has its own label. The model is told that name too.
 
 ### Fixed
 
@@ -35,6 +41,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   change which prompts are read as orders, for example by setting
   `question_mark_disposition = "act"`. Set `[intake]` in your own
   configuration (#3939).
+
+- Under `--ambient`, the two lines an interactive Bash prints when it has no
+  terminal no longer appear in the live output of a running command. They were
+  already left out of the result (#3997).
 
 ## [0.9.1] — 2027-01-01
 

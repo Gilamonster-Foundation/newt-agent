@@ -409,6 +409,45 @@ fn framed_header_size_limits_and_restores_the_live_view() {
     }
 }
 
+/// gila's header said "Newt" and newt's version beside gila's own artwork.
+#[test]
+fn a_host_names_every_header_size_unless_the_layout_does() {
+    use newt_core::config::HeaderSize::{Compact, Full, OneLine};
+    let header = |s: &mut Session, header| {
+        s.signal(Signal::Configure {
+            sticky: true,
+            header,
+            percent: 40,
+            preview: 3,
+            color: ColorMode::Never,
+        });
+        s.measure(100, 32, 3);
+        let lines = s.banner_lines("local", false);
+        let rows: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+        rows.join("\n")
+    };
+    let mut s = Session::new(false);
+    s.brand.name = Some("host".into());
+    s.brand.version = "1.2.3 (abc)".into();
+    s.transition(Phase::Ready);
+    s.finished_lines();
+    for size in [Full, Compact, OneLine] {
+        let shown = header(&mut s, size);
+        assert!(shown.contains("host  ready  local"), "{shown}");
+        assert!(!shown.contains("Newt"), "{shown}");
+        assert_eq!(shown.contains("v1.2.3 (abc)"), size != OneLine, "{shown}");
+    }
+
+    let yaml = include_str!("../../../assets/session.yaml");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.yaml");
+    let mine = yaml.replace("label: Newt", "label: Mine");
+    std::fs::write(&path, mine.replace("pin: scroll", "pin: on_reach")).unwrap();
+    s.load_layout(&path).unwrap();
+    let shown = header(&mut s, Full);
+    assert!(shown.contains("Mine  ready  local"), "{shown}");
+}
+
 /// The three sizes used to order and style the same facts differently.
 /// Each now opens with the lizard and one identity line, and closes with
 /// the shortcuts. A click on the artwork or a hint resolves to that part.

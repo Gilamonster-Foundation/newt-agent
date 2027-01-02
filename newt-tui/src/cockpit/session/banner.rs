@@ -18,6 +18,8 @@ const MARK_COLS: usize = 10;
 const WORDS: u16 = 14;
 /// Blank cells between the artwork and the words.
 const GUTTER: usize = 2;
+/// The label in `assets/session.yaml`. Any other came from the operator's layout.
+const STOCK_LABEL: &str = "Newt";
 const HINT_GAP: &str = "   ";
 
 /// A part of the pinned header that a click can land on.
@@ -37,6 +39,9 @@ pub(super) struct Brand {
     mark: Vec<Line<'static>>,
     /// A profile drawn for a single row.
     line: Vec<Line<'static>>,
+    /// The host's name, in place of the stock label.
+    pub(super) name: Option<String>,
+    pub(super) version: String,
     title: String,
     plugins: Option<String>,
 }
@@ -73,6 +78,8 @@ impl Brand {
             logo: artwork(&logo, usize::from(LOGO_ROWS), LOGO_COLS),
             mark: artwork(&mark, MARK_ROWS, MARK_COLS),
             line: artwork(&line, 1, MARK_COLS),
+            name: brand::host_name().as_deref().map(text),
+            version: text(&brand::brand_version()),
             title: text(&brand::brand_tagline()),
             plugins: brand::brand_plugins().as_deref().map(text),
         }
@@ -222,14 +229,16 @@ impl Session {
             .layout()
             .node("banner")
             .and_then(|node| node.label.as_deref())
-            .unwrap_or("Newt");
+            .filter(|label| *label != STOCK_LABEL)
+            .or(self.brand.name.as_deref())
+            .unwrap_or(STOCK_LABEL);
         // Every size opens with this line and closes with the shortcuts.
         let mut identity = vec![Span::styled(state, state_style)];
         if area.width >= WORDS {
             identity.insert(0, Span::styled(format!("{label}  "), bold));
             identity.push(Span::styled(format!("  {}", text(model)), bold));
         }
-        let version = Span::styled(format!("v{}", brand::VERSION), muted);
+        let version = Span::styled(format!("v{}", self.brand.version), muted);
         let progress = self.plan.progress.as_deref();
         let shortcuts = vec![Span::styled(self.shortcut_text(), muted)];
         let (art, left) = self.brand.art(area.width, area.height);
