@@ -91,6 +91,37 @@ pub(super) fn fit_defaults(
     Some(fitted)
 }
 
+/// What a first request holds before any task text: the system prompt and the
+/// tool schemas. A window whose input budget is under it can start no task
+/// (#3716).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Floor {
+    /// Estimated tokens of the assembled system prompt.
+    pub(crate) prompt: usize,
+    /// Estimated tokens of the advertised tool schemas.
+    pub(crate) schemas: usize,
+}
+
+impl Floor {
+    /// Input tokens the floor takes.
+    pub(crate) fn input(self) -> usize {
+        self.prompt + self.schemas
+    }
+
+    /// The smallest `num_ctx` whose input budget holds the floor.
+    pub(crate) fn window(self, input_ceiling_pct: u32) -> u64 {
+        let _ = input_ceiling_pct;
+        0
+    }
+}
+
+/// The doctor's line for `floor` at a configured `window`, and whether the
+/// window is under the floor.
+pub(crate) fn floor_line(floor: Floor, window: u32, input_ceiling_pct: u32) -> (String, bool) {
+    let _ = (floor, window, input_ceiling_pct);
+    (String::new(), false)
+}
+
 /// Chat startup and doctor know the configured window before a task arrives.
 pub(crate) fn configured_warning(config: &Config) -> Option<String> {
     let window = newt_tui::num_ctx(config)?;
@@ -121,6 +152,32 @@ mod tests {
             ..Default::default()
         });
         assert!(configured_warning(&config).is_none());
+    }
+
+    /// #3716: under roughly an 8k window no task can start, and the floor was
+    /// only found by hitting it. The doctor names the window that is needed.
+    #[test]
+    fn the_floor_names_the_smallest_window_that_holds_it() {
+        let floor = Floor {
+            prompt: 2_600,
+            schemas: 3_072,
+        };
+        assert_eq!(floor.input(), 5_672);
+        // 80% of 7090 is 5672. One token less of window does not hold it.
+        assert_eq!(floor.window(80), 7_090);
+        for (window, under) in [
+            (4_096, true),
+            (7_089, true),
+            (7_090, false),
+            (65_536, false),
+        ] {
+            let (line, is_under) = floor_line(floor, window, 80);
+            assert_eq!(is_under, under, "{window}: {line}");
+            assert!(line.contains(&format!("num_ctx = {window}")), "{line}");
+            assert!(line.contains("5672"), "{line}");
+            assert_eq!(line.contains("at least 7090"), under, "{line}");
+            assert_eq!(line.starts_with("FINDING:"), under, "{line}");
+        }
     }
 }
 
