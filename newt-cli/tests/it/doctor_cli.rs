@@ -680,7 +680,12 @@ endpoint = "{}"
         .write_stdin("/exit\n")
         .assert()
         .success()
-        .stderr(predicate::str::contains("num_ctx = 4096"));
+        .stderr(predicate::str::contains("num_ctx = 4096"))
+        // #3716: startup names the window that is needed, in one warning.
+        .stderr(predicate::str::contains("is under the request floor"))
+        .stderr(predicate::str::contains("Set num_ctx to at least"))
+        .stderr(predicate::str::contains("FINDING").not())
+        .stderr(predicate::str::contains("Tool schemas need about").not());
     assert_eq!(std::fs::read_to_string(config.path()).unwrap(), text);
 }
 

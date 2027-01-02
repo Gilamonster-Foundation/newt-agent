@@ -58,6 +58,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 
 ### Fixed
 
+- Starting a chat with a context window under the request floor prints one
+  warning that names the `num_ctx` that is needed (#3716).
 - The preview of a file being written counts every line it hides, and its marker
   opens the whole file with F4 or `/spill open`. It used to say "1 line hidden"
   and offer no way to see it.
