@@ -101,6 +101,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   turn. The working budget drops and each accepted request raises it again.
   The other backends got this in 0.9.1 (#4010).
 
+- In Docked mode, zooming or enlarging a pane fills it with the conversation
+  again, wrapped for the new width. It used to leave most of the pane blank
+  (#4093).
+
 ## [0.9.1] — 2027-01-01
 
 ### Added

@@ -1,6 +1,7 @@
 //! A session inspection window borrows the visible end of the transcript.
 //! On release only those rows may be restored. Once a row has entered
 //! native scrollback it must never be copied out of the replay cache.
+//! The one exception is a terminal that grew: see [`Screen::reveal_grown`].
 
 use super::*;
 
@@ -64,6 +65,54 @@ impl<W: Write> Screen<W> {
         #[cfg(not(feature = "live-spill"))]
         self.tail.drain(..first);
         self.tail_base += first as u64;
+    }
+
+    /// The terminal grew and left blank rows above the transcript. Fill them
+    /// with the rows that had scrolled away, wrapped for the new width (#4093).
+    /// Those rows are in native scrollback too, a cost accepted in #3143.
+    ///
+    /// `shown` is how many rows of text were above the block. Holding more
+    /// than that proves all of it was ours, so no row of the shell or of a
+    /// child program is painted over. `false` when there is nothing to add.
+    /// A pinned session reads overflow in its own window and logs each row
+    /// once, so it is left alone. `header` rows stay free for the banner.
+    pub(super) fn reveal_grown(
+        &mut self,
+        buf: &mut Vec<u8>,
+        shown: u16,
+        header: u16,
+        old_cols: u16,
+    ) -> io::Result<bool> {
+        if !self.anchor_footer || self.banner.pinned() {
+            return Ok(false);
+        }
+        #[cfg(feature = "live-spill")]
+        self.recall();
+        let body = self.top.saturating_sub(header);
+        // Not every terminal reflows. Count at the width that gives fewer rows.
+        let widest = self.cols.max(old_cols);
+        if visible_tail(&self.tail, widest, body).count() <= usize::from(shown) {
+            return Ok(false);
+        }
+        #[cfg(feature = "live-spill")]
+        {
+            // Any command output above our rows is off the screen now.
+            self.scrollback.prior_targets.clear();
+            self.rewrap_documents();
+        }
+        for y in 0..self.top {
+            queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+        }
+        let painted = visible_tail(&self.tail, self.cols, body).count() as u16;
+        buf.extend(reveal_region(
+            &self.tail,
+            self.cols,
+            self.top - painted..self.top,
+            0,
+        )?);
+        self.padding = self.top - painted;
+        self.clip_visible(painted);
+        Ok(true)
     }
 
     /// Never borrow a fragment of a wrapped line.
@@ -150,7 +199,7 @@ impl<W: Write> Screen<W> {
             return Ok(0);
         }
         let held = self.banner.lift(bytes, self.top)?;
-        self.banner = Default::default();
+        self.banner.park();
         Ok(held + self.consume_padding(bytes, 0, self.top - held)?)
     }
 }
@@ -391,6 +440,196 @@ mod tests {
             ["cmd0", "Monday", "cmd1", "Tuesday", "done"],
             "{history:?}"
         );
+    }
+
+    #[cfg(feature = "live-spill")]
+    const REPLY: &str = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi.";
+
+    /// Forty numbered rows, then a reply published at the screen's width.
+    #[cfg(feature = "live-spill")]
+    fn publish_reply<W: Write>(s: &mut Screen<W>) {
+        let mut rows: Vec<String> = (0..40).map(|n| format!("T{n:02}")).collect();
+        let doc = crate::cockpit::documents::Published::with_links(
+            crate::session_history::Document {
+                source: [REPLY; 6].join("\n\n").into(),
+                color: true,
+                reply: false,
+            },
+            usize::from(s.cols),
+            &mut rows,
+            false,
+        );
+        s.insert_rows(rows.into_iter().map(String::into_bytes).collect())
+            .unwrap();
+        s.scrollback.documents.push_back(doc);
+    }
+
+    /// #4093. Zooming a pane left the transcript in its lower half, under
+    /// blank rows, and the next grow could not bring the rest back.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    #[serial_test::serial(tty_arbiter)]
+    #[cfg(feature = "live-spill")]
+    fn a_zoomed_pane_is_filled_and_wrapped_for_its_new_width() {
+        use super::super::tests::{screen_on, RealTerminal};
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 3, &[], (0, 0));
+        s.anchor_footer = true;
+        // Only the output side belongs to tmux.
+        s.can_query_cursor = false;
+        let paint = |s: &mut Screen<std::fs::File>| {
+            term.paint_block(s.top, 3);
+            s.painted_widths = vec![2, 2, 2];
+            s.caret_frame = Some(CaretFrame {
+                top: s.top,
+                block_h: 3,
+                cols: s.cols,
+                rows: s.rows,
+                y: s.top + 1,
+                x: 2,
+            });
+        };
+        paint(&mut s);
+        let resize = |s: &mut Screen<std::fs::File>, cols: u16, rows: u16| {
+            // tmux adds rows at the bottom when it has no history to pull.
+            term.screen(|_| true);
+            term.tmux(&["clear-history"]);
+            term.tmux(&[
+                "resize-window",
+                "-x",
+                &cols.to_string(),
+                "-y",
+                &rows.to_string(),
+            ]);
+            let top = term.cursor_row();
+            s.resize(cols, rows, 3, 0, Some(top - 1)).unwrap();
+            paint(s);
+        };
+        resize(&mut s, 40, 24);
+        publish_reply(&mut s);
+        paint(&mut s);
+        for (cols, rows) in [(100, 50), (40, 24), (100, 50)] {
+            resize(&mut s, cols, rows);
+            let want = if cols == 100 { REPLY } else { "T39" };
+            let page = term.screen(|p| p.iter().any(|l| l.contains(want)));
+            let top = usize::from(s.top);
+            assert_eq!(top, usize::from(rows) - 3);
+            assert!(!page[top - 1].is_empty(), "{cols}x{rows}: {page:#?}");
+            if cols == 100 {
+                assert_eq!(s.padding, 0);
+                assert!(page[0].starts_with('T'), "{page:#?}");
+                let whole = page.iter().filter(|l| l.contains(REPLY)).count();
+                assert_eq!(whole, 6, "each paragraph fits one line: {page:#?}");
+                let numbered = page
+                    .iter()
+                    .filter(|l| l.starts_with('T'))
+                    .collect::<Vec<_>>();
+                assert!(numbered.windows(2).all(|w| w[0] < w[1]), "{numbered:?}");
+                assert_eq!(numbered.last().unwrap().as_str(), "T39");
+            }
+        }
+    }
+
+    /// The row numbers a click resolves against follow the new layout.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    #[cfg(feature = "live-spill")]
+    fn a_grow_keeps_row_numbers_in_step_with_the_new_wrapping() {
+        let (mut s, _) = screen_with_block(40, 24, 21, 3, &[], (0, 21));
+        s.anchor_footer = true;
+        publish_reply(&mut s);
+        let end = s.tail_base + s.tail.len() as u64;
+        let entry = || crate::cockpit::session::Disclosure::Activity(Default::default());
+        s.insert_rows(vec![b"open me".to_vec()]).unwrap();
+        s.disclosures.push((end, entry()));
+        s.resize(100, 50, 3, 0, Some(21)).unwrap();
+        let (at, _) = s.disclosures[0];
+        assert!(at < end, "the reply takes fewer rows now");
+        assert_eq!(s.tail[(at - s.tail_base) as usize], b"open me");
+        let doc = &s.scrollback.documents[0];
+        assert_eq!(doc.original_width, 100);
+        assert_eq!(doc.start + doc.count as u64, at);
+    }
+
+    /// The pane may hold text newt didn't write. Filling the space above it
+    /// with older rows would put the transcript on top of it.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn a_grow_never_paints_over_the_output_of_a_command() {
+        let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+        s.anchor_footer = true;
+        s.insert_rows((0..40).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        s.shutdown(&[]).unwrap();
+        s.finish_command(24, Some((0, 20))).unwrap();
+        s.resize(80, 24, 3, 0, None).unwrap();
+        s.insert_rows(vec![b"after".to_vec()]).unwrap();
+        let before = log.text().len();
+        s.resize(80, 50, 3, 0, Some(21)).unwrap();
+        let text = log.text()[before..].to_string();
+        assert!(!text.contains("T3") && !text.contains("after"), "{text:?}");
+    }
+
+    /// Text from before newt started may share the pane. Without a measured
+    /// position, or on a terminal that does not reflow, newt cannot tell that
+    /// every visible row is its own.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn a_grow_leaves_rows_alone_when_they_may_belong_to_the_shell() {
+        // 40 rows held, and a grow nobody measured.
+        let (mut s, log) = screen_with_block(80, 40, 37, 3, &[], (0, 37));
+        s.anchor_footer = true;
+        s.insert_rows((0..40).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        let before = log.text().len();
+        s.resize(80, 80, 3, 0, None).unwrap();
+        assert!(!log.text()[before..].contains("T39"), "unmeasured");
+        drop(s);
+        // 13 shell rows above 8 of ours, each as wide as the old screen.
+        let (mut s, log) = screen_with_block(120, 24, 13, 3, &[], (0, 13));
+        s.anchor_footer = true;
+        s.insert_rows(vec![vec![b'x'; 120]; 8]).unwrap();
+        assert_eq!(s.top, 21);
+        let before = log.text().len();
+        s.resize(40, 50, 3, 0, Some(21)).unwrap();
+        assert!(!log.text()[before..].contains('x'), "narrower and taller");
+    }
+
+    /// A click just above the newest rows used to reach a control whose line
+    /// the repaint had replaced.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    #[cfg(feature = "live-spill")]
+    fn a_repaint_forgets_the_controls_above_an_earlier_command() {
+        let (mut s, _) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+        s.anchor_footer = true;
+        s.insert_rows((0..30).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        s.scrollback.prior_targets.push((4, 1));
+        s.resize(80, 60, 3, 0, Some(21)).unwrap();
+        assert_eq!(s.padding, 27);
+        assert!(s.scrollback.prior_targets.is_empty());
+    }
+
+    /// A pinned session shows older rows in its own window. Its log on the
+    /// primary screen holds each row once.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn a_grow_repaints_in_docked_mode_only() {
+        for pinned in [false, true] {
+            let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+            s.anchor_footer = true;
+            s.banner.set_pinned(pinned);
+            s.insert_rows((0..60).map(|n| format!("T{n:02}").into_bytes()).collect())
+                .unwrap();
+            let before = log.text().len();
+            s.resize(80, 50, 3, 0, Some(21)).unwrap();
+            let text = log.text()[before..].to_string();
+            assert_eq!(text.contains("\x1b[1;1H\x1b[2KT13"), !pinned, "{text:?}");
+            assert_eq!(text.contains("T59"), !pinned, "{text:?}");
+        }
     }
 
     /// On a terminal without cursor reports, an unknown last column may

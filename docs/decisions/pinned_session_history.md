@@ -43,6 +43,13 @@ End or Esc returns to the live end. Typing resumes the same draft.
 History inspection, open spill windows and approval dialogs keep their
 own input rules.
 
+When a Docked pane grows, the terminal may add blank rows instead of
+returning its scrollback. Newt then repaints the transcript it still holds
+and wraps replies for the new width (#4093). It does so only when it holds
+more rows than were visible, so it never paints over shell or command
+output. The repainted rows are in native scrollback as well, the cost
+accepted in #3143. Framed mode keeps its one copy per row.
+
 ## Trade-offs and exit
 
 Terminal search and older shell history belong to the primary screen.
