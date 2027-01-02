@@ -196,10 +196,10 @@ switch all stand unchanged.
 
 ### The thing being decided
 
-The operator's workflow: on a laptop, `/dock newt.home.lab` makes that newt's sessions drivable
+The operator's workflow: on a laptop, `/dock newt.home.arpa` makes that newt's sessions drivable
 from the hub cockpit on the home cluster, **without the laptop running a web server or accepting
 inbound connections**. The same shape serves always-on hosts: a k8s-hosted hub routes the operator
-to sessions on `gnuc`, `nuc1` and `nuc2`.
+to sessions on three Linux hosts.
 
 ### Why the as-built K7 cannot serve it
 
@@ -254,9 +254,9 @@ bytes must not be persisted (`AgentKey::signing_key_bytes`), so each process rec
 `newt/dock/v1/<hub|host>/<instance>`. `instance` is required because every machine of one operator
 shares that root: without it, two hosts would derive the same key and the same mesh endpoint id. It
 comes from a `dock-instance` file in the state dir — random on first start, not a secret, and the
-operator's to rename (`nuc1`); renaming it changes the identity. This also closes the "persistent
+operator's to rename (`host-1`); renaming it changes the identity. This also closes the "persistent
 responder dock-agent identity" hardening residual recorded above. A hub name such as
-`newt.home.lab` is an **address candidate only** (agent-mesh `floating_identity.md`): the hub's
+`newt.home.arpa` is an **address candidate only** (agent-mesh `floating_identity.md`): the hub's
 identity is the pubkey pinned at the ceremony, and a hub answering at that name with any other key
 is refused.
 
@@ -364,3 +364,5 @@ dock; `pubkey_words` stays as a display of each key.
 - [ ] **K8-e2** — TUI verbs `/dock <hub>`, `/undock`, `/dock status` once `newt-mesh` can join
   the workspace.
 - [ ] **K8-f** — swap the carrier to `session_streams` when agent-mesh ships it.
+
+Model: claude-fable-5-2 | Harness: Claude Code | Operator: Shawn Hartsock | Time: 09:59 EST | Date: 2027-01-02
