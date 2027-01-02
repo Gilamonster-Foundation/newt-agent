@@ -206,7 +206,38 @@ fn builtin_rate(model_id: &str, local: bool) -> Option<ModelRate> {
         });
     }
 
-    // --- Anthropic ---
+    // --- Anthropic, current models ---
+    // First-party API rates in USD per million tokens (input, output), as
+    // published on 2026-12-10. Exact ids only: a model this table does not
+    // list stays unknown and never takes a neighbour's price. Claude Haiku 5.5
+    // costs more past a 100K-token prompt, which is not modelled.
+    const CLAUDE_PER_MTOK: &[(&str, f64, f64)] = &[
+        ("claude-fable-5-2", 8.0, 40.0),
+        ("claude-mythos-5-2", 8.0, 40.0),
+        ("claude-fable-5-1", 10.0, 50.0),
+        ("claude-mythos-5-1", 10.0, 50.0),
+        ("claude-fable-5", 10.0, 50.0),
+        ("claude-opus-5-6", 4.0, 20.0),
+        ("claude-opus-5-5", 4.0, 20.0),
+        ("claude-opus-5", 5.0, 25.0),
+        ("claude-opus-4-8", 5.0, 25.0),
+        ("claude-opus-4-7", 5.0, 25.0),
+        ("claude-opus-4-6", 5.0, 25.0),
+        ("claude-sonnet-5-6", 2.0, 10.0),
+        ("claude-sonnet-5-5", 2.0, 10.0),
+        ("claude-sonnet-5", 2.0, 10.0),
+        ("claude-sonnet-4-6", 3.0, 15.0),
+        ("claude-haiku-5-5", 0.1, 0.5),
+        ("claude-haiku-4-5", 1.0, 5.0),
+    ];
+    if let Some((_, input, output)) = CLAUDE_PER_MTOK.iter().find(|(id, _, _)| *id == m) {
+        return Some(ModelRate {
+            input_usd_per_1k: input / 1000.0,
+            output_usd_per_1k: output / 1000.0,
+        });
+    }
+
+    // --- Anthropic, Claude 3 and earlier ---
     if m.contains("claude-3-5-sonnet") || m.contains("claude-3.5-sonnet") {
         return Some(ModelRate {
             input_usd_per_1k: 0.003,
