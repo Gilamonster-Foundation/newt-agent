@@ -16,6 +16,9 @@ The optional `mesh` feature adds the Agent Mesh transport that `/dock` uses. The
 `dock` module serves and reads a shared conversation, and `uplink` carries it.
 Every request is checked against the signed registry of approved peers.
 
+The default `confine` feature turns on the same feature in `newt-core`. Turn off
+default features to build without agent-bridle.
+
 Part of [Newt-Agent](https://github.com/Gilamonster-Foundation/newt-agent), a
 free, friendly, local agentic coder.
 

@@ -11,6 +11,15 @@ model in `settings.toml` and leaves the saved setting intact.
 `newt headless` asks the server for the model's context window and applies a
 configured `num_ctx`. Pass `--context-window <tokens>` to set the window yourself.
 
+`newt headless --grants <file>` narrows what one run may read, write, execute and
+reach. Add `--require-fence` to stop the run where the system cannot hold child
+programs to the write grants. The [flock guide](../docs/guide/flock.md) shows the
+file format.
+
+`newt doctor` reports how many tokens the system prompt and tool schemas need
+before any task text. When the configured `num_ctx` is too small for them, it names
+the smallest window that fits and exits with an error.
+
 Release binaries include `/dock server` and `/dock client`. A Cargo build leaves
 them out to keep the default dependency graph small. Add `--features mesh` to
 include them.

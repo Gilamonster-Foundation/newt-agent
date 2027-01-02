@@ -16,6 +16,9 @@ links it.
 **Direction.** `agent-toolchain` with real, digest-pinned Git is intended to
 replace this engine. New Git behaviour belongs on that path, not here.
 
+The default `confine` feature turns on the same feature in `newt-core`. Turn off
+default features to build without agent-bridle.
+
 Behaviour, limits and grant rules: [docs/design/newt-git.md](../docs/design/newt-git.md).
 
 Part of [Newt-Agent](https://github.com/Gilamonster-Foundation/newt-agent).

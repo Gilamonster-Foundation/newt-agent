@@ -9,7 +9,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
-Next release: 0.9.2. Nothing in this section is in 0.9.1.
+## [0.9.2] — 2027-01-02
 
 ### Added
 
@@ -46,8 +46,6 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 - Prompts, tool errors, help, settings and review notes call the agent by the
   name set with `NEWT_BRAND_NAME` instead of "newt" (#4039). Sessions saved under
   another name still open, and text that names a `newt` command is unchanged.
-
-### Fixed
 
 - The preview of a file being written counts every line it hides, and its marker
   opens the whole file with F4 or `/spill open`. It used to say "1 line hidden"
