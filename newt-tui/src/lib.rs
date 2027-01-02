@@ -9685,8 +9685,25 @@ fn yielding_to_steering(
     caps: newt_core::tty::LineCaps,
     color: bool,
 ) -> newt_core::Summarizer {
-    let _ = (steering, caps, color);
-    summarizer
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Box::new(move |prompt| {
+        let steering = steering.clone();
+        let told = told.clone();
+        let summary = summarizer(prompt);
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = steering.until_queued() => {
+                    if !told.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        summarizer_notice("summary stopped: your message is next".to_string())
+                            .emit(caps, newt_core::tty::Sink::Stdout, color);
+                    }
+                    anyhow::bail!("summary stopped for a queued message")
+                }
+                out = summary => out,
+            }
+        })
+    })
 }
 
 #[cfg(test)]
