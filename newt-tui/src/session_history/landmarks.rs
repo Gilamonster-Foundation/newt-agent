@@ -46,12 +46,12 @@ impl History {
             return false;
         };
         let label = match voice {
-            Voice::Human => "You",
-            Voice::Assistant => "Newt",
+            Voice::Human => "You".to_string(),
+            Voice::Assistant => newt_core::build_info::agent_title(),
         };
         let mut log = self.lock();
         if log
-            .insert(None, label.into(), None, Detail::Retained(id))
+            .insert(None, label, None, Detail::Retained(id))
             .is_none()
         {
             return false;

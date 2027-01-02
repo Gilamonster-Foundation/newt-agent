@@ -97,11 +97,12 @@ impl TurnRow {
                 .to_string()),
             other => anyhow::bail!(
                 "turn (conversation `{}`, writer {}, seq {}) carries encoding_version {other}, \
-                 which this newt does not understand (known: 1, 2) — upgrade newt to verify \
+                 which this {agent} does not understand (known: 1, 2) — upgrade {agent} to verify \
                  or extend this chain",
                 self.conversation_id,
                 self.writer_fingerprint,
-                self.seq
+                self.seq,
+                agent = crate::build_info::agent_name()
             ),
         }
     }
@@ -884,9 +885,10 @@ impl ConversationStore {
         if tip_writer.is_empty() {
             anyhow::bail!(
                 "chain violation in `{id}`: the conversation records a tip witness \
-                 but no writer to attribute it to — a state no newt write path or \
+                 but no writer to attribute it to — a state no {agent} write path or \
                  migration produces. The witness columns themselves appear \
-                 altered; rows are left exactly as found."
+                 altered; rows are left exactly as found.",
+                agent = crate::build_info::agent_name()
             );
         }
         match final_row {

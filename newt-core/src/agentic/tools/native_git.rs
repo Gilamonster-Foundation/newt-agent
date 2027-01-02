@@ -14,8 +14,8 @@ mod remote_delete;
 use push_failure::classify_failure;
 
 use super::git_words::{
-    bare_git_invocations, git_verb_in, invocation, is_gh, is_git, literal, unresolved,
-    NAME_IT_LITERALLY,
+    bare_git_invocations, git_verb_in, invocation, is_gh, is_git, literal, name_it_literally,
+    unresolved,
 };
 use super::governed_command::GovernedCommand;
 use super::{DenialKind, PermissionDecision, PermissionGate, PermissionRequest};
@@ -37,12 +37,14 @@ pub(super) fn preflight(
         // behind one would run without the confirmation below. Refuse it.
         Err(_) if hides_git_delete(source) => {
             if source.split_whitespace().next() == Some("for") {
-                return Err("refused: newt could not verify the Git operations in this loop. Run the Git commands separately with literal directories and arguments for review.".into());
+                return Err(format!("refused: {agent} could not verify the Git operations in this loop. Run the Git commands separately with literal directories and arguments for review.", agent = crate::build_info::agent_name()));
             }
             return Err(format!(
-                "refused: this command uses a program newt cannot see into (xargs, \
-                 env, nice), so newt cannot show the operator what its git command \
-                 destroys. {NAME_IT_LITERALLY}"
+                "refused: this command uses a program {agent} cannot see into (xargs, \
+                 env, nice), so {agent} cannot show the operator what its git command \
+                 destroys. {hint}",
+                agent = crate::build_info::agent_name(),
+                hint = name_it_literally()
             ));
         }
         // Other interpreter/dispatcher execution remains the confined
@@ -690,7 +692,7 @@ async fn run_pre_push(
         .any(|dir| !newt_policy::caveats::covers_path(&reads, &dir.to_string_lossy()))
     {
         return Err(agent_bridle::ToolError::denied(
-            "the pre-push build cannot read the checkout's Git metadata; start Newt in the linked worktree and retry; no hook ran",
+            format!("the pre-push build cannot read the checkout's Git metadata; start {title} in the linked worktree and retry; no hook ran", title = crate::build_info::agent_title()),
         ));
     }
     if !super::build_authorized(
@@ -1618,7 +1620,8 @@ fn inspect_commands(
             if !top_level {
                 return Err(format!(
                     "refused: git {verb} run by another program or inside a substitution \
-                     cannot show the operator what it destroys. {NAME_IT_LITERALLY}"
+                     cannot show the operator what it destroys. {hint}",
+                    hint = name_it_literally()
                 ));
             }
             if op == "worktree-remove" {
@@ -1725,7 +1728,8 @@ fn inspect_commands(
         if !top_level {
             return Err(format!(
                 "refused: git {verb} run by another program or inside a substitution \
-                 cannot show the operator what it deletes. {NAME_IT_LITERALLY}"
+                 cannot show the operator what it deletes. {hint}",
+                hint = name_it_literally()
             ));
         }
         let op = if verb == "branch" {
@@ -1779,8 +1783,12 @@ fn protect_worker_checkout(cwd: &Path, argv: &[String]) -> Result<(), String> {
     let Some(target) = target.filter(|name| !name.is_empty()) else {
         return Ok(());
     };
-    let exe = std::env::current_exe()
-        .map_err(|_| "refused: cannot locate the running Newt executable to check this worktree")?;
+    let exe = std::env::current_exe().map_err(|_| {
+        format!(
+            "refused: cannot locate the running {title} executable to check this worktree",
+            title = crate::build_info::agent_title()
+        )
+    })?;
     let requested = base.join(target);
     let resolved = requested.canonicalize().unwrap_or(requested);
     // Git also accepts the unique trailing components of a registered checkout.
@@ -1794,12 +1802,12 @@ fn protect_worker_checkout(cwd: &Path, argv: &[String]) -> Result<(), String> {
                 .any(|dir| dir.ends_with(target) && dir.join(".git").is_file())
     };
     if contains(&exe) || exe.canonicalize().is_ok_and(|path| contains(&path)) {
-        return Err(
-            "refused: this worktree contains the running Newt executable. \
+        return Err(format!(
+            "refused: this worktree contains the running {title} executable. \
             Removing it would prevent new shell commands. Ask the operator to \
-            restart Newt outside this worktree before removing it."
-                .into(),
-        );
+            restart {title} outside this worktree before removing it.",
+            title = crate::build_info::agent_title()
+        ));
     }
     Ok(())
 }
@@ -1810,7 +1818,8 @@ fn literal_arguments(args: &[String]) -> Result<Vec<String>, String> {
             literal(arg).ok_or_else(|| {
                 format!(
                     "refused: git branch and stash arguments must be written out, \
-                     since a variable or substitution could hide a delete. {NAME_IT_LITERALLY}"
+                     since a variable or substitution could hide a delete. {hint}",
+                    hint = name_it_literally()
                 )
             })
         })
@@ -1861,8 +1870,9 @@ fn refuse_protected_branch(cwd: &Path, branch: &str, caveats: &Caveats) -> Resul
     let default =
         crate::git_hardening::remote_default_branch(cwd, &caveats.fs_read).map_err(|error| {
             format!(
-                "refused: newt cannot read this repository's default branch within the \
-                 session's read grant ({error}), so it cannot check a branch delete here"
+                "refused: {agent} cannot read this repository's default branch within the \
+                 session's read grant ({error}), so it cannot check a branch delete here",
+                agent = crate::build_info::agent_name()
             )
         })?;
     if default.as_deref() == Some(branch) {

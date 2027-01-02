@@ -108,7 +108,7 @@ pub(super) fn wait_for_oauth_callback_until(
                 write_callback_response(
                         &mut stream,
                         "200 OK",
-                        b"<html><body><h2>Authorization successful</h2><p>You can close this tab and return to newt.</p></body></html>",
+                        newt_core::build_info::name_the_agent("<html><body><h2>Authorization successful</h2><p>You can close this tab and return to {agent}.</p></body></html>").as_bytes(),
                     );
                 return Ok(code);
             }

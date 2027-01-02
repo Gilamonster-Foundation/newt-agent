@@ -44,7 +44,8 @@ impl std::fmt::Display for ChatCounterDiagnosis {
             ),
             Self::Unsupported => write!(
                 f,
-                "{CHAT_COUNTER} unavailable. Newt can try other counters."
+                "{CHAT_COUNTER} unavailable. {title} can try other counters.",
+                title = crate::build_info::agent_title()
             ),
             Self::Unreachable => write!(f, "Could not reach {CHAT_COUNTER}."),
             Self::Failed(code) => write!(f, "{CHAT_COUNTER} returned HTTP {code}."),

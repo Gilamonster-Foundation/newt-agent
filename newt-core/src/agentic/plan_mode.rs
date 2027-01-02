@@ -362,8 +362,8 @@ pub(crate) fn execute_shepherd_mode(
     let answer = gate.map(|gate| {
         gate.ask_choice(
             &format!(
-                "newt asks to set this session's shepherd mode to {want} (now {now}).\n{want}: {}{standing}",
-                want.describe()
+                "{agent} asks to set this session's shepherd mode to {want} (now {now}).\n{want}: {}{standing}",
+                want.describe(), agent = crate::build_info::agent_name()
             ),
             SHEPHERD_CHANGE_CHOICES,
         )

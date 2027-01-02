@@ -625,7 +625,8 @@ impl Child {
     pub(super) fn spawn(_source: &str) -> Result<Self, String> {
         Err(unsupported_on(std::env::consts::OS).unwrap_or_else(|| {
             format!(
-                "{RUNNER_ENV}=script needs newt built with confinement, and this build has none"
+                "{RUNNER_ENV}=script needs {agent} built with confinement, and this build has none",
+                agent = crate::build_info::agent_name()
             )
         }))
     }

@@ -13,6 +13,7 @@ version.workspace = true
 # The guard tests/package_excludes.rs fails on one that is not listed here (#3164), and is
 # excluded itself, since its twin looks for tests the package does not ship.
 exclude = [
+    "tests/agent_name.rs",
     "tests/mutation_pins.rs",
     "tests/mutations.rs",
     "tests/markup_sprawl_ratchet.rs",

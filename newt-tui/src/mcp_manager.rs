@@ -273,7 +273,7 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
         .chain()
         .any(|cause| cause.to_string() == "timed out waiting for OAuth callback")
     {
-        "No browser callback arrived before the sign-in deadline. Newt cannot see a redirect rejection displayed only in your browser."
+        "No browser callback arrived before the sign-in deadline. {Agent} cannot see a redirect rejection displayed only in your browser."
     } else if reason.contains("already pending") {
         "A browser sign-in is already pending for this server."
     } else if crate::mcp::closed_during_initialize(&reason) {
@@ -289,7 +289,7 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     } else {
         return None;
     };
-    Some(known.into())
+    Some(newt_core::build_info::name_the_agent(known))
 }
 
 #[cfg(feature = "rich-tui")]
@@ -600,7 +600,7 @@ where
 }
 
 pub(crate) fn pending_message(name: &str) -> String {
-    format!("Waiting for {name} to sign in. Chat is ready. Newt cannot see errors displayed only in the browser. Use `/mcp cancel {name}` to cancel this sign-in.")
+    format!("Waiting for {name} to sign in. Chat is ready. {title} cannot see errors displayed only in the browser. Use `/mcp cancel {name}` to cancel this sign-in.", title = newt_core::build_info::agent_title())
 }
 
 pub(crate) fn finish_logins<F>(

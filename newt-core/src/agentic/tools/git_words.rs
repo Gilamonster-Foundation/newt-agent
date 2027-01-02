@@ -260,9 +260,14 @@ pub(super) fn literal(word: &str) -> Option<String> {
 }
 
 /// What to do instead when a delete names what it destroys only at runtime.
-pub(super) const NAME_IT_LITERALLY: &str = "Retry with run_command writing the command out \
+const NAME_IT_LITERALLY: &str = "Retry with run_command writing the command out \
     literally, for example `git branch -D old-a old-b` or `git worktree remove ../old`; \
-    newt then asks the operator.";
+    {agent} then asks the operator.";
+
+/// [`NAME_IT_LITERALLY`] with the agent's name filled in.
+pub(super) fn name_it_literally() -> String {
+    crate::build_info::name_the_agent(NAME_IT_LITERALLY)
+}
 
 /// Resolve policy selectors without dropping unknown words or interpreting
 /// quoted global options as verbs. Keep argument source for existing consumers.
@@ -299,7 +304,7 @@ pub(super) fn policy_invocation(argv: &[String]) -> Result<(String, &[String]), 
         prefix
     };
     if resolved[..checked].iter().any(Option::is_none) {
-        return Err(format!("refused: Git policy words must be literal; write out the verb, global options and mutation arguments. {NAME_IT_LITERALLY}"));
+        return Err(format!("refused: Git policy words must be literal; write out the verb, global options and mutation arguments. {hint}", hint = name_it_literally()));
     }
     Ok((verb.to_string(), &argv[prefix..]))
 }

@@ -1619,7 +1619,9 @@ async fn run_confined_build_lane(
             {
                 Ok(()) => {
                     run = ConstrainedExecutor::run_async(request).await;
-                    fetch_note = Some(dependency_fetch::FETCHED_NOTE.to_owned());
+                    fetch_note = Some(crate::build_info::name_the_agent(
+                        dependency_fetch::FETCHED_NOTE,
+                    ));
                 }
                 Err(reason) => fetch_note = Some(dependency_fetch::blocked_note(&reason, &cwd)),
             }

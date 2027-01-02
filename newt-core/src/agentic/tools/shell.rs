@@ -2389,9 +2389,9 @@ pub(super) fn dispatch_error_result(error: agent_bridle::ToolError) -> (String, 
         if let Some(cause) = reason.strip_prefix("worker executable is invalid: ") {
             return (
                 format!(
-                    "error: Shell worker unavailable. The Newt executable may have been updated. \
+                    "error: Shell worker unavailable. The {title} executable may have been updated. \
                     No command ran. Do not retry or request access. Use file tools and \
-                    ask the operator to restart Newt. {cause}"
+                    ask the operator to restart {title}. {cause}", title = crate::build_info::agent_title()
                 ),
                 ExecOutcome::Unavailable,
             );
@@ -4220,9 +4220,10 @@ pub(super) fn pr_creation_url(output: &str) -> Option<&str> {
 /// run_command + `gh` instead of looping back to the pushless git tool.
 fn pr_next_step_hint(url: &str) -> String {
     format!(
-        "\n\n[newt] A branch was pushed. To open a pull request now, call \
+        "\n\n[{agent}] A branch was pushed. To open a pull request now, call \
          run_command with `gh pr create --fill` (the `gh` CLI is available; the \
-         `git` tool cannot push or open PRs). Or open this URL: {url}"
+         `git` tool cannot push or open PRs). Or open this URL: {url}",
+        agent = crate::build_info::agent_name()
     )
 }
 

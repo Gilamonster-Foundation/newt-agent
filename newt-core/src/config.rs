@@ -84,8 +84,8 @@ mod semantic;
 mod shell;
 mod shepherd;
 pub use shepherd::{
-    seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
-    SHEPHERDING_HINT, SHEPHERD_ENV,
+    seat_model, shepherd_setting, shepherding_hint, AtApproval, SeatModel, ShepherdSeat,
+    ShepherdSetting, SHEPHERD_ENV,
 };
 mod runbook;
 mod skills;
@@ -3022,7 +3022,10 @@ impl Config {
         remedy: impl FnOnce(&Path) -> String,
     ) -> anyhow::Result<PathBuf> {
         let owner = Self::mcp_server_owner_path(name)?.ok_or_else(|| {
-            anyhow::anyhow!("no MCP server named `{name}` in the effective Newt config")
+            anyhow::anyhow!(
+                "no MCP server named `{name}` in the effective {title} config",
+                title = crate::build_info::agent_title()
+            )
         })?;
         let Some(kind) = unnamed_owner_kind(
             &owner,
@@ -3033,9 +3036,9 @@ impl Config {
             return Ok(owner);
         };
         Err(UnnamedOwnerRefusal(format!(
-            "MCP server `{name}` is defined in the {kind} config {}, which newt edits only when named: {}",
+            "MCP server `{name}` is defined in the {kind} config {}, which {agent} edits only when named: {}",
             owner.display(),
-            remedy(&owner)
+            remedy(&owner), agent = crate::build_info::agent_name()
         ))
         .into())
     }
@@ -3270,7 +3273,12 @@ impl Config {
     pub fn mcp_import_suppression_path() -> anyhow::Result<PathBuf> {
         Self::user_config_dir()
             .map(|dir| dir.join("mcp.toml"))
-            .ok_or_else(|| anyhow::anyhow!("Could not locate the Newt user MCP file."))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Could not locate the {title} user MCP file.",
+                    title = crate::build_info::agent_title()
+                )
+            })
     }
 
     /// Suppress a borrowed winner after rechecking its identity and the operator's target snapshot.
@@ -3282,7 +3290,8 @@ impl Config {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             may_suppress_import(path, &Self::mcp_import_suppression_path()?, selected),
-            "Only a borrowed registration can be suppressed in the Newt user MCP file."
+            "Only a borrowed registration can be suppressed in the {title} user MCP file.",
+            title = crate::build_info::agent_title()
         );
         let name = &selected.entry.name;
         Self::edit_mcp_file(
@@ -3290,7 +3299,8 @@ impl Config {
             |destination, original| {
                 anyhow::ensure!(
                     crate::atomic_fs::ResolvedPath::resolve_entry(path)? == *destination,
-                    "The Newt suppression file must not be a symbolic link."
+                    "The {title} suppression file must not be a symbolic link.",
+                    title = crate::build_info::agent_title()
                 );
                 let text = original.unwrap_or_default();
                 if let Some((_, existing)) = mcp_entry(text, name)? {
@@ -3302,14 +3312,16 @@ impl Config {
                 }
                 anyhow::ensure!(
                     original == confirmed,
-                    "The Newt suppression file changed. Reopen the picker."
+                    "The {title} suppression file changed. Reopen the picker.",
+                    title = crate::build_info::agent_title()
                 );
                 if original.is_some() {
                     anyhow::ensure!(
                         !std::fs::metadata(destination.as_path())?
                             .permissions()
                             .readonly(),
-                        "The Newt suppression file is read-only."
+                        "The {title} suppression file is read-only.",
+                        title = crate::build_info::agent_title()
                     );
                 }
                 recheck()?;

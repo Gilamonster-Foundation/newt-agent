@@ -50,7 +50,10 @@ impl Finish<'_, '_> {
             .map_or(0, |t| t.drain_commit_success());
         if new_commits > 0 && self.ui.verbose {
             print_newt(
-                &format!("committed {new_commits} Newt commit(s) this turn"),
+                &format!(
+                    "committed {new_commits} {title} commit(s) this turn",
+                    title = newt_core::build_info::agent_title()
+                ),
                 self.ui.color,
                 self.ui.verbose,
             );

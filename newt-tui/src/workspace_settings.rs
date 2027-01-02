@@ -75,7 +75,7 @@ fn run_operator(
         newt_core::secrets::load_or_generate_identity().map_err(|error| error.to_string())?
     };
     durable_grants::commit(&path, &review, &root, &identity).map_err(|error| error.to_string())?;
-    Ok(vec!["Workspace settings saved for next launch. This session's authority is unchanged. Close Newt and start a real Newt process to apply the saved profile; /restart only resets the conversation.".into()])
+    Ok(vec![format!("Workspace settings saved for next launch. This session's authority is unchanged. Close {title} and start a real {title} process to apply the saved profile; /restart only resets the conversation.", title = newt_core::build_info::agent_title())])
 }
 
 struct Draft {
@@ -279,7 +279,7 @@ fn review_edit(
                     draft.profile = profile.clone();
                 }
                 draft.default_workspace = review.default_workspace().map(Path::to_path_buf);
-                let body = format!("Review workspace settings\n\n{}\n\nThe current session stays unchanged. Applying this saved policy requires a real Newt process restart. /restart only resets the conversation. To stop current access immediately, end this session. Other saved profiles and separate approvals are retained.", preview(context, snapshot, &draft));
+                let body = format!("Review workspace settings\n\n{}\n\nThe current session stays unchanged. Applying this saved policy requires a real {title} process restart. /restart only resets the conversation. To stop current access immediately, end this session. Other saved profiles and separate approvals are retained.", preview(context, snapshot, &draft), title = newt_core::build_info::agent_title());
                 let interaction = SurfaceInteraction::blocking(interaction_form::confirm(
                     body,
                     "Cancel is the default. Review all paths and separate approvals before saving.",

@@ -26,7 +26,12 @@ fn configuration_file(base: Option<PathBuf>, project: Option<PathBuf>) -> String
     let path = match (base, project) {
         (Some(base), Some(project)) if base == project => base,
         (Some(path), None) | (None, Some(path)) => path,
-        _ => return "the resolved Newt configuration".into(),
+        _ => {
+            return format!(
+                "the resolved {title} configuration",
+                title = newt_core::build_info::agent_title()
+            )
+        }
     };
     path.display().to_string().escape_debug().to_string()
 }

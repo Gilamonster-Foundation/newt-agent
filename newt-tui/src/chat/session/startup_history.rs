@@ -133,7 +133,8 @@ impl Launch<'_> {
                         crate::ResumeNameResolve::NotFound => anyhow::bail!(
                             "No conversation matches {name:?} in this workspace. \
                              If you changed Git branches, resume on the branch where you started. \
-                             Run newt and use /resume to browse this workspace."
+                             Run {agent} and use /resume to browse this workspace.",
+                            agent = newt_core::build_info::agent_name()
                         ),
                     };
                     Some(resume_exact_conversation(&mut resume_ctx, &id)?)
@@ -192,8 +193,9 @@ impl Launch<'_> {
                     startup_notice = None;
                     print_newt(
                         &format!(
-                            "that conversation is open in another newt (pid {pid} on {host}) — \
-                         starting a fresh one instead (/resume to pick another)"
+                            "that conversation is open in another {agent} (pid {pid} on {host}) — \
+                         starting a fresh one instead (/resume to pick another)",
+                            agent = newt_core::build_info::agent_name()
                         ),
                         color,
                         verbose,

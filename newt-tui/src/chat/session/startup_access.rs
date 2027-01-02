@@ -140,7 +140,7 @@ impl Launch<'_> {
             .clone()
             .map(|guard| guard as _);
         if workspace_settings.profile.is_some() {
-            print_newt("Saved workspace settings active. Changes in /settings workspaces apply after a full Newt restart.", color, verbose);
+            print_newt(&format!("Saved workspace settings active. Changes in /settings workspaces apply after a full {title} restart.", title = newt_core::build_info::agent_title()), color, verbose);
         }
         let smart_startup_caveats = cap.caveats().clone();
         let smart_config = cfg.smart_harness.clone().filter(|config| config.enabled);

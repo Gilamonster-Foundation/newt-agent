@@ -727,11 +727,11 @@ async fn run_with_flow(
 /// sandbox, and whether to copy the operator's own git settings. Asked and
 /// written through `/settings`' own fields, so the two cannot drift.
 fn offer_sandbox_git(op: &Operator<'_>) {
-    op.say(
+    op.say(&newt_core::build_info::name_the_agent(
         "Sandbox git: git the model runs never reads your ~/.gitconfig. \
-         Choose what it uses instead, and how newt signs its own commits \
+         Choose what it uses instead, and how {agent} signs its own commits \
          (/settings changes these later).",
-    );
+    ));
     for field in [
         crate::settings_form::Field::GitAuthor,
         crate::settings_form::Field::GitConfig,
@@ -1127,7 +1127,7 @@ fn choose_backend(op: &Operator<'_>) -> anyhow::Result<BackendChoice> {
                 ("1", "Ollama on this machine (http://127.0.0.1:11434)"),
                 (
                     "2",
-                    "Another machine (hostname or URL — newt probes Ollama / llama.cpp / vLLM)",
+                    &*newt_core::build_info::name_the_agent("Another machine (hostname or URL — {agent} probes Ollama / llama.cpp / vLLM)"),
                 ),
                 (
                     "3",
@@ -1581,8 +1581,9 @@ async fn configure_preset(
     if !preset.default_headers.is_empty() {
         // Limitation L1 (docs/provider-presets.md): carried, not sent.
         op.say(&format!(
-            "  Note: {} suggests extra request headers; newt does not send custom headers yet.",
-            preset.label()
+            "  Note: {} suggests extra request headers; {} does not send custom headers yet.",
+            preset.label(),
+            newt_core::build_info::agent_name()
         ));
     }
 

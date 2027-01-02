@@ -2005,7 +2005,7 @@ fn extract_decisions(asks: &[AtomicAsk]) -> (Vec<DecisionLock>, bool) {
 fn overflow_decision() -> DecisionLock {
     DecisionLock {
         question: format!(
-            "This request exceeds Newt's bounded intake capacity ({MAX_CONCRETE_DECISIONS} decisions or {MAX_ATOMIC_ASKS} asks). Use /new, then start a smaller task before execution."
+            "This request exceeds {title}'s bounded intake capacity ({MAX_CONCRETE_DECISIONS} decisions or {MAX_ATOMIC_ASKS} asks). Use /new, then start a smaller task before execution.", title = crate::build_info::agent_title()
         ),
         status: DecisionStatus::Pending,
         source: None,

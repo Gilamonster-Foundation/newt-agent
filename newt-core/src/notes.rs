@@ -409,8 +409,9 @@ impl NoteStore {
             }
         }
         anyhow::bail!(
-            "could not acquire {} — another newt appears to be writing NOTES.md; try again",
-            lock.display()
+            "could not acquire {} — another {agent} appears to be writing NOTES.md; try again",
+            lock.display(),
+            agent = crate::build_info::agent_name()
         )
     }
 

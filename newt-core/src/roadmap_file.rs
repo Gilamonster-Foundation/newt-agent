@@ -72,10 +72,11 @@ impl RoadmapFile {
         let file: Self = toml::from_str(s)?;
         if file.schema_version > ROADMAP_FILE_SCHEMA_VERSION {
             anyhow::bail!(
-                "roadmap file schema_version {} is newer than this newt understands ({}) — \
-                 upgrade newt to import it",
+                "roadmap file schema_version {} is newer than this {agent} understands ({}) — \
+                 upgrade {agent} to import it",
                 file.schema_version,
-                ROADMAP_FILE_SCHEMA_VERSION
+                ROADMAP_FILE_SCHEMA_VERSION,
+                agent = crate::build_info::agent_name()
             );
         }
         if file.id.is_empty()

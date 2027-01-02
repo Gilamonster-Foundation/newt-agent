@@ -239,7 +239,12 @@ impl Field {
         use newt_core::role_profile::Cognition;
         use newt_core::{Initiative, Tenacity};
         let owned = |pairs: &[(&'static str, &str)]| -> ValueSpace {
-            ValueSpace::Choice(pairs.iter().map(|(v, d)| (*v, (*d).to_string())).collect())
+            ValueSpace::Choice(
+                pairs
+                    .iter()
+                    .map(|(v, d)| (*v, newt_core::build_info::name_the_agent(d)))
+                    .collect(),
+            )
         };
         match self {
             Self::EditMode => owned(&[
@@ -332,10 +337,10 @@ impl Field {
                 ),
             ]),
             Self::GitSigning => owned(&[
-                ("off", "newt's commits are unsigned (default)"),
+                ("off", "{agent}'s commits are unsigned (default)"),
                 (
                     "harness",
-                    "a harness key newt holds (created if `signing_key` is unset)",
+                    "a harness key {agent} holds (created if `signing_key` is unset)",
                 ),
                 (
                     "operator",
@@ -343,7 +348,7 @@ impl Field {
                 ),
             ]),
             Self::Prefix => owned(&[
-                ("ctrl+space", "collides with nothing in newt (default)"),
+                ("ctrl+space", "collides with nothing in {agent} (default)"),
                 (
                     "ctrl+a",
                     "GNU Screen's; shadows line-start in emacs/nano editing",
@@ -1288,7 +1293,10 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
             path => {
                 // An unusable file is refused here, not reported as active.
                 newt_core::SystemPromptOverride::read_typed(path).map_err(|e| {
-                    format!("{e}; nothing changed, newt keeps sending its previous prompt")
+                    format!(
+                        "{e}; nothing changed, {agent} keeps sending its previous prompt",
+                        agent = newt_core::build_info::agent_name()
+                    )
                 })?;
                 newt_core::process_env::set_var(newt_core::SYSTEM_PROMPT_FILE_ENV, path);
             }

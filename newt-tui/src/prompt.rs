@@ -155,7 +155,7 @@ pub const PROMPT_TOKENS: &[(&str, &str, &str)] = &[
     ("$HOST", "\\h", "hostname"),
     ("$WS", "\\w", "workspace basename"),
     ("$PATH", "\\W", "full workspace path"),
-    ("$VERSION", "\\v", "newt version"),
+    ("$VERSION", "\\v", "version"),
     (
         "$TOOLS",
         "\\T",

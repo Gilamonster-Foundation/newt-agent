@@ -592,9 +592,10 @@ fn resource_mismatch_error(
             "the URL clients use"
         };
         return error(format!(
-            "{head} {:?}, which is not an https URL newt can approve; ask the gateway \
+            "{head} {:?}, which is not an https URL {agent} can approve; ask the gateway \
              owner to advertise {ask}",
-            clip(advertised)
+            clip(advertised),
+            agent = newt_core::build_info::agent_name()
         ));
     }
     let caution =
@@ -624,10 +625,11 @@ fn resource_mismatch_error(
         "{head} `{advertised}` (metadata from {:?}). {caution} {set_url}If the server is \
          reached through a gateway that names it that way, `oauth_resource = \"{advertised}\"` \
          on this server's entry (in mcp.toml, or in config.toml where the server is defined) \
-         approves it: newt then asks the authorization server for that identifier and still \
+         approves it: {agent} then asks the authorization server for that identifier and still \
          sends the token only to this server's `url`. Otherwise ask the gateway owner to \
          advertise the URL clients use",
-        clip(metadata_url)
+        clip(metadata_url),
+        agent = newt_core::build_info::agent_name()
     ))
 }
 
@@ -1554,7 +1556,7 @@ async fn register_public_client(
         ))?;
     if returned_method != "none" || object.contains_key("client_secret") {
         anyhow::bail!(
-            "dynamic client registration returned a confidential client; newt requested a public PKCE client"
+            "dynamic client registration returned a confidential client; {agent} requested a public PKCE client", agent = newt_core::build_info::agent_name()
         );
     }
     let returned_redirects = serde_json::from_value::<Vec<String>>(
@@ -2315,7 +2317,12 @@ async fn prepare_login(
         let had_manifest = credential_manifest_path(&dir, server_name).exists();
         if let Err(error) = migrate_legacy_credentials(&dir, server_name, &transaction) {
             if had_manifest {
-                return Err(error).context("validating Newt MCP credential generation");
+                return Err(error).with_context(|| {
+                    format!(
+                        "validating {title} MCP credential generation",
+                        title = newt_core::build_info::agent_title()
+                    )
+                });
             }
             tracing::warn!(
                 "ignoring unusable legacy MCP credentials for `{server_name}` during explicit re-authentication: {error:#}"
@@ -2581,17 +2588,19 @@ fn callback_path_note(
 ) -> Option<String> {
     match configured.callback_path.as_deref() {
         Some(path) => Some(format!(
-            "Callback path (oauth_callback_path): `{path}`. Newt's per-issuer callback \
+            "Callback path (oauth_callback_path): `{path}`. {title}'s per-issuer callback \
              separation is off for `{server_name}`; the `state` check and, when the server \
-             returns it, `iss` remain."
+             returns it, `iss` remain.",
+            title = newt_core::build_info::agent_title()
         )),
         None if client_is_static(client) => None,
         None => Some(format!(
             "(If the browser reports `redirect_uri not allowed for this client`, this server may \
              accept only a fixed callback path. `oauth_callback_path = \"/callback\"` on \
              `{server_name}`'s entry (in mcp.toml, or in config.toml where the server is \
-             defined) registers that path instead, at the cost of newt's per-issuer callback \
-             separation; then run `newt auth {server_name}` again.)"
+             defined) registers that path instead, at the cost of {agent}'s per-issuer callback \
+             separation; then run `newt auth {server_name}` again.)",
+            agent = newt_core::build_info::agent_name()
         )),
     }
 }

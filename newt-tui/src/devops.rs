@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 use watch::Watch;
 pub(crate) use watch::{backend, clean_line};
 
-const PREREQUISITE: &str =
-    "Launch newt inside a Herdr terminal with its local API socket to use /devops.";
+fn prerequisite() -> String {
+    newt_core::build_info::name_the_agent(
+        "Launch {agent} inside a Herdr terminal with its local API socket to use /devops.",
+    )
+}
 pub(crate) const HELP: &str = "\
 /devops on [vertical|horizontal|attach PANE]   Share a shell for coaching
 /devops watch [SECONDS]                       Watch progress (default 10s)
@@ -50,13 +53,14 @@ impl Herdr {
     pub(crate) fn from_env() -> Result<Self> {
         ensure!(
             std::env::var("HERDR_ENV").as_deref() == Ok("1"),
-            "{PREREQUISITE}"
+            "{}",
+            prerequisite()
         );
         Ok(Self {
             socket: std::env::var_os("HERDR_SOCKET_PATH")
-                .context(PREREQUISITE)?
+                .with_context(prerequisite)?
                 .into(),
-            parent: std::env::var("HERDR_PANE_ID").context(PREREQUISITE)?,
+            parent: std::env::var("HERDR_PANE_ID").with_context(prerequisite)?,
         })
     }
 
@@ -65,7 +69,7 @@ impl Herdr {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
-        let mut stream = UnixStream::connect(&self.socket).context(PREREQUISITE)?;
+        let mut stream = UnixStream::connect(&self.socket).with_context(prerequisite)?;
         let wait = if method == "agent.start" { 35 } else { 3 };
         stream.set_read_timeout(Some(Duration::from_secs(wait)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -92,7 +96,8 @@ impl Herdr {
     #[cfg(not(unix))]
     pub(crate) fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
         bail!(
-            "{PREREQUISITE} Use Herdr in WSL on Windows (socket {}).",
+            "{} Use Herdr in WSL on Windows (socket {}).",
+            prerequisite(),
             self.socket.display()
         )
     }
@@ -218,7 +223,8 @@ impl DevOps {
     ) -> Result<&'a mut Self> {
         ensure!(
             interactive,
-            "DevOps needs an interactive Newt pane inside Herdr."
+            "DevOps needs an interactive {title} pane inside Herdr.",
+            title = newt_core::build_info::agent_title()
         );
         if current.is_none() || !options.is_empty() {
             *current = Some(Self::open(options, cwd, conversation)?);

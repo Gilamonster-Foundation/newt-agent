@@ -97,7 +97,12 @@ the default ([initiative.families]); the rounds per level are
 /// A single-page `--help` for one command — usage, what it does, and a couple of
 /// examples. `None` for an unknown topic. Kept terse on purpose: newt's help is
 /// a one-screen reference (the man-page-style browser is gilamonster's job).
-pub(super) fn command_help_page(cmd: &str) -> Option<&'static str> {
+pub(super) fn command_help_page(cmd: &str) -> Option<String> {
+    help_page_text(cmd).map(newt_core::build_info::name_the_agent)
+}
+
+/// A page with `{agent}` and `{Agent}` where the agent's name goes.
+fn help_page_text(cmd: &str) -> Option<&'static str> {
     let page = match canonical_help_topic(cmd) {
         "settings" => {
             "\
@@ -352,9 +357,9 @@ or /resume."
   /resume <n>        reopen the n-th row from the last listing
   /resume <id>       reopen by id or unique prefix
 
-Markers: ▶ current · ● open in another newt · ○ resumable. Reopening a
-conversation another live newt holds is refused (it would mix turns) —
-this is how #1030 keeps multiple newts from colliding."
+Markers: ▶ current · ● open in another {agent} · ○ resumable. Reopening a
+conversation another live {agent} holds is refused (it would mix turns) —
+this is how #1030 keeps multiple {agent}s from colliding."
         }
         "transcript" => {
             "\
@@ -447,7 +452,7 @@ Examples:
         "doctor" => {
             "\
 /doctor (also /status doctor) checks the active chat token counter.
-After a counter 403, Newt tests chat with a short synthetic prompt that may
+After a counter 403, {Agent} tests chat with a short synthetic prompt that may
 incur usage. No conversation content is sent. Run newt doctor in a shell
 to check all configured backends."
         }
@@ -480,7 +485,7 @@ identity, and resolved backend details that drive this prompt.
     email is known, then the Harness: provenance line.
 
   The email in a trailer identifies the HARNESS, not the model, so a
-  harness signs its own address and never another's. Under newt's own
+  harness signs its own address and never another's. Under {agent}'s own
   address the account name is not repeated: the qualifier carries only
   what the address does not already say — `(v<version> <build>)`, or
   `(flock v<version> <build>)` for a flock member. A foreign harness keeps its
@@ -544,7 +549,7 @@ enable/disable rewrites ~/.newt/config.toml."
   /devops on         open a shared Herdr shell for coaching; /help devops lists its controls
   /mode default      return to normal chat (also /mode reset)
 
-Modes guide working style. Plan may update Newt's plan ledger and session
+Modes guide working style. Plan may update {Agent}'s plan ledger and session
 state but cannot mutate the workspace; diagnose is bounded read-only
 research. In Auto, the model may select chat, dev, admin, plan, or diagnose
 for a later action-shaped turn; protected intake still wins, and only the
@@ -583,7 +588,7 @@ preset, and a default working directory inside the workspace. Optionally select
 a default workspace for future launches. Review the resolved paths and confirm;
 Cancel is the default. Settings and keys must remain protected from model access.
 
-Saved changes require a real Newt process restart; /restart only resets the
+Saved changes require a real {Agent} process restart; /restart only resets the
 conversation. Current authority and jobs stay unchanged. Removing a profile or
 directory does not remove separate approvals or access through a parent grant.
 Network permissions and configured development-command extras remain separate.
@@ -609,7 +614,7 @@ While a tool is active, Up/Down scroll retained output. Space or Enter toggles
 the boundary: ⧉ expands up to the terminal's safe capacity; ▣ collapses it.
 Completed bodies are memory-only and bounded; older IDs can expire.
 
-The mouse is newt's by default ([tui] mouse_viewport): a click folds or unfolds
+The mouse is {agent}'s by default ([tui] mouse_viewport): a click folds or unfolds
 an excerpt, the wheel scrolls an open one, and a drag selects text and copies
 it on release. In a Rich session, wheel up outside an open result to browse
 recent rows and click older prompts. End or Esc returns to your draft.
@@ -657,7 +662,7 @@ Persist with [tui] edit_mode. Press Ctrl-h/^G/:help in-editor for the cheatsheet
             "\
 /exit · /quit (or bare exit/quit, Ctrl-D) — leave the session
 
-When the active conversation is saved, Newt prints a command with its full ID.
+When the active conversation is saved, {Agent} prints a command with its full ID.
 Run it from the same workspace to resume, or use /resume to browse.
 New sessions start fresh by default. Set [conversations] resume = true
 to reopen the latest conversation automatically."

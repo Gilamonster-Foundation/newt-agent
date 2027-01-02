@@ -219,7 +219,9 @@ pub fn apply(dir: &Path, mv: &Move) -> Result<Option<String>, String> {
     #[cfg(not(all(feature = "ast", feature = "confine")))]
     {
         let _ = (dir, mv);
-        Err("this build of newt has no Rust parser, so it cannot move code".into())
+        Err(crate::build_info::name_the_agent(
+            "this build of {agent} has no Rust parser, so it cannot move code",
+        ))
     }
 }
 

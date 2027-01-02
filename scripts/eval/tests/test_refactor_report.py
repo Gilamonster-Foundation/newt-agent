@@ -96,6 +96,40 @@ class ComposedReport(unittest.TestCase):
             report["original_model_draft"], payload["original_model_draft"]
         )
 
+    def test_a_report_reviewed_under_another_name_keeps_its_corrections(self):
+        import json
+        from refactor_report import content_id, encode, project_report
+
+        payload = self.fixture()
+        record = payload["review_records"][0]
+        old_cid = record["metadata"]["review_cid"]
+        body = record["body"].replace("by newt:", "by gila:")
+        new_cid = content_id(encode(json.loads(body)))
+        metadata = record["metadata"] | {
+            "review_cid": new_cid,
+            "bytes": len(body.encode()),
+        }
+        renamed = (
+            payload["report"]
+            .replace("by newt:", "by gila:")
+            .replace("newt review:", "gila review:")
+            .replace(old_cid, new_cid)
+        )
+        plain = project_report(
+            payload["report"], [(record["body"], json.dumps(record["metadata"]))]
+        )
+        named = project_report(renamed, [(body, json.dumps(metadata))])
+        self.assertEqual(len(named["corrections"]), 1)
+        self.assertEqual(
+            [c["actual"] for c in named["corrections"]],
+            [c["actual"] for c in plain["corrections"]],
+        )
+        self.assertEqual(named["claim_text"], plain["claim_text"])
+        self.assertEqual(named["review_cid"], new_cid)
+        unretained = renamed.rsplit("\n\n", 1)[0] + "\n\ngila review: evidence unavailable"
+        with self.assertRaisesRegex(ValueError, "no retained"):
+            project_report(unretained, [])
+
     def test_modified_report_or_audit_is_not_verified(self):
         import json
 

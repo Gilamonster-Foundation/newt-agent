@@ -241,7 +241,10 @@ impl Session<'_> {
             .reapply(resolve_tui(&self.env.cfg), self.env.workspace)
         {
             print_newt(
-                "permissions can only narrow within a session — restart newt to widen",
+                &format!(
+                    "permissions can only narrow within a session — restart {agent} to widen",
+                    agent = newt_core::build_info::agent_name()
+                ),
                 self.ui.color,
                 self.ui.verbose,
             );

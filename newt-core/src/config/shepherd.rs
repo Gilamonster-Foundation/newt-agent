@@ -14,8 +14,14 @@ pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
 /// and while shepherding is off plan approval shows it for a plan that
 /// shepherding would hand to members, so the operator can answer discuss,
 /// type `/flock shepherd on` and approve the same plan again.
-pub const SHEPHERDING_HINT: &str = "Shepherding lets newt manage a flock of sub-agents, \
+const SHEPHERDING_HINT: &str = "Shepherding lets {agent} manage a flock of sub-agents, \
      in workflows it scripts. You approve each workflow before it runs.";
+
+/// [`SHEPHERDING_HINT`] with the agent's name filled in.
+#[must_use]
+pub fn shepherding_hint() -> String {
+    crate::build_info::name_the_agent(SHEPHERDING_HINT)
+}
 
 /// The `shepherd` session setting: is shepherding on?
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

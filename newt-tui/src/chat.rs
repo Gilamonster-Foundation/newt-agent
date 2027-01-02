@@ -1089,7 +1089,7 @@ struct AwaitingApproval {
 struct ShepherdAt {
     at: newt_core::config::AtApproval,
     /// Shepherding is off, and on it would hand this plan to members: the
-    /// question carries [`newt_core::config::SHEPHERDING_HINT`].
+    /// question carries [`newt_core::config::shepherding_hint`].
     hint: bool,
 }
 
@@ -1399,7 +1399,7 @@ fn run_plan_approval_with(
     };
     let hinted;
     let question = if shepherd.hint {
-        hinted = format!("{}\n{question}", newt_core::config::SHEPHERDING_HINT);
+        hinted = format!("{}\n{question}", newt_core::config::shepherding_hint());
         hinted.as_str()
     } else {
         question

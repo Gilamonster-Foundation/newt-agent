@@ -10,7 +10,7 @@ const FILE_PATH_DESCRIPTION: &str = "Absolute or workspace-relative file path. \
 /// a build with `confine` has the brokers (#3160), so only it says so.
 #[cfg(feature = "confine")]
 const PUBLISH_RECIPE: &str = " To publish, run `git push origin` and `gh pr create --base <base> \
-    --head <branch> --title … --body …` as standalone commands; newt brokers them with the \
+    --head <branch> --title … --body …` as standalone commands; {agent} brokers them with the \
     operator's credentials.";
 #[cfg(not(feature = "confine"))]
 const PUBLISH_RECIPE: &str = "";
@@ -45,7 +45,7 @@ pub(crate) fn tool_definitions_with_dialect(
                 // #2949: what the tool does, how to publish (PUBLISH_RECIPE),
                 // the wall, and the dialect.
                 // Authority and recovery guidance live in the denial result.
-                "description": format!("{}{PUBLISH_RECIPE} {} {}", "Run a command in the workspace shell and return its output and exit status.", super::shell::run_command_limit_sentence(command_budget), shell_dialect),
+                "description": format!("{}{} {} {}", "Run a command in the workspace shell and return its output and exit status.", crate::build_info::name_the_agent(PUBLISH_RECIPE), super::shell::run_command_limit_sentence(command_budget), shell_dialect),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1084,18 +1084,18 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         // Edit aliases — different arg shape; point at edit_file's signature.
         "str_replace_editor" | "str_replace" | "str-replace-editor" | "apply_patch" | "edit"
         | "editor" | "replace_in_file" | "search_replace" => Some(AliasOutcome::Correct(format!(
-            "'{name}' is not a newt tool. To change an existing file, call \
+            "'{name}' is not a {agent} tool. To change an existing file, call \
                  edit_file with {{\"path\", \"old_string\", \"new_string\"}} \
                  (replaces one exact occurrence). For a new file or a full \
-                 rewrite, call write_file with {{\"path\", \"content\"}}."
+                 rewrite, call write_file with {{\"path\", \"content\"}}.", agent = crate::build_info::agent_name()
         ))),
         // Create-file aliases — point at write_file.
         "create_file" | "new_file" | "createfile" | "add_file" | "touch" => {
             Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. To create or overwrite a file, call \
+                "'{name}' is not a {agent} tool. To create or overwrite a file, call \
                  write_file with {{\"path\", \"content\"}}. To change part of an \
                  existing file, call edit_file with \
-                 {{\"path\", \"old_string\", \"new_string\"}}."
+                 {{\"path\", \"old_string\", \"new_string\"}}.", agent = crate::build_info::agent_name()
             )))
         }
         // Delete-file aliases — point at delete_file. `rm` typed as a shell
@@ -1104,9 +1104,9 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         // semantics beyond plain file deletion.
         "remove_file" | "delete" | "remove" | "unlink" | "rm_file" => {
             Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. To remove one file, call delete_file \
+                "'{name}' is not a {agent} tool. To remove one file, call delete_file \
                  with {{\"path\"}}. It is governed by fs_write permissions and \
-                 prompts the operator when a grant is needed."
+                 prompts the operator when a grant is needed.", agent = crate::build_info::agent_name()
             )))
         }
         // #721 mkdir coach — newt has no directory-creation tool, and the model
@@ -1118,18 +1118,15 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         // already a create-file alias above (→ write_file), and a second arm
         // would be a duplicate match.
         "mkdir" | "make_dir" | "makedirs" | "mkdirs" | "create_dir" | "create_directory" => {
-            Some(AliasOutcome::Correct(
-                "newt has no mkdir/touch tool — call write_file; it creates parent \
+            Some(AliasOutcome::Correct(format!("{agent} has no mkdir/touch tool — call write_file; it creates parent \
                  directories automatically (create_dir_all). For an empty file, call \
-                 write_file with empty content."
-                    .to_string(),
-            ))
+                 write_file with empty content.", agent = crate::build_info::agent_name())))
         }
         // Read / list aliases — point at read_file / list_dir.
         "cat" | "open_file" | "view_file" | "view" | "open" => {
             Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. To read a file, call read_file with \
-                 {{\"path\"}}. To list a directory, call list_dir with {{\"path\"}}."
+                "'{name}' is not a {agent} tool. To read a file, call read_file with \
+                 {{\"path\"}}. To list a directory, call list_dir with {{\"path\"}}.", agent = crate::build_info::agent_name()
             )))
         }
         // #716 + #715 PR2 PLAN — start/revise a plan. The arg shape is free prose,
@@ -1141,10 +1138,10 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         // alias of itself; `set_plan`/`plan_advance` no longer exist.
         "make_plan" | "create_plan" | "plan" | "planning" | "todo" | "todos" | "todo_write" => {
             Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. To start or revise your plan, call update_plan with \
+                "'{name}' is not a {agent} tool. To start or revise your plan, call update_plan with \
                  {{\"plan\":[{{\"step\",\"status\"}}]}} — send the full ordered list each time, \
                  each step's status one of pending/in_progress/completed (exactly one \
-                 in_progress)."
+                 in_progress).", agent = crate::build_info::agent_name()
             )))
         }
         // #715 PR2 ADVANCE-ish verbs — there is no longer a separate "advance" tool;
@@ -1152,9 +1149,9 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         // marked completed. Coach the model back to update_plan.
         "next_step" | "complete_step" | "finish_step" | "mark_done" | "step_done" => {
             Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. To advance your plan, call update_plan with the \
+                "'{name}' is not a {agent} tool. To advance your plan, call update_plan with the \
                  full plan and mark the finished step \"completed\" (and the next one \
-                 \"in_progress\")."
+                 \"in_progress\").", agent = crate::build_info::agent_name()
             )))
         }
         // #716 PLAN-READ — read the current plan. plan_get takes no args, so the
@@ -1181,11 +1178,8 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         | "what_tools" | "tools" => Some(AliasOutcome::Rewrite("tool_search")),
         // #716 WORKFLOW — no workflow/pipeline primitive exists; redirect to the
         // plan tools.
-        "workflow" | "run_workflow" | "start_workflow" | "pipeline" => Some(AliasOutcome::Correct(
-            "newt has no workflow tool; sequence the work with update_plan (the full ordered \
-                 plan with statuses)."
-                .to_string(),
-        )),
+        "workflow" | "run_workflow" | "start_workflow" | "pipeline" => Some(AliasOutcome::Correct(format!("{agent} has no workflow tool; sequence the work with update_plan (the full ordered \
+                 plan with statuses).", agent = crate::build_info::agent_name()))),
         // #727 BUDGET — "how much context do I have left" reaches. get_context_remaining
         // takes no args (it is a self-read), so the foreign call's (empty) arg shape
         // matches: safe to silently Rewrite. The real name `get_context_remaining` is

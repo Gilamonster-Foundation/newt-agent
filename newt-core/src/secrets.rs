@@ -62,7 +62,7 @@ pub enum TokenFileKind {
 pub enum SecretsError {
     #[error(
         "token file {path} is passphrase-protected and no passphrase is available; \
-         set {PASSPHRASE_ENV} for headless runs, or start newt interactively to unlock"
+         set {PASSPHRASE_ENV} for headless runs, or start {agent} interactively to unlock", agent = crate::build_info::agent_name()
     )]
     PassphraseRequired { path: PathBuf },
     #[error("wrong passphrase for {path}")]
