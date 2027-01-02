@@ -322,6 +322,42 @@ async fn summarize_middle_chunks_and_reduces_when_over_cap() {
     );
 }
 
+/// #4010: a summary of a long middle ran for tens of minutes behind a row
+/// that only counted seconds. Each request of a chunked summary says which
+/// part it is, so the row can.
+#[tokio::test]
+async fn a_chunked_summary_names_the_part_it_is_on() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let s: Summarizer = Box::new(move |_request| {
+        record.lock().unwrap().push(summary_part());
+        Box::pin(async { Ok(("PART".to_string(), None)) })
+    });
+    let big = "x".repeat(1_000);
+    let middle: Vec<Value> = (0..6).map(|_| user(&big)).collect();
+    summarize_middle(&*s, "task", &middle, 2_500, None).await;
+    let seen = seen.lock().unwrap().clone();
+    let parts: Vec<(usize, usize)> = seen.iter().flatten().copied().collect();
+    let count = parts.len();
+    assert!(count > 1, "every chunk names its part: {seen:?}");
+    assert_eq!(parts, (1..=count).map(|i| (i, count)).collect::<Vec<_>>());
+    assert_eq!(
+        seen.last(),
+        Some(&None),
+        "the pass that combines the parts is no part: {seen:?}"
+    );
+
+    // A summary that fits one request is no part.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let s: Summarizer = Box::new(move |_request| {
+        record.lock().unwrap().push(summary_part());
+        Box::pin(async { Ok(("SUMMARY".to_string(), None)) })
+    });
+    summarize_middle(&*s, "task", &[user("alpha")], 100_000, None).await;
+    assert_eq!(*seen.lock().unwrap(), vec![None]);
+}
+
 #[tokio::test]
 async fn summarize_middle_all_chunks_fail_degrades_to_none() {
     let calls = Arc::new(AtomicUsize::new(0));

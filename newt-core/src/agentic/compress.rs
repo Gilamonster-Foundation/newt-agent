@@ -76,6 +76,13 @@ mod prompt_calibration;
 pub type SummarizeFuture =
     Pin<Box<dyn Future<Output = anyhow::Result<(String, Option<crate::TokenUsage>)>> + Send>>;
 
+/// Which part of a chunked summary the running request is, as `(part, of)`.
+/// `None` for a summary that fits one request and for the pass that combines
+/// the parts. A progress row reads it when the summarizer is called (#4010).
+pub fn summary_part() -> Option<(usize, usize)> {
+    None
+}
+
 /// The summarizer injected into the agentic loop (`ChatCtx::summarizer`):
 /// given the assembled (already-redacted) summary request, returns the
 /// summary text and its usage (#2313). Mirrors the `Summarizing` provider's `with_summarizer`
