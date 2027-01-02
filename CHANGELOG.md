@@ -36,6 +36,11 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   terminal no longer appear in the live output of a running command. They were
   already left out of the result (#3997).
 
+- On the Responses backend, a request refused as too large, with no window
+  named in the error, no longer lowers the context ceiling for the rest of the
+  turn. The working budget drops and each accepted request raises it again.
+  The other backends got this in 0.9.1 (#4010).
+
 ## [0.9.1] — 2027-01-01
 
 ### Added

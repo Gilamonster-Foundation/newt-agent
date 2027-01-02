@@ -988,8 +988,11 @@ pub(crate) async fn openai_responses_complete_with_prompt_and_artifacts(
 
             match dispatch {
                 Ok(j) => {
-                    // Success renews recovery attempts, not the learned budget.
+                    // Success renews recovery attempts, not the learned ceiling.
+                    // #4010: after a refusal that named nothing it steps the
+                    // working budget back toward what it was.
                     cw_retries = 0;
+                    budget_state.accepted();
                     break j;
                 }
                 Err(e) => {
@@ -1073,7 +1076,16 @@ pub(crate) async fn openai_responses_complete_with_prompt_and_artifacts(
                             // the soft budget to the new hard ceiling, and recompute
                             // the authoritative preflight bound — the endpoint's parsed
                             // hard limit is authoritative from here on.
-                            budget_state.recover_from_cw400(recovered_budget);
+                            // #4010: only a window or numbers the server named
+                            // are a hard ceiling. A refusal that names nothing
+                            // lowers the working budget.
+                            if recovered_window.is_none()
+                                && cw_overflow::parse_context_window_error(&e.to_string()).is_none()
+                            {
+                                budget_state.recover_from_inferred_refusal(recovered_budget);
+                            } else {
+                                budget_state.recover_from_cw400(recovered_budget);
+                            }
                             // #1528 B3: the compaction "dance" is the ONE shared
                             // `compact_responses_input` — the SAME path the PROACTIVE
                             // pre-dispatch guard uses. A successful compaction (or a

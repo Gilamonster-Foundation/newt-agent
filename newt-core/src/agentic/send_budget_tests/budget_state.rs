@@ -248,3 +248,54 @@ fn responses_budget_moves_only_in_the_safe_direction() {
         "a later larger recovered window cannot raise the hard ceiling",
     );
 }
+
+/// #4010: a refusal that names no window lowers the working budget and leaves
+/// the learned ceiling alone. Accepted rounds step the budget back toward what
+/// it was, never past it, and a refusal that names a limit ends that.
+#[test]
+fn responses_inferred_refusal_lowers_the_budget_not_the_ceiling() {
+    let mut s = ResponsesBudgetState::new(Some(65_536), 80, None, None, None, None);
+    let declared = s.learned_hard_ceiling();
+    assert_eq!(declared, Some(52_428));
+    assert_eq!(s.actionable_input_budget(), declared);
+
+    s.recover_from_inferred_refusal(10_000);
+    assert_eq!(
+        s.learned_hard_ceiling(),
+        declared,
+        "the ceiling is not pinned"
+    );
+    assert_eq!(s.soft_send_budget(), Some(10_000));
+    assert_eq!(
+        s.actionable_input_budget(),
+        Some(10_000),
+        "preflight and the self-read follow the working budget"
+    );
+    assert_eq!(s.exposure_budget(), Some(10_000));
+
+    // A second refusal before any accepted round keeps the first target.
+    s.recover_from_inferred_refusal(8_000);
+    assert_eq!(s.soft_send_budget(), Some(8_000));
+
+    let mut last = 8_000;
+    for _ in 0..64 {
+        s.accepted();
+        let now = s.actionable_input_budget().unwrap();
+        assert!(now >= last && now <= 52_428, "{last} then {now}");
+        last = now;
+    }
+    assert_eq!(last, 52_428, "accepted rounds reach the budget from before");
+    assert_eq!(s.learned_hard_ceiling(), declared);
+
+    // A named limit is a ceiling: nothing steps past it afterwards.
+    s.recover_from_inferred_refusal(10_000);
+    s.recover_from_cw400(20_000);
+    s.accepted();
+    assert_eq!(s.actionable_input_budget(), Some(20_000));
+    assert_eq!(s.learned_hard_ceiling(), Some(20_000));
+
+    // An accepted round with no refusal behind it changes nothing.
+    let mut untouched = ResponsesBudgetState::new(Some(65_536), 80, None, None, None, None);
+    untouched.accepted();
+    assert_eq!(untouched.actionable_input_budget(), declared);
+}
