@@ -830,6 +830,34 @@ fn mixed_inspection_and_implementation_requires_the_usual_change() {
     assert!(inspection_step("Identify the cause of the compile error"));
 }
 
+#[test]
+fn a_step_that_only_runs_a_check_is_told_from_one_that_edits() {
+    for only in [
+        "Run cargo test for display module in worktree to verify green",
+        "Re-run the test suite and confirm it passes",
+        "Run the tests, and verify they pass",
+        "Run cargo test and cargo clippy",
+        "Confirm that clippy is clean",
+    ] {
+        assert!(check_only_step(only), "{only}");
+    }
+    for edits in [
+        "Run the tests and fix what fails",
+        "Run cargo fmt",
+        "Run cargo clippy --fix",
+        "Run the build script to regenerate bindings",
+        "Verify input lengths before parsing",
+        "",
+        "Verify the output; correct the parser",
+        "Add tests for the parser",
+        "Test the parser with new cases",
+        "Inspect the test failure",
+        "Running total in the footer",
+    ] {
+        assert!(!check_only_step(edits), "{edits}");
+    }
+}
+
 both!(no_change_with_a_passing_check_finishes_without_landing_or_review);
 /// A check-shaped step is done when the unchanged tree passes its check.
 async fn no_change_with_a_passing_check_finishes_without_landing_or_review() {

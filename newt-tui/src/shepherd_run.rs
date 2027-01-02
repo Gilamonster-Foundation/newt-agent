@@ -50,6 +50,8 @@ pub(crate) struct Stopped {
     /// operator approves from here starts there and not at the checkout,
     /// which no run switches and which therefore does not hold those steps.
     pub tip: Option<String>,
+    /// The planner has had its one turn to correct a refused plan.
+    pub corrected: bool,
 }
 
 pub(crate) struct ApprovedCheckout {
@@ -98,14 +100,36 @@ pub(crate) fn checkout_for_approval(
         .model_text_utf8()
         .map_err(|e| e.to_string())?;
     let (host, anchor) = if let Some((repo, base)) = stopped.and_then(|s| s.checkout.as_ref()) {
+        let landed = stopped.is_some_and(|s| s.tip.is_some());
         let mut resumed = plan.clone();
         resumed.cwd.get_or_insert_with(|| repo.clone());
         resumed.base_ref.get_or_insert_with(|| base.clone());
-        let bound = host.for_plan(cwd, &resumed, prompt, caveats)?;
-        if bound.0.root() != *repo || bound.1 != *base {
-            return Err(format!("The stopped run belongs to {repo} @ {base}. Resume at that base or start a fresh task."));
+        match host.clone().for_plan(cwd, &resumed, prompt, caveats) {
+            Ok(bound) if bound.0.root() == *repo && (bound.1 == *base || !landed) => bound,
+            // Its landed steps are on a branch of that checkout.
+            _ if landed && (plan.cwd.is_some() || plan.base_ref.is_some()) => {
+                return Err(format!(
+                    "The stopped run landed steps in {repo} @ {base}, and this plan does not \
+                     continue there. To continue it, set cwd to {repo:?} and base_ref to \
+                     {base:?} in update_plan. To work elsewhere, the operator can start a new \
+                     conversation with /new. The landed branch is kept."
+                ));
+            }
+            // Only a plan that names a checkout moves. One that does not
+            // would otherwise fall back to the session's directory.
+            Err(why) if plan.cwd.is_none() => return Err(why),
+            _ => {
+                let moved = host.for_plan(cwd, plan, prompt, caveats)?;
+                if let Some(step) = newt_core::agentic::shepherd::passed_check_step(plan) {
+                    return Err(format!(
+                        "Step {step} passed its check in {repo}, not in {}. In update_plan, \
+                         reword it to run it there, or leave it out.",
+                        moved.0.root()
+                    ));
+                }
+                moved
+            }
         }
-        bound
     } else {
         host.for_plan(cwd, plan, prompt, caveats)?
     };
@@ -116,6 +140,7 @@ pub(crate) fn checkout_for_approval(
         None => anchor.clone(),
     };
     let default_check = host.default_check();
+    newt_core::agentic::shepherd::require_check_commands(plan, coder, default_check.as_deref())?;
     let scoped = if plan.target_paths.is_some() {
         let dir = newt_core::Config::user_config_dir().map(|d| d.join("personas"));
         Some(newt_core::agentic::shepherd::scoped_member_steps(
