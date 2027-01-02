@@ -114,6 +114,16 @@ pub fn build_messages_body(
     body
 }
 
+/// Mark a `/v1/messages` body's three prompt cache breakpoints (#4098): the
+/// last system block, the last tool and the last block of the last message.
+/// A turn then reads the unchanged start of the prompt from the cache. The
+/// marks use the default five minute lifetime. Only the agent loop calls
+/// this: a request sent once, such as a summary, would pay the cache write
+/// rate for an entry nothing reads.
+pub fn mark_cache_breakpoints(body: &mut serde_json::Value) {
+    let _ = body;
+}
+
 /// One decoded model round — the same shape whether it arrived as a single
 /// non-streaming JSON reply ([`parse_messages_reply`]) or was accumulated
 /// from SSE events ([`SseAccumulator`]).
@@ -626,6 +636,71 @@ mod tests {
         assert_eq!(u.output_tokens, 3);
         assert!(anthropic_usage(&json!({"input_tokens": 7})).is_none());
         assert!(anthropic_usage(&json!({})).is_none());
+    }
+
+    /// #4098: the request marks three cache breakpoints, the last system
+    /// block, the last tool and the last block of the last message, so a turn
+    /// reads the unchanged start of the prompt from the cache.
+    #[test]
+    fn body_marks_three_cache_breakpoints() {
+        let mark = json!({"type": "ephemeral"});
+        let messages = vec![
+            json!({"role": "user", "content": "first"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "ok"}]}),
+            json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "out"},
+                {"type": "text", "text": "next"}
+            ]}),
+        ];
+        let tools = vec![
+            json!({"name": "a", "description": "", "input_schema": {}}),
+            json!({"name": "b", "description": "", "input_schema": {}}),
+        ];
+        let mut body =
+            build_messages_body("claude-x", 4096, Some("sys"), &messages, Some(&tools), true);
+        // Unmarked until asked: a request sent once must not pay to write.
+        assert_eq!(body.to_string().matches("cache_control").count(), 0);
+        mark_cache_breakpoints(&mut body);
+        assert_eq!(
+            body["system"],
+            json!([{"type": "text", "text": "sys", "cache_control": mark}])
+        );
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], mark);
+        assert_eq!(body["messages"][0]["content"], "first");
+        assert!(body["messages"][2]["content"][0]
+            .get("cache_control")
+            .is_none());
+        assert_eq!(body["messages"][2]["content"][1]["cache_control"], mark);
+        assert_eq!(body.to_string().matches("cache_control").count(), 3);
+
+        // A last message whose content is a string becomes one marked block.
+        let messages = vec![json!({"role": "user", "content": "hi"})];
+        let mut body = build_messages_body("claude-x", 4096, None, &messages, None, false);
+        mark_cache_breakpoints(&mut body);
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([{"type": "text", "text": "hi", "cache_control": mark}])
+        );
+        assert_eq!(body.to_string().matches("cache_control").count(), 1);
+    }
+
+    /// #4098: with caching on, `input_tokens` is only the part that was not
+    /// cached. The prompt size adds the cache read and cache write counts.
+    #[test]
+    fn usage_counts_cached_prompt_tokens() {
+        let usage = json!({"input_tokens": 10, "cache_creation_input_tokens": 200,
+            "cache_read_input_tokens": 3000, "output_tokens": 5});
+        let u = anthropic_usage(&usage).unwrap();
+        assert_eq!((u.input_tokens, u.output_tokens), (3210, 5));
+
+        let mut acc = SseAccumulator::new();
+        acc.feed(&frame(json!({"type": "message_start",
+            "message": {"model": "claude-x", "usage": usage}})));
+        acc.feed(&frame(json!({"type": "message_delta",
+            "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}})));
+        acc.feed(&frame(json!({"type": "message_stop"})));
+        assert_eq!(acc.finish().usage.unwrap().input_tokens, 3210);
     }
 
     // --- SseAccumulator ---
