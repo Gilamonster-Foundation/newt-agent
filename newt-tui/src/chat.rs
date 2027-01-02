@@ -975,10 +975,15 @@ fn unresolved_member_plan(
         notice: format!("No members started. {why}"),
         ..Default::default()
     };
+    if !first {
+        effects
+            .notice
+            .push_str(" Use /plan to see the plan, or /plan clear to drop it.");
+    }
     if first {
         effects.queued = parent.map(|parent| PendingPlanTurn {
             parent: Box::new(parent.clone()),
-            text: format!("Correct the plan before resubmitting it. {why}"),
+            text: format!("Correct the plan with update_plan before resubmitting it. {why}"),
             kind: PlanTurnKind::ShepherdReturn,
         });
     }
@@ -1062,9 +1067,28 @@ fn decide_plan_approval(
         mut auto_approve,
         mut shepherd,
     } = request;
+    // The planner had its one turn to correct a refused plan, so a person
+    // decides instead of reading the same refusal again (#4067).
+    let mut prepared = None;
+    let mut blocked = None;
+    if matches!(route, PlanApprovalRoute::Flock(_)) {
+        match prepare_checkout() {
+            Ok(checkout) => prepared = Some(checkout),
+            Err(why)
+                if gate.is_some()
+                    && states
+                        .stopped_run()
+                        .is_some_and(|stopped| stopped.corrected) =>
+            {
+                blocked = Some(why);
+            }
+            Err(why) => return (unresolved_member_plan(states, parent, &why), None),
+        }
+    }
+    let here = blocked.is_some() || matches!(route, PlanApprovalRoute::ThisSession);
     // Only advice that can work here: on, when it is off and would take this
     // plan; the seats, when shepherding would take it and could not start.
-    let keep_limit = if lift_proposed {
+    let keep_limit = if lift_proposed || blocked.is_some() {
         ""
     } else if shepherd.hint {
         " To keep the limit, use /flock shepherd on."
@@ -1076,7 +1100,7 @@ fn decide_plan_approval(
     };
     // The commit that holds landed steps is not in this checkout, and
     // approving here lets go of the run that knows it.
-    let landed = matches!(route, PlanApprovalRoute::ThisSession)
+    let landed = here
         .then(|| states.stopped_run().and_then(|stopped| stopped.tip))
         .flatten()
         .map(|tip| format!("Steps the flock finished are in commit {tip}, not in this checkout."));
@@ -1085,14 +1109,44 @@ fn decide_plan_approval(
         lifts_file_limit: false,
         handoff: landed.clone(),
     });
+    if let Some(why) = &blocked {
+        shepherd.at = newt_core::config::AtApproval::Implement;
+        auto_approve = false;
+        let landed_text = caution
+            .as_ref()
+            .map_or_else(String::new, |landed| format!(" {}", landed.text));
+        // The next plan gets a correction turn of its own.
+        if let Some(stopped) = states.stopped_run() {
+            states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+                corrected: false,
+                ..stopped
+            }));
+        }
+        caution = Some(ApprovalCaution {
+            text: format!(
+                "The flock still can't start: {why}{}{landed_text}",
+                if file_limited {
+                    ""
+                } else {
+                    " Approving works in this session instead."
+                }
+            ),
+            lifts_file_limit: false,
+            handoff: format!(
+                "The flock could not start, and the operator approved the work in this session.{}",
+                landed
+                    .as_ref()
+                    .map_or_else(String::new, |landed| format!(" {landed}"))
+            ),
+        });
+    }
     let flock = match route {
-        PlanApprovalRoute::Flock(seated) => match prepare_checkout() {
-            Ok(checkout) => Some((seated, checkout)),
-            Err(why) => return (unresolved_member_plan(states, parent, &why), None),
-        },
+        PlanApprovalRoute::Flock(seated) if blocked.is_none() => {
+            prepared.map(|checkout| (seated, checkout))
+        }
         // Only members can be held to a file list (#3834). A person may still
         // choose to work without it (#4060); nothing else may.
-        PlanApprovalRoute::ThisSession if file_limited && gate.is_some() => {
+        _ if here && file_limited && gate.is_some() => {
             shepherd.at = newt_core::config::AtApproval::Implement;
             auto_approve = false;
             let asked = if lift_proposed {
@@ -1116,7 +1170,7 @@ fn decide_plan_approval(
             });
             None
         }
-        PlanApprovalRoute::ThisSession if file_limited => {
+        _ if here && file_limited => {
             use newt_core::agentic::PlanModeControl as _;
             let notice = match states.plan.set_plan_mode(true) {
                 Ok(()) => format!(
@@ -1133,7 +1187,7 @@ fn decide_plan_approval(
                 None,
             );
         }
-        PlanApprovalRoute::ThisSession => {
+        PlanApprovalRoute::ThisSession | PlanApprovalRoute::Flock(_) => {
             shepherd.at = newt_core::config::AtApproval::Implement;
             None
         }
@@ -1519,7 +1573,7 @@ fn run_plan_approval_with(
     // still shown, the question is answered for them, and the seed runs.
     auto_approve: bool,
     shepherd: ShepherdAt,
-    brief: Option<&newt_core::PlanSnapshot>,
+    brief: Option<&(newt_core::PlanSnapshot, Vec<usize>)>,
     caution: Option<&ApprovalCaution>,
 ) -> PlanApprovalEffects {
     let PlanApprovalSeed {
@@ -1560,13 +1614,22 @@ fn run_plan_approval_with(
     // The question can cover the transcript. Keep every granted file and
     // every exact command inside the modal as well as in the history.
     let review;
-    let question = if let Some(brief) = brief {
+    let question = if let Some((brief, main)) = brief {
         let checks = brief
             .steps
             .iter()
             .enumerate()
             .filter(|(_, step)| step.status != newt_core::StepStatus::Done)
             .map(|(i, step)| {
+                // A person approves this, so a step outside the list is named
+                // here, never only in the transcript (#3834).
+                if main.contains(&i) {
+                    return format!(
+                        "Step {} · this session does it, not held to those files: {}",
+                        i + 1,
+                        step.description
+                    );
+                }
                 format!(
                     "Step {} · {}",
                     i + 1,

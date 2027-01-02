@@ -1031,13 +1031,13 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Absorb,
         Receipt::Missing,
     ),
-    cmd_on(
+    // #4068: the session's own plan. `/roadmap` holds the saved ones.
+    cmd(
         "plan",
         &[],
-        Family::Tuning,
+        Family::Session,
         Disposition::Keep,
         Receipt::None_,
-        Surface::Retired("/roadmap"),
     ),
     cmd_on(
         // #2009 PR10c: absorbed as `/settings posture` once the

@@ -629,21 +629,6 @@ pub(crate) fn import_roadmap_from(
     )))
 }
 
-/// The roadmap subcommands that only READ.
-///
-/// Used by the retired `/tree` and `/plan` doors: **a retired READ may still
-/// read, a retired MUTATOR must redirect** — the rule `/thinking` set and
-/// `/conversation` applied per subcommand (#2009 PR6b). `/roadmap` is both, so
-/// the door has to be decided per subcommand rather than per verb, or retiring
-/// it either breaks `/tree` on a pipe or lets `/plan done` mutate through a
-/// shim that is supposed to be dying.
-pub(crate) fn roadmap_subcommand_reads(rest: &str) -> bool {
-    matches!(
-        rest.split_whitespace().next(),
-        None | Some("show" | "tree" | "list")
-    )
-}
-
 pub(crate) fn handle_roadmap_command(
     input: &str,
     store: &newt_core::ConversationStore,

@@ -196,6 +196,7 @@ impl Launch<'_> {
                 cognition_scope_noted,
                 runbook_hold_notes,
                 active_operating_mode,
+                mode_before_plan: OperatingMode::Chat,
                 conversation_mode_states,
             },
             sum_cfg,

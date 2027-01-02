@@ -224,6 +224,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/new` | `/clear` | `/` command | Session | keep — it performs | **none — #1965** |
 | `/ocap` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/permissions` | — | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
+| `/plan` | — | `/` command | Session | keep — it performs | — read-only |
 | `/rename` | `/name` | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/restart` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/resume` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -254,7 +255,6 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/mode` | — | `/` command | Tuning | absorb → `/settings mode` | `~/.newt/receipts.jsonl` |
 | `/nudge` | — | retired → `/settings nudge` | Tuning | absorb → `/settings nudge` | `~/.newt/receipts.jsonl` |
 | `/persona` | — | `/` command | Tuning | absorb → `/settings persona` | **none — #1965** |
-| `/plan` | — | retired → `/roadmap` | Tuning | keep — it performs | — read-only |
 | `/posture` | — | retired → `/settings posture` | Tuning | absorb → `/settings posture` | `~/.newt/receipts.jsonl` |
 | `/settings prefix` | — | field of `/settings` | Tuning | absorb → `/settings prefix` | `~/.newt/receipts.jsonl` |
 | `/settings presentation` | — | field of `/settings` | Tuning | absorb → `/settings presentation` | `~/.newt/receipts.jsonl` |
@@ -269,7 +269,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**99 registered, 35 of them typed as `/` commands (46 tokens).** Absorb 30 · keep 65 · panel 4. Receipts: settings 31 · events 10 · workspace policies 1 · read-only 39 · **missing 18**.
+**99 registered, 36 of them typed as `/` commands (47 tokens).** Absorb 30 · keep 65 · panel 4. Receipts: settings 31 · events 10 · workspace policies 1 · read-only 39 · **missing 18**.
 
 <!-- END GENERATED -->
 

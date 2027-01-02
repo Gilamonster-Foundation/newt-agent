@@ -98,6 +98,8 @@ pub(super) struct Preferences {
     pub(super) cognition_scope_noted: bool,
     pub(super) runbook_hold_notes: std::collections::BTreeSet<String>,
     pub(super) active_operating_mode: OperatingMode,
+    /// The mode `/mode plan` replaced, which `/plan clear` returns to.
+    pub(super) mode_before_plan: OperatingMode,
     pub(super) conversation_mode_states: ConversationModeStates,
 }
 
@@ -294,6 +296,7 @@ mod navigation_commands;
 mod operations_commands;
 mod options;
 mod persona_commands;
+mod plan_commands;
 mod psyche_commands;
 mod read;
 mod reply;

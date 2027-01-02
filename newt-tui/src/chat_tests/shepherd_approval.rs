@@ -908,7 +908,7 @@ fn assigned_plan_approval_shows_files_and_the_host_check() {
         },
         false,
         at(AtApproval::Shepherd),
-        Some(&plan),
+        Some(&(plan, Vec::new())),
         None,
     );
     assert!(effects.shepherd.is_none() && effects.queued.is_none());

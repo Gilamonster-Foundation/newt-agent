@@ -12,7 +12,6 @@ pub(super) fn canonical_help_topic(cmd: &str) -> &str {
         "end" | "start" | "restart" | "clear" => "new",
         "allow" => "permissions",
         "auth" => "mcp",
-        "plan" => "roadmap",
         "compact" => "compress",
         "vi" | "vim" | "emacs" | "nano" | "edit-mode" => "editor",
         "tool-rounds" | "max-rounds" => "rounds",
@@ -390,9 +389,20 @@ persisted."
   /roadmap use <n>          bind a roadmap by number
   /roadmap add <title>      add a roadmap item
   /roadmap task <n>         show one task
-  /tree                     render the active roadmap tree (alias of /roadmap show)
+  /tree                     render the active roadmap tree (alias of /roadmap show)"
+        }
+        "plan" => {
+            "\
+/plan — the plan this session is working on
 
-Alias: /plan"
+  /plan                     show the steps, and what the plan waits for
+  /plan run                 ask for approval again, under the current settings
+  /plan clear               drop the plan and leave plan mode
+
+Under /mode full-auto, /plan run may approve without asking. /plan clear
+returns to the mode used before /mode plan. Showing and clearing never use the
+model, so they work when it is stuck.
+Saved roadmaps are separate: see /help roadmap"
         }
         "persona" => {
             "\
@@ -869,6 +879,9 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /resume delete <id>      - delete a saved conversation (asks first; alias: rm)",
         "  /name <title>            - retitle the current conversation so it is easy to find in /resume (alias: /rename)",
         "  /transcript              - review this conversation: full-screen pager (rich) / printed spine (lean)",
+        "  /plan                    - show this session's plan and what it waits for",
+        "  /plan run                - ask for approval of this session's plan again",
+        "  /plan clear              - drop this session's plan and leave plan mode",
         "  /roadmap [sub]           - #1030 plan tree: new·list·show·use·add · next·bind·done·eval·drive · task <n> commit [sha] · issue <n> <#> · export·import [path]",
         "  /roadmap tree            - render the active roadmap tree (▶ marks the next-ready node / DFS cursor)",
         "  /persona list            - list configured personas",

@@ -2051,11 +2051,18 @@ async fn recorded_results_reopen_without_replaying_the_trial() {
 /// turn in the main checkout. Both runs still owe the operator a receipt.
 #[tokio::test(start_paused = true)]
 async fn scoped_success_ends_at_the_receipt_and_unrestricted_success_keeps_its_turn() {
-    for (scoped, remaining) in [(true, false), (false, false), (true, true)] {
+    for (scoped, last) in [
+        (true, None),
+        (false, None),
+        (true, Some("Open a PR")),
+        // #4067: the run used to be refused over this step's missing check.
+        (true, Some("Report the result to the operator")),
+    ] {
+        let remaining = last.is_some();
         let roster = roster();
         let mut steps = vec![("Update f", StepStatus::Active)];
-        if remaining {
-            steps.push(("Open a PR", StepStatus::Todo));
+        if let Some(last) = last {
+            steps.push((last, StepStatus::Todo));
         }
         let ledger = ledger(&steps);
         let mut approved = ledger.snapshot();
@@ -2077,6 +2084,9 @@ async fn scoped_success_ends_at_the_receipt_and_unrestricted_success_keeps_its_t
             scoped && !remaining,
             "a finished scoped task owes no acting turn"
         );
+        if let (Some(last), Some(then)) = (last, &end.then) {
+            assert!(then.contains(last), "{then}");
+        }
     }
 }
 

@@ -1487,17 +1487,59 @@ fn a_plan_refused_after_a_stopped_run_is_corrected_once() {
         checkout: checkout.clone(),
         ..Default::default()
     }));
-    for corrected in [true, false] {
-        let (effects, start) = finish_plan_approval(
-            Some(&mut ScriptedGate::new([])),
-            awaiting_flock(&states, &parent),
+    let refused = || Err("Step 2 needs a verify command.".to_string());
+    let ask = |gate: Option<&mut ScriptedGate>, file_limited| {
+        let mut request = awaiting_flock(&states, &parent);
+        request.file_limited = file_limited;
+        request.auto_approve = true;
+        finish_plan_approval(
+            gate.map(|gate| gate as &mut dyn PermissionGate),
+            request,
             repair_approval_route([answer("1"), answer("3")], true),
-            || Err("Step 2 needs a verify command.".into()),
-            || panic!("nothing was approved"),
-        );
-        assert!(start.is_none());
-        assert_eq!(effects.queued.is_some(), corrected);
-        assert_eq!(states.stopped_run().unwrap().checkout, checkout);
+            refused,
+            || panic!("no members start"),
+        )
+    };
+    let mut silent = ScriptedGate::new([]);
+    let (effects, start) = ask(Some(&mut silent), true);
+    assert!(start.is_none() && effects.queued.is_some());
+
+    // #4067: the same refusal again is a question, in full-auto as well.
+    let mut gate = ScriptedGate::new([answer("")]);
+    let (effects, start) = ask(Some(&mut gate), true);
+    assert!(start.is_none() && effects.queued.is_none());
+    for said in [
+        "still can't start",
+        "Step 2 needs",
+        "without the limit",
+        "[y/N/",
+    ] {
+        assert!(gate.asked[0].contains(said), "{said}: {}", gate.asked[0]);
+    }
+    assert!(!effects.file_limit_lifted);
+    // Asked once, so the next plan gets a correction turn of its own.
+    let stopped = states.stopped_run().unwrap();
+    assert!(stopped.checkout == checkout && !stopped.corrected);
+
+    // Nobody to ask: no members, no work, and the ways out are named.
+    states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+        corrected: true,
+        ..stopped
+    }));
+    let (effects, start) = ask(None, true);
+    assert!(start.is_none() && effects.queued.is_none());
+    assert!(effects.notice.contains("/plan clear"), "{}", effects.notice);
+
+    // A yes works here. With no list there is no limit to lift.
+    for (file_limited, lifted) in [(false, false), (true, true)] {
+        states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+            corrected: true,
+            ..Default::default()
+        }));
+        let mut gate = ScriptedGate::new([answer("y")]);
+        let (effects, start) = ask(Some(&mut gate), file_limited);
+        assert!(start.is_none() && effects.queued.is_some());
+        assert_eq!(effects.file_limit_lifted, lifted);
     }
 }
 
@@ -1517,7 +1559,8 @@ fn scoped_coding_dialog_names_the_bound_hosts_command() {
         "target_paths":["f"],
         "steps":[
             {"description":"Edit f","status":"Active"},
-            {"description":"Finish f","status":"Todo","verify":"test -f f"}
+            {"description":"Finish f","status":"Todo","verify":"test -f f"},
+            {"description":"Report the result to the operator","status":"Todo"}
         ]
     }))
     .unwrap();
@@ -1542,6 +1585,8 @@ fn scoped_coding_dialog_names_the_bound_hosts_command() {
     assert_eq!(gate.asked.len(), 1);
     assert!(gate.asked[0].contains(r#"Step 1 · "just test --lib""#));
     assert!(gate.asked[0].contains(r#"Step 2 · "test -f f""#));
+    let outside = "Step 3 · this session does it, not held to those files: Report the result";
+    assert!(gate.asked[0].contains(outside), "{}", gate.asked[0]);
 }
 
 /// #3834. A blank step check used to hide the default in the transcript.

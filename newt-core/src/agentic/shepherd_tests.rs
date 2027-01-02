@@ -3440,6 +3440,70 @@ fn a_plans_source_is_its_pinned_path_and_nothing_when_unpinned() {
     assert_eq!(plan_source(&PlanSnapshot::default()), None);
 }
 
+/// #4067: live, "Report result to operator" went to a coder, and the plan was
+/// refused twice for giving it no check.
+#[test]
+fn a_report_to_the_operator_is_the_main_sessions_unless_it_also_edits() {
+    let step = |description: &str, verify: Option<&str>| crate::agentic::Step {
+        verify: verify.map(Into::into),
+        ..crate::agentic::Step::new(description, StepStatus::Todo)
+    };
+    let live = "Report result to operator: green \u{2192} #110 local scope confirmed landed on \
+                main, recommend closing the issue with a follow-up note for the NewtUI \
+                widget-library item; red \u{2192} summarize the failures and draft a fix plan";
+    for report in [
+        live,
+        "Report gap analysis to operator and recommend closing #110",
+        "Report findings and recommendations to the operator",
+        "Report test results (pass/fail) to operator",
+        "Report v0.9.2 status to operator",
+        "Report to the operator whether the tests pass",
+        "Summarize the results for the operator",
+        "Share the results with the operator",
+        "Report back to the operator",
+        "Notify the user",
+    ] {
+        for verify in [None, Some("true"), Some(" ")] {
+            assert!(
+                main_session_step(&step(report, verify)),
+                "{report} {verify:?}"
+            );
+        }
+    }
+    for member in [
+        "Report result to the operator and fix the parser",
+        "Report the result to the operator and repair the parser",
+        "Report the result to the operator, then update src/parser.rs",
+        "Report the result to the operator after updating src/parser.rs",
+        "Report the result to the operator; if red fix the parser",
+        "Report the result to the user: edit the README",
+        "Report the parse error with its line number",
+        "Report parse errors to the user with line numbers",
+        "Present a clear error to the user when the config is missing",
+        "Notify the user when the config is missing",
+        "Present the user list as a table",
+        "Fix the report shown to the operator",
+    ] {
+        assert!(!main_session_step(&step(member, None)), "{member}");
+    }
+    // A real check, or a role the planner named, decides instead.
+    assert!(!main_session_step(&step(live, Some("cargo test"))));
+    let mut named = step(live, None);
+    named.role = Some("reviewer".into());
+    assert!(!main_session_step(&named));
+
+    let plan: PlanSnapshot = serde_json::from_value(serde_json::json!({
+        "steps": [
+            {"description": "Run the display tests", "status": "Active", "verify": "cargo test"},
+            {"description": live, "status": "Todo"}
+        ],
+        "target_paths": ["src/display/mod.rs"]
+    }))
+    .unwrap();
+    let members = scoped_member_steps(&plan, None, &Roles::bundled().coder, None).unwrap();
+    assert_eq!(members.len(), 1);
+}
+
 /// #3370: a planner's verify command often carries a placeholder
 /// (`gh pr checks <n>`). The shell inspector rejects it, and the step used to
 /// fall through to a coder member, where it can never pass. In a live run

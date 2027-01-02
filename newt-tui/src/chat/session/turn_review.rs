@@ -93,7 +93,9 @@ impl Review<'_, '_> {
             // A plan the operator has not answered
             // keeps its question, changed or not.
             || crate::shepherd_run::pending_plan_awaits_answer(
-                plan_state.is_plan_mode(),
+                // `/mode plan` sets no clamp of its own. Live, the same plan
+                // submitted again there ended the turn with no question.
+                plan_state.is_plan_mode() || plan_state.is_undecided(),
                 self.preferences.conversation_mode_states.stopped_run().is_some(),
                 &ledger_now,
             );

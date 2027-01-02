@@ -132,6 +132,8 @@ formatting.
   answer, it stays in plan mode and starts no work.
 - To continue a flock's plan without the flock, use `/flock shepherd off`. Newt
   asks about the waiting plan again and keeps its finished steps.
+- If a plan is stuck, `/plan` shows what it waits for. `/plan run` asks for
+  approval again, and `/plan clear` drops it.
 - With shepherd on, a coder and reviewer also handle approved multi-step
   plans. With `/flock shepherd off` (the default), the planner can implement
   plans without a file list. CLI plan execution always uses shepherd.

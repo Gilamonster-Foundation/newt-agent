@@ -202,6 +202,15 @@ fn main_session_step(step: &super::Step) -> bool {
         "create one pull request",
         "create the pull request",
     ];
+    // A report goes to the operator, whom only the main session talks to. A
+    // planner told to add a check writes `true`, which checks nothing.
+    let unchecked = step
+        .verify
+        .as_deref()
+        .is_none_or(|v| matches!(v.trim(), "" | "true" | ":"));
+    if unchecked && step.role.is_none() && operator_report_step(&step.description) {
+        return true;
+    }
     if let Some(verify) = step.verify.as_deref().filter(|v| !v.trim().is_empty()) {
         let Ok(inspection) = crate::shell_inspect::inspect_shell(verify) else {
             // A planner writes placeholders such as `gh pr checks <n>`, which
@@ -241,6 +250,120 @@ fn main_session_step(step: &super::Step) -> bool {
         text.strip_prefix(action)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
     })
+}
+
+/// Whether a step only reports to the operator (#4067). Product work reads
+/// much the same ("Report parse errors to the user"), so the step must name a
+/// result, or nothing but the address, and ask for no edit anywhere.
+/// Misjudging one can't lift a file limit unseen: the approval question names
+/// every step the main session does.
+fn operator_report_step(task: &str) -> bool {
+    const RESULTS: &[&str] = &[
+        "analysis",
+        "answer",
+        "conclusion",
+        "conclusions",
+        "finding",
+        "findings",
+        "outcome",
+        "outcomes",
+        "progress",
+        "recommendation",
+        "recommendations",
+        "result",
+        "results",
+        "status",
+        "summary",
+        "verdict",
+        "whether",
+    ];
+    const EDITS: &[&str] = &[
+        "add",
+        "adding",
+        "adjust",
+        "adjusting",
+        "apply",
+        "applying",
+        "change",
+        "changing",
+        "correct",
+        "correcting",
+        "create",
+        "creating",
+        "delete",
+        "deleting",
+        "edit",
+        "editing",
+        "extend",
+        "extending",
+        "fix",
+        "fixing",
+        "implement",
+        "implementing",
+        "modify",
+        "modifying",
+        "move",
+        "moving",
+        "patch",
+        "patching",
+        "refactor",
+        "refactoring",
+        "remove",
+        "removing",
+        "rename",
+        "renaming",
+        "repair",
+        "repairing",
+        "replace",
+        "replacing",
+        "rewrite",
+        "rewriting",
+        "save",
+        "saving",
+        "update",
+        "updating",
+        "write",
+        "writing",
+    ];
+    let lower = task.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let Some((head, rest)) = words.split_first() else {
+        return false;
+    };
+    // Where "the operator" ends, when `words` starts with it.
+    let operator = |words: &[&str]| match words {
+        ["operator" | "user", ..] => Some(1),
+        ["the", "operator" | "user", ..] => Some(2),
+        _ => None,
+    };
+    let addressed = match *head {
+        "tell" | "notify" | "inform" => operator(rest),
+        "report" | "summarize" | "summarise" | "present" | "share" => {
+            (0..rest.len()).find_map(|i| {
+                matches!(rest[i], "to" | "for" | "with")
+                    .then(|| operator(&rest[i + 1..]))
+                    .flatten()
+                    .map(|end| i + 1 + end)
+            })
+        }
+        _ => None,
+    };
+    let Some(end) = addressed else {
+        return false;
+    };
+    let only_address = end == rest.len()
+        && rest
+            .iter()
+            .all(|word| matches!(*word, "back" | "to" | "the" | "operator" | "user"));
+    // "draft a fix plan" and "recommend adding a test" edit nothing.
+    let edits = words.iter().enumerate().any(|(i, word)| {
+        EDITS.contains(word)
+            && !(i > 0 && matches!(words[i - 1], "a" | "an" | "the" | "recommend" | "suggest"))
+    });
+    !edits && (only_address || rest.iter().any(|word| RESULTS.contains(word)))
 }
 
 /// Recognize the inspection-only wording older planners already use. An explicit
@@ -330,7 +453,7 @@ pub fn require_check_commands(
     missing.map_or(Ok(()), |index| {
         Err(format!(
             "Step {} only runs a check, so it needs that command in verify. The harness runs \
-             it, and the step passes with no change. Use update_plan to add it.",
+             it, and the step passes with no change.",
             index + 1
         ))
     })
@@ -421,7 +544,12 @@ pub fn scoped_member_steps(
         }
         let check = default
             .filter(|s| !s.trim().is_empty() && profile.runs_gate(PostGate::Acceptance))
-            .ok_or_else(|| format!("Step {} needs a verify command before a member can edit files. Use update_plan to add it.", i + 1))?;
+            .ok_or_else(|| {
+                format!(
+                    "Step {} needs a verify command before a member can edit files.",
+                    i + 1
+                )
+            })?;
         step.verify = Some(check.to_owned());
     }
     Ok(members)

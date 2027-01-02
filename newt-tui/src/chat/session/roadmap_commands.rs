@@ -8,50 +8,16 @@ impl Session<'_> {
         // tree; /tree renders the active roadmap (alias of /roadmap show).
         if command.body == "roadmap"
             || command.body.starts_with("roadmap ")
-            || command.body == "plan"
-            || command.body.starts_with("plan ")
             || command.body == "tree"
         {
-            // #2009 PR12: `/tree` and `/plan` are retired doors
-            // onto `/roadmap`. A retired READ still reads; a
-            // retired MUTATOR redirects and changes nothing, so a
-            // habitual `/plan done` cannot half-work through a
-            // shim that is supposed to be dying.
-            let retired_door = command.body == "tree"
-                || command.body == "plan"
-                || command.body.starts_with("plan ");
+            // #2009 PR12: `/tree` is a retired door onto
+            // `/roadmap`. A retired READ still reads. `/plan` was
+            // one too, until #4068 gave it the session's own plan.
             let cmd = if command.body == "tree" {
                 "/roadmap tree".to_string()
-            } else if command.body == "plan" {
-                "/roadmap".to_string()
-            } else if let Some(rest) = command.body.strip_prefix("plan ") {
-                format!("/roadmap {rest}")
             } else {
                 task.to_string()
             };
-            if retired_door {
-                // `strip_prefix`, not `trim_start_matches('/')`:
-                // this parses a line THIS code just built, it is
-                // not a dispatch interception, and the site pin
-                // counts the latter. Using the interception shape
-                // here would inflate that count for a call that
-                // intercepts nothing.
-                let rest = cmd.strip_prefix('/').unwrap_or(&cmd);
-                let rest = rest.strip_prefix("roadmap").unwrap_or(rest).trim();
-                if !crate::roadmap_subcommand_reads(rest) {
-                    print_newt(
-                        &format!(
-                            "/{} is retired — use `{cmd}` (nothing changed)",
-                            command.body
-                        ),
-                        self.ui.color,
-                        self.ui.verbose,
-                    );
-                    self.ui.surface.save_history();
-                    println!();
-                    return Ok(Some(Step::Prompt));
-                }
-            }
             match self.history.conversation_store.as_ref() {
                 Some(store) => {
                     match handle_roadmap_command(

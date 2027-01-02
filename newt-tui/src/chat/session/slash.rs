@@ -103,6 +103,9 @@ impl Session<'_> {
         if let Some(step) = self.resume(command)? {
             return Ok(step);
         }
+        if let Some(step) = self.plan(command)? {
+            return Ok(step);
+        }
         if let Some(step) = self.roadmap(command)? {
             return Ok(step);
         }
