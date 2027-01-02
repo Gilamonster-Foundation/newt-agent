@@ -201,6 +201,70 @@ impl<W: Write> Screen<W> {
         self.entry(*at).cloned()
     }
 
+    /// Put the clipped rows back in front of `tail`, for a repaint after the
+    /// terminal grew. Rows from before a child program wrote to the terminal
+    /// stay out: its output sits between them and the rows on screen.
+    pub(super) fn recall(&mut self) {
+        let r = &mut self.scrollback;
+        let base = self.tail_base - r.older.len() as u64;
+        let keep = r.after_command.unwrap_or(0).saturating_sub(base);
+        let keep = r.older.len().min(keep as usize);
+        let mut rows = r.older.split_off(keep);
+        self.tail_base -= rows.len() as u64;
+        rows.append(&mut self.tail);
+        self.tail = rows;
+    }
+
+    /// Lay out the published replies in `tail` again at the current width and
+    /// keep the result as their rows, so that what is painted from `tail` is
+    /// what it says. Call it only when those rows are about to be repainted.
+    pub(super) fn rewrap_documents(&mut self) {
+        let r = &mut self.scrollback;
+        // An unfolded excerpt and a reading position both name rows by number.
+        if !self.open.is_empty() || r.reading() || r.anchor.is_some() || !r.snapshots.is_empty() {
+            return;
+        }
+        let cols = usize::from(self.cols);
+        for n in 0..r.documents.len() {
+            let doc = &mut r.documents[n];
+            let (start, count) = (doc.start, doc.count);
+            let Some(first) = start.checked_sub(self.tail_base).map(|i| i as usize) else {
+                continue;
+            };
+            let rows = first..first + count;
+            if doc.original_width == cols
+                || rows.end > self.tail.len()
+                || self
+                    .disclosures
+                    .iter()
+                    .any(|(at, _)| (start..start + count as u64).contains(at))
+            {
+                continue;
+            }
+            let painted = self
+                .tail
+                .range(rows.clone())
+                .map(|row| wrap_row(row, cols).len())
+                .sum();
+            let Some(lines) = doc.relaid(cols, painted) else {
+                continue;
+            };
+            let moved = lines.len() as i64 - count as i64;
+            let mut rest = self.tail.split_off(first);
+            rest.drain(..count);
+            self.tail
+                .extend(lines.iter().map(|line| line.as_bytes().to_vec()));
+            self.tail.append(&mut rest);
+            for (at, _) in self.disclosures.iter_mut().filter(|(at, _)| *at > start) {
+                *at = at.saturating_add_signed(moved);
+            }
+            for doc in r.documents.iter_mut().filter(|doc| doc.start > start) {
+                doc.start = doc.start.saturating_add_signed(moved);
+            }
+        }
+        r.invalidate();
+    }
+
     /// Keep the actual primary screen visible at the live end until
     /// enough newer rows fill the body, even across a pane resize.
     fn showing_command(&self, height: u16) -> bool {

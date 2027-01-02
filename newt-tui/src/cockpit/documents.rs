@@ -91,6 +91,26 @@ impl Published {
         rows.get(at.checked_sub(self.start)? as usize)
     }
 
+    /// The body laid out at `width`, to replace the published rows. `None` for
+    /// a prompt, or when the layout needs more than `limit` rows.
+    pub fn relaid(&mut self, width: usize, limit: usize) -> Option<&[String]> {
+        let Content::Markdown(body) = &mut self.content else {
+            return None;
+        };
+        body.layout(width);
+        let rows: usize = body
+            .lines
+            .iter()
+            .map(|line| wrap_row(line.as_bytes(), width).len())
+            .sum();
+        if rows > limit {
+            return None;
+        }
+        self.count = body.lines.len();
+        self.original_width = width;
+        Some(&body.lines)
+    }
+
     /// Keep the anchor relative to the same occurrence, even when its
     /// physical line count changes. Retain only the published prompt preview.
     pub fn visit(
