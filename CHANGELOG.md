@@ -26,6 +26,11 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   as `-l`, `-e`, `-o pipefail` and `--version` (#4024).
 - A program that embeds newt can show its own version with `NEWT_BRAND_VERSION`.
 
+- `newt doctor` reports the request floor: what the system prompt and the tool
+  schemas need before any task text. When the configured `num_ctx` is under
+  it, doctor names the smallest window that fits and exits with an error
+  (#3716).
+
 ### Fixed
 
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
