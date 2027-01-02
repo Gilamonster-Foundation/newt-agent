@@ -6239,19 +6239,13 @@ async fn execute_authorized_tool(
                 }
             }
 
-            // Show first 20 lines as preview.
-            let preview: String = content.lines().take(20).collect::<Vec<_>>().join("\n");
-            let has_more = content.lines().count() > 20;
-            let visible_preview = file_capture::display_text(&preview);
-            let preview = if visible_preview != preview {
-                format!("Preview escapes control characters:\n{visible_preview}")
+            let visible = file_capture::display_text(content);
+            let preview = if visible == content {
+                visible
             } else {
-                preview
+                format!("Preview escapes control characters:\n{visible}").into()
             };
-            presentation.preview(
-                &format!("{preview}{}", if has_more { "\n…" } else { "" }),
-                tool_output_lines,
-            );
+            presentation.preview(&preview, file_capture::write_preview_rows(tool_output_lines));
 
             // Auto-write when the caveat explicitly scopes fs_write (the
             // preset itself is the user's consent). Unrestricted writes still

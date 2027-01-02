@@ -27,6 +27,9 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 
 ### Fixed
 
+- The preview of a file being written counts every line it hides, and its marker
+  opens the whole file with F4 or `/spill open`. It used to say "1 line hidden"
+  and offer no way to see it.
 - A project's `.newt/config.toml` can no longer set `[intake]`. It could
   change which prompts are read as orders, for example by setting
   `question_mark_disposition = "act"`. Set `[intake]` in your own

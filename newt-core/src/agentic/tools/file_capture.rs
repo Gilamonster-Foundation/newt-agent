@@ -276,6 +276,18 @@ pub(super) fn matches(scope: &Scope<String>, path: &Path, expected: &[u8]) -> bo
         .unwrap_or(false)
 }
 
+/// The most rows of a file shown before it is written. The result shows the
+/// change itself.
+const WRITE_PREVIEW_ROWS: usize = 20;
+
+/// `spill_lines` is the operator's limit, where 0 means none.
+pub(in crate::agentic) fn write_preview_rows(spill_lines: usize) -> usize {
+    match spill_lines {
+        0 => WRITE_PREVIEW_ROWS,
+        limit => limit.min(WRITE_PREVIEW_ROWS),
+    }
+}
+
 /// Use the established untrusted-display policy; tabs additionally get an
 /// explicit marker in file reviews instead of moving the terminal cursor.
 pub(super) fn display_text(text: &str) -> std::borrow::Cow<'_, str> {

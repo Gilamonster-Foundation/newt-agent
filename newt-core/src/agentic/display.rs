@@ -1830,7 +1830,13 @@ impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
             if !rendered.is_empty() {
                 rendered.push('\n');
             }
-            rendered.push_str(&format!("  … {}", Fold::lines(hidden, Recovery::default())));
+            // Retained first, so the marker names text that is already there.
+            // `▲` at the margin is what the cockpit recognizes as foldable.
+            let renderer = self.completed_spill_renderer.as_ref();
+            let hint =
+                renderer.and_then(|r| r.retain_completed(output).map(|id| r.recovery_hint(&id)));
+            let recovery = hint.as_deref().map(Recovery::Command).unwrap_or_default();
+            rendered.push_str(&format!("▲ {}", Fold::lines(hidden, recovery)));
         }
         if rendered.is_empty() {
             return;
