@@ -31,6 +31,8 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   change which prompts are read as orders, for example by setting
   `question_mark_disposition = "act"`. Set `[intake]` in your own
   configuration (#3939).
+- newt no longer warns about a summarizer that names its own `endpoint` in
+  `summarizer.toml`. It still warns when the summary shares the session's server.
 
 ## [0.9.1] — 2027-01-01
 
