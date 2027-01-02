@@ -121,7 +121,40 @@ pub fn build_messages_body(
 /// this: a request sent once, such as a summary, would pay the cache write
 /// rate for an entry nothing reads.
 pub fn mark_cache_breakpoints(body: &mut serde_json::Value) {
-    let _ = body;
+    let mark = || serde_json::json!({ "type": "ephemeral" });
+    if let Some(system) = body["system"].as_str().map(str::to_string) {
+        body["system"] =
+            serde_json::json!([{ "type": "text", "text": system, "cache_control": mark() }]);
+    }
+    if let Some(tool) = body
+        .get_mut("tools")
+        .and_then(|t| t.as_array_mut())
+        .and_then(|t| t.last_mut())
+        .and_then(|t| t.as_object_mut())
+    {
+        tool.insert("cache_control".into(), mark());
+    }
+    let Some(last) = body
+        .get_mut("messages")
+        .and_then(|m| m.as_array_mut())
+        .and_then(|m| m.last_mut())
+    else {
+        return;
+    };
+    match last.get_mut("content") {
+        // A string content becomes one text block, which is where the mark goes.
+        Some(serde_json::Value::String(text)) if !text.is_empty() => {
+            let text = std::mem::take(text);
+            last["content"] =
+                serde_json::json!([{ "type": "text", "text": text, "cache_control": mark() }]);
+        }
+        Some(serde_json::Value::Array(blocks)) => {
+            if let Some(block) = blocks.last_mut().and_then(|b| b.as_object_mut()) {
+                block.insert("cache_control".into(), mark());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// One decoded model round — the same shape whether it arrived as a single
@@ -160,11 +193,24 @@ fn internal_tool_call(id: &str, name: &str, input: serde_json::Value) -> serde_j
     })
 }
 
-/// Parse a usage object (`input_tokens`/`output_tokens`). Pure; `None` when
-/// either count is absent (mirrors `ollama_usage`/`openai_usage`).
+/// The whole prompt a usage object counts (#4098). With prompt caching on,
+/// `input_tokens` is only the part that was not cached. The cache read and
+/// cache write counts are the rest. `None` without `input_tokens`.
+fn prompt_tokens(usage: &serde_json::Value) -> Option<u32> {
+    let uncached = usage["input_tokens"].as_u64()?;
+    let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    let written = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    tracing::debug!(uncached, read, written, "anthropic prompt tokens");
+    let sum = uncached.saturating_add(read).saturating_add(written);
+    Some(u32::try_from(sum).unwrap_or(u32::MAX))
+}
+
+/// Parse a usage object (`input_tokens`/`output_tokens`). `None` when either
+/// count is absent (mirrors `ollama_usage`/`openai_usage`). The input count
+/// is the whole prompt, see [`prompt_tokens`].
 pub fn anthropic_usage(usage: &serde_json::Value) -> Option<crate::TokenUsage> {
     Some(crate::TokenUsage {
-        input_tokens: usage["input_tokens"].as_u64()? as u32,
+        input_tokens: prompt_tokens(usage)?,
         output_tokens: usage["output_tokens"].as_u64()? as u32,
     })
 }
@@ -309,9 +355,7 @@ impl SseAccumulator {
         };
         match json["type"].as_str() {
             Some("message_start") => {
-                self.input_tokens = json["message"]["usage"]["input_tokens"]
-                    .as_u64()
-                    .map(|v| v as u32);
+                self.input_tokens = prompt_tokens(&json["message"]["usage"]);
                 if self.round.model.is_none() {
                     self.round.model = json["message"]["model"].as_str().map(str::to_string);
                 }

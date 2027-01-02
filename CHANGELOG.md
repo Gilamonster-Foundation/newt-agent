@@ -43,6 +43,10 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
   `/plan run` asks for approval again, and `/plan clear` drops the plan, even
   when the model is stuck. `/plan` used to be another name for `/roadmap` (#4068).
 
+- An Anthropic backend marks prompt cache breakpoints, so each turn reads
+  the unchanged start of the prompt from the cache at the cache rate. The
+  cost shown does not price cache tokens yet, so it is an upper bound (#4098).
+
 ### Fixed
 
 - A message sent while a context summary is running no longer waits for it.
