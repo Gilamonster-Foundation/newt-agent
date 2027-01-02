@@ -18,6 +18,7 @@ sys.path.insert(
 from newt_conformance import content_id, encode  # noqa: E402
 
 # A program that embeds newt puts its own name here (#4039).
+# newt writes no name here that is over 64 bytes or has one of these characters.
 NAME = r"[^\[\]\n:]{1,64}"
 FOOTER = re.compile(
     rf"\n\n(?:(?P<name>{NAME}) review: (?P<current>\w+) in prompt artifacts|"

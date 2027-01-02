@@ -26,6 +26,7 @@ fn a_hosts_name_reaches_the_prompt_the_chat_label_and_the_summary_note() {
 /// Strings that say "newt" and mean it: newt's own commands and setup screens,
 /// stored formats, protocol ids, and text about a newt program. `(file, uses)`.
 const MEANT: &[(&str, usize)] = &[
+    ("newt-core/src/agentic/observed_report/review.rs", 1),
     ("newt-core/src/agentic/transcript.rs", 1),
     ("newt-core/src/agentic/user_tools/run.rs", 1),
     ("newt-core/src/build_info.rs", 1),

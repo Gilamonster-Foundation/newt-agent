@@ -96,8 +96,26 @@ static LIST: std::sync::LazyLock<regex::Regex> =
 /// report saved under one is read under another.
 fn split_name<'a>(text: &'a str, end: &str) -> Option<(&'a str, &'a str)> {
     let (name, rest) = text.split_once(end)?;
-    let named = !name.trim().is_empty() && name.len() <= 64;
-    (named && !name.contains(['[', ']', '\n', ':'])).then_some((name, rest))
+    readable(name).then_some((name, rest))
+}
+
+/// Whether a name can be told from the text around it when a report is read.
+fn readable(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 64 && !name.contains(['[', ']', '\n', ':'])
+}
+
+/// The agent's name as markers and footers carry it: a name that could not be
+/// read back is left out of them.
+fn signature() -> String {
+    signature_of(agent_name())
+}
+
+pub(super) fn signature_of(name: String) -> String {
+    if readable(&name) {
+        name
+    } else {
+        "newt".into()
+    }
 }
 
 /// Whether `text` starts with a marker that the agent called `name` writes.
@@ -167,12 +185,12 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
                 let replacement = match verdict {
                     Some(ClaimAssessment::Corrected(observed)) => Some(format!(
                         "[corrected by {}: {}]",
-                        agent_name(),
+                        signature(),
                         spans::escape(&observed)
                     )),
                     Some(ClaimAssessment::Unverified(reason)) => Some(format!(
                         "[unverified by {}: {} — {reason}]",
-                        agent_name(),
+                        signature(),
                         spans::escape(claim)
                     )),
                     _ => None,
@@ -193,7 +211,7 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
                             original: original.into(),
                             replacement: format!(
                                 "[unverified by {}: {} — no scoped diffstat observation]",
-                                agent_name(),
+                                signature(),
                                 spans::escape(original)
                             ),
                         });
@@ -214,7 +232,7 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
             let prefix = LIST.find(whole).map_or(0, |m| m.end());
             let clause = &whole[prefix..];
             if !fence.advance(line) && !line.starts_with("    ") {
-                for range in spans::authored(clause, &agent_name()) {
+                for range in spans::authored(clause, &signature()) {
                     let start = offset + prefix + range.start;
                     let end = offset + prefix + range.end;
                     if review.edits.iter().any(|e| e.start < end && start < e.end) {
@@ -333,7 +351,7 @@ impl super::State {
             Ok(reference) => format!(
                 "{report}{}\n\n{} review: {reference}",
                 review.rendered(),
-                agent_name()
+                signature()
             ),
             Err(_) => {
                 // Never discard bytes if retention failed. The entire draft is
@@ -344,14 +362,14 @@ impl super::State {
                     }
                     edit.replacement = format!(
                         "[unverified by {}: {} — review evidence unavailable]",
-                        agent_name(),
+                        signature(),
                         spans::escape(&edit.original)
                     );
                 }
                 format!(
                     "{report}{}\n\n{} review: evidence unavailable",
                     review.rendered(),
-                    agent_name()
+                    signature()
                 )
             }
         }

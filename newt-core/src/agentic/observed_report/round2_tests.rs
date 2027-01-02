@@ -251,3 +251,12 @@ fn a_reviewed_report_is_recognised_under_any_agents_name() {
         assert_eq!(super::review::model_projection(prose), prose);
     }
 }
+
+#[test]
+fn a_name_that_could_not_be_read_back_is_not_put_in_markers() {
+    use super::review::signature_of;
+    assert_eq!(signature_of("Gila Monster".into()), "Gila Monster");
+    for name in ["Acme: Coder", "gila [dev]", "a\nb", &"é".repeat(33)] {
+        assert_eq!(signature_of(name.into()), "newt", "{name}");
+    }
+}
