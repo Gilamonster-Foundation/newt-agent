@@ -599,6 +599,20 @@ mod tests {
         );
         assert_eq!(super::parse_shepherding("/flock shepherd"), Some(Ok(None)));
         assert_eq!(super::parse_shepherding("/flock shepherdon"), None);
+        // The short form.
+        assert_eq!(
+            super::parse_shepherding("/flock on"),
+            Some(Ok(Some(newt_core::config::ShepherdSetting::On)))
+        );
+        assert_eq!(
+            super::parse_shepherding("/flock Off"),
+            Some(Ok(Some(newt_core::config::ShepherdSetting::Off)))
+        );
+        assert!(matches!(
+            super::parse_shepherding("/flock on off"),
+            Some(Err(_))
+        ));
+        assert_eq!(super::parse_shepherding("/flock online"), None);
         // The old word and the other `/flock` verbs are not this command.
         assert_eq!(super::parse_shepherding("/shepherding on"), None);
         assert_eq!(super::parse_shepherding("/flock new"), None);

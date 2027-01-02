@@ -414,6 +414,30 @@ mod tests {
         crate::prefix::invalidate();
     }
 
+    /// `/flock on` and `/flock off` are the short form of the shepherd
+    /// toggle. Like it, they need no flock and refuse a stray argument.
+    #[test]
+    fn on_and_off_are_the_short_shepherd_toggle() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        let said = run("/flock on", None).lines;
+        assert!(said[0].contains("shepherding"), "{said:?}");
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("on")
+        );
+        let refused = run("/flock off now", None).lines;
+        assert!(refused[0].starts_with("usage:"), "{refused:?}");
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("on")
+        );
+        run("/flock OFF", None);
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("off")
+        );
+    }
+
     #[test]
     fn shepherd_is_the_old_shepherding_command_and_needs_no_flock() {
         let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
