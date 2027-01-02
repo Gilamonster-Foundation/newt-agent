@@ -176,6 +176,36 @@ fn summary_mode_leaves_preview_and_document_untouched() {
     );
 }
 
+/// The preview of a file about to be written hid lines nobody could open: the
+/// marker named no result, and counted only what the caller had not cut already.
+#[test]
+fn a_preview_keeps_what_it_hides_and_names_it() {
+    use super::ToolPresentation as _;
+    let terminal = SharedBuf::default();
+    let renderer = std::sync::Arc::new(RecordingRenderer::watching(terminal.clone()));
+    let mut display = super::ToolDisplay::new(terminal.clone(), false, 80, 3, false);
+    display.set_completed_spill_renderer(renderer.clone());
+
+    display.preview("p1\np2", 3);
+    assert!(renderer.retained.lock().unwrap().is_empty());
+    let body = "l1\nl2\nl3\nl4\nl5";
+    display.preview(body, 3);
+
+    let out = terminal.contents();
+    let id = crate::agentic::session_output_cid([7; 16], "fold").unwrap();
+    assert!(
+        out.contains(&format!("\n▲ 2 lines hidden  [/spill open {}]", id.tail())),
+        "{out}"
+    );
+    assert_eq!(renderer.retained.lock().unwrap().as_slice(), [body]);
+}
+
+#[test]
+fn a_write_preview_is_short_even_with_no_spill_limit() {
+    let rows = crate::agentic::tools::file_capture::write_preview_rows;
+    assert_eq!([rows(0), rows(5), rows(200)], [20, 5, 20]);
+}
+
 /// A stand-in for the tool spinner's row: records what the "terminal" held
 /// each time the arbiter asked it to erase.
 struct RowProbe {
