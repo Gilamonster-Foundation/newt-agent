@@ -12,6 +12,9 @@ host.
   Newt-Provider JSON-RPC protocol — how OpenAI, Anthropic, etc. join via
   opt-in plugin installs.
 
+The default `confine` feature turns on the same feature in `newt-core` and
+`newt-identity`. Turn off default features to build without agent-bridle.
+
 Also provides the `BackendRegistry` and retry/backoff helpers used by the rest
 of the workspace.
 

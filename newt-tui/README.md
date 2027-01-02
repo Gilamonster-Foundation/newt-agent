@@ -366,6 +366,10 @@ the same plan again. At the chat prompt the command changes the setting, and if
 a plan still waits for your decision, Newt asks about it under the new setting.
 That is how to continue a flock's plan without the flock.
 
+`/plan` shows the session's plan and what it waits for. `/plan run` asks for
+approval again, and `/plan clear` drops the plan and leaves plan mode.
+
+`/flock tui` opens one menu for shepherding and the coder and reviewer seats.
 `/flock shepherd` alone shows the state, `/psyche` shows it too, and its rich panel toggles it.
 For an ordinary coding step with a file list, the dialog shows the step’s
 `verify` command or the default `shepherd_check` under `[tui]`. If both are missing,
