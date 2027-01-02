@@ -412,8 +412,8 @@ impl PromptReceipt {
                 self.compute_receipt_hash_v2()
             }
             other => anyhow::bail!(
-                "prompt {} carries encoding_version {other}, which this newt does not understand",
-                self.id
+                "prompt {} carries encoding_version {other}, which this {agent} does not understand",
+                self.id, agent = crate::build_info::agent_name()
             ),
         };
         if receipt_hash != self.receipt_hash {

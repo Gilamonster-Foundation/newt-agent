@@ -157,10 +157,11 @@ fn deny_exec(command: &str) -> Option<Denied> {
 
 fn deny_message(target: &str, what: &str) -> String {
     format!(
-        "Refused: `{target}` is {what} under newt's absolute deny-list — a fixed \
+        "Refused: `{target}` is {what} under {agent}'s absolute deny-list — a fixed \
          safety floor that no capability, mode, or persona grant can unlock. This \
          is not a permission you can request; if the operation is genuinely \
-         required, a human must perform it outside the agent."
+         required, a human must perform it outside the agent.",
+        agent = crate::build_info::agent_name()
     )
 }
 

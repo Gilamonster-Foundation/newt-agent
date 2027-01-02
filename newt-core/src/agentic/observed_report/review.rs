@@ -4,6 +4,7 @@ mod evidence;
 mod quantities;
 mod spans;
 use super::{files::Snapshot, Check};
+use crate::build_info::agent_name;
 use content_addressable::{canonical, ContentAddressable, ContentError};
 pub(crate) use evidence::Evidence;
 use serde::{Deserialize, Serialize};
@@ -91,8 +92,45 @@ pub(super) enum ClaimAssessment {
 static LIST: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex(r"^\s*(?:[-*]|\d+[.)])\s+"));
 
-fn marker(text: &str) -> bool {
-    text.starts_with("[corrected by newt:") || text.starts_with("[unverified by newt:")
+/// The agent's name before `end`, and the rest of `text`. Any name will do: a
+/// report saved under one is read under another.
+fn split_name<'a>(text: &'a str, end: &str) -> Option<(&'a str, &'a str)> {
+    let (name, rest) = text.split_once(end)?;
+    let named = !name.trim().is_empty() && name.len() <= 64;
+    (named && !name.contains(['[', ']', '\n', ':'])).then_some((name, rest))
+}
+
+/// Whether `text` starts with a marker that the agent called `name` writes.
+fn marker(text: &str, name: &str) -> bool {
+    ["[corrected by ", "[unverified by "].iter().any(|open| {
+        text.strip_prefix(open)
+            .and_then(|t| t.strip_prefix(name))
+            .is_some_and(|t| t.starts_with(':'))
+    })
+}
+
+/// The name in a complete review footer. Markers under another name are the
+/// model's own words.
+fn reviewer(footer: &str) -> Option<&str> {
+    if let Some((name, "")) = footer
+        .strip_prefix("[unverified by ")
+        .and_then(|f| split_name(f, ": review evidence unavailable]"))
+    {
+        return Some(name);
+    }
+    let (name, reference) = split_name(footer, " review: ").or_else(|| {
+        let legacy = footer.strip_prefix("[corrected by ")?.strip_suffix(']')?;
+        split_name(legacy, ": review evidence ")
+    })?;
+    let cid = reference.strip_prefix("spill:").or_else(|| {
+        reference
+            .strip_prefix("review ")
+            .unwrap_or(reference)
+            .strip_suffix(" in prompt artifacts")
+    });
+    (reference == "evidence unavailable"
+        || cid.is_some_and(|s| crate::agentic::SpillCid::parse(s).is_ok()))
+    .then_some(name)
 }
 
 pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
@@ -127,11 +165,14 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
                     (quantity, check) => quantity.or(check),
                 };
                 let replacement = match verdict {
-                    Some(ClaimAssessment::Corrected(observed)) => {
-                        Some(format!("[corrected by newt: {}]", spans::escape(&observed)))
-                    }
+                    Some(ClaimAssessment::Corrected(observed)) => Some(format!(
+                        "[corrected by {}: {}]",
+                        agent_name(),
+                        spans::escape(&observed)
+                    )),
                     Some(ClaimAssessment::Unverified(reason)) => Some(format!(
-                        "[unverified by newt: {} — {reason}]",
+                        "[unverified by {}: {} — {reason}]",
+                        agent_name(),
                         spans::escape(claim)
                     )),
                     _ => None,
@@ -151,7 +192,8 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
                             end: offset + prefix + range.start + span.end,
                             original: original.into(),
                             replacement: format!(
-                                "[unverified by newt: {} — no scoped diffstat observation]",
+                                "[unverified by {}: {} — no scoped diffstat observation]",
+                                agent_name(),
                                 spans::escape(original)
                             ),
                         });
@@ -172,7 +214,7 @@ pub(super) fn review(draft: &str, facts: Facts<'_>) -> Review {
             let prefix = LIST.find(whole).map_or(0, |m| m.end());
             let clause = &whole[prefix..];
             if !fence.advance(line) && !line.starts_with("    ") {
-                for range in spans::authored(clause) {
+                for range in spans::authored(clause, &agent_name()) {
                     let start = offset + prefix + range.start;
                     let end = offset + prefix + range.end;
                     if review.edits.iter().any(|e| e.start < end && start < e.end) {
@@ -201,25 +243,9 @@ pub(super) fn model_projection(prose: &str) -> String {
     // Require the complete review footer as well as the outer report envelope.
     let tail = prose.trim_end_matches(['\r', '\n']);
     let footer = tail.lines().last().unwrap_or("");
-    let reference = footer.strip_prefix("newt review: ").or_else(|| {
-        footer
-            .strip_prefix("[corrected by newt: review evidence ")?
-            .strip_suffix(']')
-    });
-    let reviewed = footer == "[unverified by newt: review evidence unavailable]"
-        || reference == Some("evidence unavailable")
-        || reference
-            .and_then(|s| {
-                s.strip_prefix("spill:").or_else(|| {
-                    s.strip_prefix("review ")
-                        .unwrap_or(s)
-                        .strip_suffix(" in prompt artifacts")
-                })
-            })
-            .is_some_and(|s| crate::agentic::SpillCid::parse(s).is_ok());
-    if !reviewed {
+    let Some(name) = reviewer(footer) else {
         return prose.into();
-    }
+    };
     let mut fence = super::prose::Fence::default();
     let mut out = String::new();
     let body = tail.rsplit_once('\n').map_or("", |(body, _)| body);
@@ -228,7 +254,7 @@ pub(super) fn model_projection(prose: &str) -> String {
             out.push_str(line);
             continue;
         }
-        let projected = spans::project(line);
+        let projected = spans::project(line, name);
         let prefix = LIST.find(&projected).map_or(0, |m| m.end());
         // Removing host clauses must not manufacture a list item or separator.
         if projected == line || projected[prefix..].chars().any(|c| c.is_alphanumeric()) {
@@ -304,7 +330,11 @@ impl super::State {
             );
         }
         match evidence.retain(&review) {
-            Ok(reference) => format!("{report}{}\n\nnewt review: {reference}", review.rendered()),
+            Ok(reference) => format!(
+                "{report}{}\n\n{} review: {reference}",
+                review.rendered(),
+                agent_name()
+            ),
             Err(_) => {
                 // Never discard bytes if retention failed. The entire draft is
                 // still represented inline, with unsupported clauses labelled.
@@ -313,13 +343,15 @@ impl super::State {
                         continue;
                     }
                     edit.replacement = format!(
-                        "[unverified by newt: {} — review evidence unavailable]",
+                        "[unverified by {}: {} — review evidence unavailable]",
+                        agent_name(),
                         spans::escape(&edit.original)
                     );
                 }
                 format!(
-                    "{report}{}\n\nnewt review: evidence unavailable",
-                    review.rendered()
+                    "{report}{}\n\n{} review: evidence unavailable",
+                    review.rendered(),
+                    agent_name()
                 )
             }
         }

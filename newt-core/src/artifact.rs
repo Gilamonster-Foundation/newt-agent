@@ -428,8 +428,8 @@ impl PromptArtifact {
         let expected = match self.encoding_version {
             1 => self.compute_hash_v1(),
             other => anyhow::bail!(
-                "prompt artifact {} carries encoding_version {other}, which this newt does not understand",
-                self.id
+                "prompt artifact {} carries encoding_version {other}, which this {agent} does not understand",
+                self.id, agent = crate::build_info::agent_name()
             ),
         };
         if expected != self.artifact_hash {

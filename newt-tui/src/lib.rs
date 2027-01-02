@@ -4094,8 +4094,9 @@ async fn retry_revert(
         detail.push_str(&format!("\n    {}  [{}]", p.display(), mods));
     }
     let banner = format!(
-        "retry: reverted {} file(s) newt wrote this turn to pre-turn state:{detail}",
-        outcome.reverted.len()
+        "retry: reverted {} file(s) {agent} wrote this turn to pre-turn state:{detail}",
+        outcome.reverted.len(),
+        agent = newt_core::build_info::agent_name()
     );
     Some(RevertAction {
         banner,
@@ -6600,7 +6601,10 @@ pub(crate) fn system_prompt_override() -> Option<newt_core::SystemPromptOverride
         Ok(found) => found,
         Err(error) => {
             print_newt(
-                &format!("{error}; sending newt's own system prompt"),
+                &format!(
+                    "{error}; sending {agent}'s own system prompt",
+                    agent = newt_core::build_info::agent_name()
+                ),
                 false,
                 false,
             );
@@ -7198,7 +7202,7 @@ impl std::fmt::Display for TitleResolveError {
         match self {
             Self::NotFound { query } => write!(
                 f,
-                "no conversation titled \"{query}\" in this workspace — run newt and /resume to browse"
+                "no conversation titled \"{query}\" in this workspace — run {agent} and /resume to browse", agent = newt_core::build_info::agent_name()
             ),
             Self::Ambiguous { query, candidates } => write!(
                 f,
@@ -8176,7 +8180,7 @@ fn resume_liveness_marker(
     }
 }
 
-const RESUME_LEGEND: &str = "\n  ▶ current · ● open in another newt · ○ resumable — \
+const RESUME_LEGEND: &str = "\n  ▶ current · ● open in another {agent} · ○ resumable — \
      reopen with /resume <n> or /resume <id>.";
 
 /// Browse: the workspace's conversations, most recent first, numbered and
@@ -8215,7 +8219,7 @@ fn resume_browse_message(
             total - RECALL_LIMIT
         ));
     }
-    out.push_str(RESUME_LEGEND);
+    out.push_str(&newt_core::build_info::name_the_agent(RESUME_LEGEND));
     Ok((out, ids))
 }
 
@@ -8259,7 +8263,7 @@ fn resume_search_message(
         ));
         ids.push(hit.conversation_id.clone());
     }
-    out.push_str(RESUME_LEGEND);
+    out.push_str(&newt_core::build_info::name_the_agent(RESUME_LEGEND));
     Ok((out, ids))
 }
 
@@ -8288,7 +8292,7 @@ fn resume_ambiguous_message(
         ));
         ids.push(id.clone());
     }
-    out.push_str(RESUME_LEGEND);
+    out.push_str(&newt_core::build_info::name_the_agent(RESUME_LEGEND));
     Ok((out, ids))
 }
 

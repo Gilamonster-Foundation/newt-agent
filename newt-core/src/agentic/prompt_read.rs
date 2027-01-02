@@ -430,7 +430,7 @@ pub fn prompt_read_tool_definition() -> serde_json::Value {
         "type": "function",
         "function": {
             "name": "prompt_read",
-            "description": "Re-read exact prompt text from immutable receipts. Use this after compaction, resume, or whenever the task is unclear instead of guessing. With no address it reads the current active operator prompt. Every result names the selected receipt's origin and previous/parent/root links plus the current submitted receipt metadata. Selectors are `current`/`active`, `submitted`/`request`, `root`, `parent`, `previous`, or an explicit `prompt:<uuid>` handle shown by Newt. Reads are fenced to this active conversation.",
+            "description": crate::build_info::name_the_agent("Re-read exact prompt text from immutable receipts. Use this after compaction, resume, or whenever the task is unclear instead of guessing. With no address it reads the current active operator prompt. Every result names the selected receipt's origin and previous/parent/root links plus the current submitted receipt metadata. Selectors are `current`/`active`, `submitted`/`request`, `root`, `parent`, `previous`, or an explicit `prompt:<uuid>` handle shown by {Agent}. Reads are fenced to this active conversation."),
             "parameters": {
                 "type": "object",
                 "properties": {

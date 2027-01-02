@@ -210,9 +210,10 @@ impl Session<'_> {
                                 Ok(newt_core::ClaimOutcome::HeldBy { host, pid }) => {
                                     print_newt(
                                         &format!(
-                                            "conversation {} is open in another newt \
+                                            "conversation {} is open in another {agent} \
                                  (pid {pid} on {host}) — /resume a different one",
-                                            short_conversation_id(&id)
+                                            short_conversation_id(&id),
+                                            agent = newt_core::build_info::agent_name()
                                         ),
                                         self.ui.color,
                                         self.ui.verbose,

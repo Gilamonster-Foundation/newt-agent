@@ -39,7 +39,7 @@ pub(super) fn escape(text: &str) -> String {
 
 /// Generated marker bodies escape brackets. Authored marker introducers are
 /// escaped separately; remove exactly that presentation escape on replay.
-pub(super) fn project(line: &str) -> String {
+pub(super) fn project(line: &str, name: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < line.len() {
@@ -55,12 +55,12 @@ pub(super) fn project(line: &str) -> String {
             continue;
         }
         let slash_count = rest.bytes().take_while(|b| *b == b'\\').count();
-        if slash_count > 0 && super::marker(&rest[slash_count..]) {
+        if slash_count > 0 && super::marker(&rest[slash_count..], name) {
             out.push_str(&rest[1..slash_count + 1]);
             i += slash_count + 1;
             continue;
         }
-        if super::marker(rest) {
+        if super::marker(rest, name) {
             let mut escaped = false;
             if let Some(end) = rest.char_indices().skip(1).find_map(|(j, c)| {
                 if escaped {
@@ -86,11 +86,11 @@ pub(super) fn project(line: &str) -> String {
 
 /// Locate authored marker introducers outside inline code for reversible
 /// escaping; ranges cover existing backslashes as well as the opening bracket.
-pub(super) fn authored(line: &str) -> Vec<Range<usize>> {
+pub(super) fn authored(line: &str, name: &str) -> Vec<Range<usize>> {
     let mut ranges = vec![];
     let code: Vec<_> = CODE.find_iter(line).map(|m| m.range()).collect();
     for (i, _) in line.char_indices() {
-        if !code.iter().any(|range| range.contains(&i)) && super::marker(&line[i..]) {
+        if !code.iter().any(|range| range.contains(&i)) && super::marker(&line[i..], name) {
             let slashes = line[..i].bytes().rev().take_while(|b| *b == b'\\').count();
             ranges.push(i - slashes..i + 1);
         }

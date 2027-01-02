@@ -590,11 +590,12 @@ fn confirmed(ask: crate::SlashAsk<'_>, row: &AuditRow, holders: Option<&Holders>
 
 #[cfg(feature = "rich-tui")]
 pub(crate) fn offer_review(ask: crate::SlashAsk<'_>, missing: bool) -> bool {
+    use newt_core::build_info::name_the_agent;
     if missing {
         confirm(
             ask,
-            "Newt skipped a write permission for a missing path. Review missing approvals?",
-            "Keep approvals for paths you plan to reconnect or recreate. Newt asks before removal and keeps a backup.",
+            name_the_agent("{Agent} skipped a write permission for a missing path. Review missing approvals?"),
+            &name_the_agent("Keep approvals for paths you plan to reconnect or recreate. {Agent} asks before removal and keeps a backup."),
             "Review",
             "Keep (default)",
         )

@@ -311,7 +311,7 @@ pub(crate) fn shepherding_command(line: &str) -> String {
         Ok(None) => format!(
             "shepherding is {} (/flock shepherd on|off).\n{}",
             settings_form::shepherding(),
-            newt_core::config::SHEPHERDING_HINT
+            newt_core::config::shepherding_hint()
         ),
         Ok(Some(to)) => settings_form::set_shepherding(to, "/flock shepherd"),
         Err(usage) => usage,
@@ -554,14 +554,14 @@ mod tests {
     /// hint; help lists it; the field row is gone and the seat rows stay.
     #[test]
     fn shepherding_sets_the_session_override_and_replaces_the_settings_field() {
-        use newt_core::config::{ShepherdSetting, SHEPHERDING_HINT, SHEPHERD_ENV};
+        use newt_core::config::{shepherding_hint, ShepherdSetting, SHEPHERD_ENV};
         let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
         super::shepherding_command("/flock shepherd on");
         assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("on"));
         assert_eq!(settings_form::shepherding(), ShepherdSetting::On);
         let bare = super::shepherding_command("/flock shepherd");
         assert!(bare.starts_with("shepherding is on"), "{bare}");
-        assert!(bare.contains(SHEPHERDING_HINT), "{bare}");
+        assert!(bare.contains(&shepherding_hint()), "{bare}");
         super::shepherding_command("/flock shepherd OFF");
         assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("off"));
         assert_eq!(settings_form::shepherding(), ShepherdSetting::Off);

@@ -263,7 +263,7 @@ fn approved_fetch_request(
 
 /// Appended to the re-run build's output, so the model knows what happened.
 pub(super) const FETCHED_NOTE: &str =
-    "note: the local Cargo cache was missing crates this Cargo.lock pins; newt fetched them (`cargo fetch --locked`) and re-ran the build above.";
+    "note: the local Cargo cache was missing crates this Cargo.lock pins; {agent} fetched them (`cargo fetch --locked`) and re-ran the build above.";
 
 /// Appended when the harness could not fetch. Report the actual failure while
 /// retaining the normal permission/setup recovery path; do not retry here.

@@ -502,7 +502,7 @@ pub(crate) fn resolve_memory_address(
     let payload = if address.starts_with("prompt:") {
         let Ok(id) = address.parse::<PromptId>() else {
             return Err(format!(
-                "{address:?} is not a valid prompt address — copy a `prompt:<uuid>` handle exactly as Newt showed it."
+                "{address:?} is not a valid prompt address — copy a `prompt:<uuid>` handle exactly as {title} showed it.", title = crate::build_info::agent_title()
             ));
         };
         source.fetch_prompt(id)

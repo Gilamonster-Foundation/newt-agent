@@ -34,34 +34,69 @@ pub const DEFAULT_BRAND_NAME: &str = "newt-agent";
 /// purpose, the splash/prompt wordmark).
 #[must_use]
 pub fn harness_name() -> String {
-    std::env::var("NEWT_BRAND_NAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_BRAND_NAME.to_string())
+    host_or(std::env::var("NEWT_BRAND_NAME").ok(), DEFAULT_BRAND_NAME)
+}
+
+/// What the agent calls itself in prose: `NEWT_BRAND_NAME`, which a host that
+/// embeds newt sets to its own, else "newt".
+///
+/// Use it wherever a sentence means "the agent". Keep the literal for the `newt`
+/// command, file formats, protocol ids and newt's own setup screens. Unlike
+/// [`harness_name`], which signs commits, this defaults to the short name.
+#[must_use]
+pub fn agent_name() -> String {
+    host_or(std::env::var("NEWT_BRAND_NAME").ok(), "newt")
+}
+
+/// [`agent_name`] with a capital: for the start of a sentence, or as a title.
+#[must_use]
+pub fn agent_title() -> String {
+    title(&agent_name())
+}
+
+fn host_or(host: Option<String>, default: &str) -> String {
+    host.filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn title(name: &str) -> String {
+    let mut rest = name.chars();
+    rest.next()
+        .map(|first| first.to_uppercase().chain(rest).collect())
+        .unwrap_or_default()
+}
+
+/// Fill `{agent}` and `{Agent}` in text that isn't a format string, such as a
+/// prompt or a help page.
+#[must_use]
+pub fn name_the_agent(text: &str) -> String {
+    text.replace("{agent}", &agent_name())
+        .replace("{Agent}", &agent_title())
 }
 
 /// The version shown beside [`harness_name`]: `NEWT_BRAND_VERSION`, which a host
 /// that embeds newt sets to its own, else [`VERSION_WITH_COMMIT`].
 #[must_use]
 pub fn harness_version() -> String {
-    version_or_newts(std::env::var("NEWT_BRAND_VERSION").ok())
-}
-
-fn version_or_newts(host: Option<String>) -> String {
-    host.filter(|version| !version.trim().is_empty())
-        .unwrap_or_else(|| VERSION_WITH_COMMIT.to_string())
+    host_or(
+        std::env::var("NEWT_BRAND_VERSION").ok(),
+        VERSION_WITH_COMMIT,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serial_test::serial;
 
+    // These use the function under the environment reads: a test that set
+    // NEWT_BRAND_NAME would rename the agent in tests running beside it.
     #[test]
-    fn a_host_can_show_its_own_version() {
-        assert_eq!(version_or_newts(Some("1.2.3 (abc)".into())), "1.2.3 (abc)");
-        assert_eq!(version_or_newts(Some("  ".into())), VERSION_WITH_COMMIT);
-        assert_eq!(version_or_newts(None), VERSION_WITH_COMMIT);
+    fn a_host_names_the_agent_and_blank_or_unset_means_newt() {
+        assert_eq!(host_or(Some("gila".into()), "newt"), "gila");
+        assert_eq!(host_or(Some("  ".into()), DEFAULT_BRAND_NAME), "newt-agent");
+        assert_eq!(host_or(None, VERSION_WITH_COMMIT), VERSION_WITH_COMMIT);
+        assert_eq!(title("gila"), "Gila");
+        assert_eq!(title("newt"), "Newt");
     }
 
     #[test]
@@ -69,31 +104,5 @@ mod tests {
         assert!(VERSION_WITH_COMMIT.starts_with(PACKAGE_VERSION));
         assert!(VERSION_WITH_COMMIT.contains(GIT_COMMIT));
         assert!(SOURCE_ID.starts_with(GIT_COMMIT));
-    }
-
-    #[test]
-    #[serial(newt_brand_name_env)]
-    fn harness_name_defaults_to_newt_agent() {
-        // SAFETY: serialized against other NEWT_BRAND_NAME-mutating tests.
-        unsafe { std::env::remove_var("NEWT_BRAND_NAME") };
-        assert_eq!(harness_name(), "newt-agent");
-    }
-
-    #[test]
-    #[serial(newt_brand_name_env)]
-    fn harness_name_honors_rebrand_override() {
-        // SAFETY: serialized against other NEWT_BRAND_NAME-mutating tests.
-        unsafe { std::env::set_var("NEWT_BRAND_NAME", "gilamonster-agent") };
-        assert_eq!(harness_name(), "gilamonster-agent");
-        unsafe { std::env::remove_var("NEWT_BRAND_NAME") };
-    }
-
-    #[test]
-    #[serial(newt_brand_name_env)]
-    fn harness_name_ignores_blank_override() {
-        // SAFETY: serialized against other NEWT_BRAND_NAME-mutating tests.
-        unsafe { std::env::set_var("NEWT_BRAND_NAME", "   ") };
-        assert_eq!(harness_name(), "newt-agent");
-        unsafe { std::env::remove_var("NEWT_BRAND_NAME") };
     }
 }

@@ -284,7 +284,12 @@ pub(crate) fn add_registration(
         "A server with that name is already registered."
     );
     let path = Config::user_config_dir()
-        .ok_or_else(|| anyhow::anyhow!("Cannot locate the Newt configuration directory."))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Cannot locate the {title} configuration directory.",
+                title = newt_core::build_info::agent_title()
+            )
+        })?
         .join("mcp.toml");
     let snapshot = Config::read_optional_mcp_file(&path)?;
     let target = if entry.transport == TransportKind::Http {
@@ -347,9 +352,12 @@ pub(crate) fn remove_registration(
         Config::mcp_import_suppression_path()?
     } else {
         anyhow::ensure!(selected.entry.trust == McpTrust::Trusted,
-            "Registration is managed by {owner_label}. Remove it at that source to change what Newt discovers.");
+            "Registration is managed by {owner_label}. Remove it at that source to change what {title} discovers.", title = newt_core::build_info::agent_title());
         let editable = Config::mcp_server_edit_path(name, false, |_| {
-            "remove it at that source to change what Newt discovers".into()
+            format!(
+                "remove it at that source to change what {title} discovers",
+                title = newt_core::build_info::agent_title()
+            )
         })?;
         anyhow::ensure!(
             editable == owner,
@@ -367,7 +375,7 @@ pub(crate) fn remove_registration(
     }
     let survivor = next_definition(report, selected, workspace)?;
     let mut body = if borrowed {
-        format!("Suppress {} in Newt?\nThe foreign configuration {owner_label} is preserved. A disabled tombstone is written to {label}. Saved sign-in is kept.", name.escape_debug())
+        format!("Suppress {} in {title}?\nThe foreign configuration {owner_label} is preserved. A disabled tombstone is written to {label}. Saved sign-in is kept.", name.escape_debug(), title = newt_core::build_info::agent_title())
     } else if restore {
         format!("Restore import of {}?\nRemove the suppression from {label}. Saved sign-in and foreign configuration are kept.", name.escape_debug())
     } else {

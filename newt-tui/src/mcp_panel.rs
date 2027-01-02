@@ -48,13 +48,14 @@ pub(crate) struct McpPanel {
     pub notices: Vec<String>,
 }
 
-fn source_label(source: McpSource) -> &'static str {
-    match source {
-        McpSource::Configuration => "Newt configuration",
-        McpSource::UserMcpFile => "Newt MCP file",
+fn source_label(source: McpSource) -> String {
+    let label = match source {
+        McpSource::Configuration => "{Agent} configuration",
+        McpSource::UserMcpFile => "{Agent} MCP file",
         McpSource::ClaudeUser => "Claude user (borrowed)",
         McpSource::ClaudeProject => "Project MCP (borrowed)",
-    }
+    };
+    newt_core::build_info::name_the_agent(label)
 }
 
 fn clean(text: &str) -> String {
@@ -297,7 +298,7 @@ impl McpPanel {
                 for (i, server) in self.servers.iter().enumerate() {
                     if source != Some(server.source) {
                         canvas.targets.notes(rows.len()..rows.len() + 1);
-                        rows.push(row(source_label(server.source).into(), false));
+                        rows.push(row(source_label(server.source), false));
                         source = Some(server.source);
                     }
                     rows.push(row(

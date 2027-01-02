@@ -621,7 +621,8 @@ pub async fn apply_revert_retry(
                     false => tracing::warn!(
                         path = %rel.display(),
                         "retry: gate-flagged path not in the write ledger — skipping (will not \
-                         delete a file newt did not write)"
+                         delete a file {} did not write)",
+                        crate::build_info::agent_name()
                     ),
                 }
             }

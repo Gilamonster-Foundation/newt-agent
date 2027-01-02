@@ -212,3 +212,42 @@ fn report_stage2_round2_pr_receipt_cannot_hide_push_claim() {
     );
     assert!(assistant_prose(&report).is_empty());
 }
+
+/// #4039: a session saved under one agent's name is read under another.
+#[test]
+fn a_reviewed_report_is_recognised_under_any_agents_name() {
+    let dir = fixture();
+    let root = dir.path().to_str().unwrap();
+    let spill = crate::agentic::SessionSpillStore::new([24; 16]);
+    let claims = TurnClaims::capture(root, &Scope::All, None).with_evidence(review::Evidence {
+        spill: Some(&spill),
+        ..Default::default()
+    });
+    let report = finish("PR #70 created.", root, &claims);
+    assert!(report.contains("newt review: spill:"), "{report}");
+    for name in ["newt", "gila", "Gila Monster"] {
+        let saved = report
+            .replace("by newt:", &format!("by {name}:"))
+            .replace("newt review:", &format!("{name} review:"));
+        assert!(assistant_prose(&saved).is_empty(), "{saved}");
+    }
+    // Brackets that name someone else are the model's words, and stay as written.
+    let quoted = "[unverified by CI: timed out]";
+    let report = finish(
+        &format!("{quoted} on arm64. PR #70 created."),
+        root,
+        &claims,
+    );
+    assert!(
+        report.contains(&format!("\n{quoted} on arm64. [unv")),
+        "{report}"
+    );
+    assert!(assistant_prose(&report).contains(quoted), "{report}");
+    // An ordinary last line is not a footer, so the text stays as written.
+    for prose in [
+        "a [unverified by me: b]\n\nno review: today",
+        "code review: done",
+    ] {
+        assert_eq!(super::review::model_projection(prose), prose);
+    }
+}

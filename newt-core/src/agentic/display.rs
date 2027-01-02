@@ -86,18 +86,12 @@ pub fn reply_cols(cols: usize) -> usize {
 /// races the very ticker it was meant to be protected from.
 pub fn newt_line(msg: &str, color: bool, verbose: bool) -> String {
     let msg = crate::notes_scan::neutralize_for_display(msg);
-    let prefix = if color {
-        if verbose {
-            "newt ▸  "
-        } else {
-            "▸  "
-        }
-    } else if verbose {
-        "newt >  "
+    let arrow = if color { '▸' } else { '>' };
+    if verbose {
+        format!("{} {arrow}  {msg}", crate::build_info::agent_name())
     } else {
-        ">  "
-    };
-    format!("{prefix}{msg}")
+        format!("{arrow}  {msg}")
+    }
 }
 
 /// Print one row of a selectable list in newt's default list style.

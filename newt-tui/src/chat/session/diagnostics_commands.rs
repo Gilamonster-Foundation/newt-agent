@@ -157,7 +157,11 @@ impl Session<'_> {
                 ),
             ];
             if command.body == "info" {
-                lines.push(format!("newt version: {VERSION}"));
+                lines.push(format!(
+                    "{agent} version: {}",
+                    newt_core::build_info::harness_version(),
+                    agent = newt_core::build_info::agent_name()
+                ));
                 if self.ui.surface_is_rich {
                     lines.push(format!(
                         "keyboard: {}",

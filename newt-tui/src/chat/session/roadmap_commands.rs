@@ -112,8 +112,9 @@ impl Session<'_> {
                                             print_newt(
                                                 &format!(
                                                     "that node's conversation is open in \
-                                         another newt (pid {pid} on {host}) — \
+                                         another {agent} (pid {pid} on {host}) — \
                                          not switching",
+                                                    agent = newt_core::build_info::agent_name()
                                                 ),
                                                 self.ui.color,
                                                 self.ui.verbose,

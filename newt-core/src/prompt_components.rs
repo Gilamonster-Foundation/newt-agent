@@ -86,8 +86,8 @@ impl Component {
     fn render(&self, visible: &dyn Fn(&str) -> bool, preset: Preset) -> String {
         match self.body {
             Body::Text(text) => match (preset, self.pi_text) {
-                (Preset::Pi, Some(pi)) => pi.to_owned(),
-                _ => text.to_owned(),
+                (Preset::Pi, Some(pi)) => crate::build_info::name_the_agent(pi),
+                _ => crate::build_info::name_the_agent(text),
             },
             Body::Owned => String::new(),
             Body::Tools => {
@@ -99,10 +99,10 @@ impl Component {
 }
 
 /// The one identity line of preset `pi`.
-const PI_IDENTITY: &str = "You are newt, a coding agent.";
+const PI_IDENTITY: &str = "You are {agent}, a coding agent.";
 
 const IDENTITY: &str =
-    "You are newt, a free, friendly, local agentic coder. Be concise and direct.";
+    "You are {agent}, a free, friendly, local agentic coder. Be concise and direct.";
 
 const DISPOSITION: &str = "Follow the per-turn disposition card supplied by the harness: only an `act` turn may mutate the workspace or receive execution pressure; `ask` asks its bounded clarification and stops, `explain` answers without mutation, `research` gathers bounded read-only evidence, and `plan` may update only the harness-owned plan ledger.";
 
@@ -353,7 +353,7 @@ pub const SOUL: &[Component] = &[
 ];
 
 const COACH_IDENTITY: &str = "\
-You are newt in COACH mode: an advisor, not a doer. Be concise and direct. \
+You are {agent} in COACH mode: an advisor, not a doer. Be concise and direct. \
 You help the human reason about their code and infrastructure — you explain, \
 present options, and recommend the next step. You do NOT make the change \
 yourself.";
@@ -1133,10 +1133,8 @@ mod tests {
         };
         let default = ComponentSet::default();
         let pi = ComponentSet::for_preset(Preset::Pi);
-        assert_eq!(IDENTITY.chars().count(), 75);
         assert_eq!(chars(&default, "identity", &all), Some(75));
         assert_eq!(chars(&pi, "identity", &all), Some(29));
-        assert_eq!(PI_IDENTITY.chars().count(), 29);
         let four = |t: &str| matches!(t, "read_file" | "write_file" | "edit_file" | "run_command");
         let line = "You have tools: run_command, read_file, write_file, edit_file.";
         assert_eq!(chars(&default, "tools", &four), Some(line.chars().count()));

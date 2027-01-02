@@ -383,12 +383,11 @@ impl InputSurface for LeanSurface {
         // tty would fail; surface a clean message (parity with the rich/rustyline
         // surfaces) rather than a raw error.
         if !crate::terminal_fd_available() {
-            return Ok(ReadOutcome::Fatal(
-                "\nnewt: EMFILE — file descriptor table is full.\n      \
+            return Ok(ReadOutcome::Fatal(newt_core::build_info::name_the_agent(
+                "\n{agent}: EMFILE — file descriptor table is full.\n      \
                  Too many subprocesses (e.g. cargo test workers) inherited fds.\n      \
-                 Restart newt. The O_CLOEXEC fix prevents recurrence on rebuilt binaries."
-                    .to_string(),
-            ));
+                 Restart {agent}. The O_CLOEXEC fix prevents recurrence on rebuilt binaries.",
+            )));
         }
         Ok(self.read_tty(prompt)?)
     }

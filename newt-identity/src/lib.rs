@@ -133,8 +133,9 @@ pub fn load_or_generate(path: &Path) -> Result<UserKey, IdentityError> {
 pub fn load_user_key(path: &Path) -> Result<UserKey, IdentityError> {
     if !path.exists() {
         return Err(IdentityError::Key(format!(
-            "signing key not found at {} (newt never mints a key at a configured path)",
-            path.display()
+            "signing key not found at {} ({agent} never mints a key at a configured path)",
+            path.display(),
+            agent = newt_core::build_info::agent_name()
         )));
     }
     Ok(UserKey::load(path)?)

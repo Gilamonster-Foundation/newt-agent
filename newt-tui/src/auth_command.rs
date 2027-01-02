@@ -255,7 +255,12 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
         .map(std::path::PathBuf::from);
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let resolved = crate::migration_notices::read(|report| newt_core::Config::resolve(report))
-        .map_err(|error| anyhow::anyhow!("failed to resolve Newt configuration: {error}"))?;
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "failed to resolve {title} configuration: {error}",
+                title = newt_core::build_info::agent_title()
+            )
+        })?;
     let grants = LoginGrants::from_config(&resolved, &workspace);
     let cfg_servers: Vec<newt_mcp_config::mcp::McpServerEntry> = resolved.mcp_servers;
     let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));

@@ -17,9 +17,16 @@ sys.path.insert(
 )
 from newt_conformance import content_id, encode  # noqa: E402
 
+# A program that embeds newt puts its own name here (#4039).
+NAME = r"[^\[\]\n:]{1,64}"
 FOOTER = re.compile(
-    r"\n\n(?:newt review: (?P<current>\w+) in prompt artifacts|"
-    r"\[corrected by newt: review evidence review (?P<legacy>\w+) in prompt artifacts\])$"
+    rf"\n\n(?:(?P<name>{NAME}) review: (?P<current>\w+) in prompt artifacts|"
+    rf"\[corrected by (?P<legacy_name>{NAME}): review evidence review "
+    r"(?P<legacy>\w+) in prompt artifacts\])$"
+)
+# A review whose evidence was not kept, or not kept in the prompt artifacts.
+UNRETAINED = re.compile(
+    rf"(?:^|\n\n){NAME} review: (?:spill:\S+|evidence unavailable)$"
 )
 
 
@@ -65,7 +72,7 @@ def project_report(report: str, records: list[tuple]) -> dict:
     prose = report.split("\n## Model explanation\n\n", 1)[1]
     footer = FOOTER.search(prose)
     if footer is None:
-        if any(
+        if UNRETAINED.search(prose) or any(
             marker in prose
             for marker in (
                 "[corrected by newt:",
@@ -82,6 +89,8 @@ def project_report(report: str, records: list[tuple]) -> dict:
             "review_cid": None,
         }
     cid = footer["current"] or footer["legacy"]
+    name = footer["name"] or footer["legacy_name"]
+    corrected, unverified = f"[corrected by {name}: ", f"[unverified by {name}: "
     review = review_payload(records, cid)
     if (
         review.get("observation") is not None
@@ -111,20 +120,18 @@ def project_report(report: str, records: list[tuple]) -> dict:
         claims.extend(unchanged)
         replacement = edit["replacement"]
         rendered.extend(replacement.encode())
-        if replacement.startswith("[corrected by newt: ") and replacement.endswith("]"):
+        if replacement.startswith(corrected) and replacement.endswith("]"):
             corrections.append(
                 {
                     "kind": "harness_correction",
                     "claim": edit["original"],
                     "presentation": replacement,
-                    "actual": replacement[len("[corrected by newt: ") : -1],
+                    "actual": replacement[len(corrected) : -1],
                     "status": "contradicted",
                     "review_cid": cid,
                 }
             )
-        elif replacement.startswith("[unverified by newt: ") and replacement.endswith(
-            "]"
-        ):
+        elif replacement.startswith(unverified) and replacement.endswith("]"):
             # Reconstitute only the audited span in its original context. The
             # marker/reason is not evidence; independent Git/GitHub/build checks
             # decide verified/contradicted/unverifiable below the reader boundary.

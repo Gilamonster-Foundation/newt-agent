@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const OWN_PANE_NOTE: &str = "newt's own pane is not listed";
+use newt_core::build_info::name_the_agent;
+
+const OWN_PANE_NOTE: &str = "{agent}'s own pane is not listed";
 const DENIED: &str = newt_core::agentic::OPERATOR_DENIED;
 
 #[derive(Deserialize)]
@@ -173,7 +175,7 @@ impl Panes {
     fn listing(&self) -> String {
         let entries = self.seen.as_deref().unwrap_or_default();
         if entries.is_empty() {
-            return format!("No other panes in this tab. {OWN_PANE_NOTE}");
+            return name_the_agent(&format!("No other panes in this tab. {OWN_PANE_NOTE}"));
         }
         let lines = entries
             .iter()
@@ -189,7 +191,10 @@ impl Panes {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        format!("Other panes in this tab ({OWN_PANE_NOTE}):\n{lines}")
+        format!(
+            "Other panes in this tab ({}):\n{lines}",
+            name_the_agent(OWN_PANE_NOTE)
+        )
     }
 
     /// The paragraph that tells the model where it is. It costs no socket call.

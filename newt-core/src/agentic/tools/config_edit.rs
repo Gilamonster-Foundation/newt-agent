@@ -34,9 +34,9 @@ pub(super) fn propose_config_edit_tool_definition() -> serde_json::Value {
         "type": "function",
         "function": {
             "name": "propose_config_edit",
-            "description": "Propose an edit to newt's own config.toml (e.g. widen \
+            "description": format!("Propose an edit to {agent}'s own config.toml (e.g. widen \
                             shell.env_passthrough). The operator sees the diff and \
-                            must choose apply; nothing is written otherwise.",
+                            must choose apply; nothing is written otherwise.", agent = crate::build_info::agent_name()),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -85,9 +85,10 @@ pub(super) fn execute_propose_config_edit(
         return format!("propose_config_edit: {key} already has that value; config unchanged.");
     }
     let question = format!(
-        "newt proposes an edit to {}\nreason: {reason}\n\n{}",
+        "{agent} proposes an edit to {}\nreason: {reason}\n\n{}",
         path.display(),
-        diffy::create_patch(&current, &proposed)
+        diffy::create_patch(&current, &proposed),
+        agent = crate::build_info::agent_name()
     );
     match gate.ask_choice(&question, CONFIG_EDIT_CHOICES) {
         HumanQuestionOutcome::Answer(answer) if answer.trim().eq_ignore_ascii_case("apply") => {}
@@ -117,9 +118,9 @@ pub(super) fn execute_propose_config_edit(
         }
     }
     format!(
-        "propose_config_edit: applied {key} to {}; backup at {}. It takes effect when newt next reads its config.",
+        "propose_config_edit: applied {key} to {}; backup at {}. It takes effect when {agent} next reads its config.",
         path.display(),
-        backup_path(path).display()
+        backup_path(path).display(), agent = crate::build_info::agent_name()
     )
 }
 

@@ -82,7 +82,7 @@ fn show_server(server: &NewtDockService) {
             std::net::SocketAddr::new(ip, port)
         );
     }
-    println!("  Paste a reachable address into Add agent on Android or use /dock client <address> in Newt.");
+    println!("  Paste a reachable address into Add agent on Android or use /dock client <address> in {title}.", title = newt_core::build_info::agent_title());
     println!("  In a second shell on this host, run `newt dock approve --pubkey <client-key> --label <name>`.");
     println!("  Compare all six words. Add --scope mirror-inject to allow prompts. /dock stop ends sharing.");
     println!("  An approval stays valid for this machine's later shares until `newt dock revoke`.");
@@ -99,7 +99,13 @@ fn show_transcript(transcript: &DockTranscript, all: bool) {
         println!("  Showing the last five turns. Use /dock view all for the full transcript.");
     }
     for turn in &transcript.turns[start..] {
-        for (speaker, message) in [("user", &turn.user), ("Newt", &turn.assistant)] {
+        for (speaker, message) in [
+            ("user", &turn.user),
+            (
+                newt_core::build_info::agent_title().as_str(),
+                &turn.assistant,
+            ),
+        ] {
             for line in message.lines() {
                 println!("  remote {speaker} > {}", escaped_line(line));
             }

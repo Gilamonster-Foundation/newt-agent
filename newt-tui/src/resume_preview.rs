@@ -78,7 +78,11 @@ impl Notice {
         } else {
             assistant
         };
-        preview("Newt", reply, budget - (budget / 3).max(1));
+        preview(
+            &newt_core::build_info::agent_title(),
+            reply,
+            budget - (budget / 3).max(1),
+        );
         let hint = match key {
             Some(key) if width < 37 => format!("{key} · /transcript"),
             Some(key) => format!("{key} full transcript  ·  /transcript"),

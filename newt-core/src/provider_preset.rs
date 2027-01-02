@@ -45,6 +45,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::build_info::{agent_name, name_the_agent};
 use crate::config::{BackendConfig, BackendKind, Config, OpenAiApi};
 use newt_router::Tier;
 
@@ -127,10 +128,10 @@ impl AuthType {
         match self {
             Self::ApiKey => None,
             Self::OauthDeviceCode => {
-                Some("auth oauth_device_code needs a device-code OAuth flow newt does not have")
+                Some("auth oauth_device_code needs a device-code OAuth flow {agent} does not have")
             }
             Self::OauthExternal => {
-                Some("auth oauth_external needs an external sign-in flow newt does not have")
+                Some("auth oauth_external needs an external sign-in flow {agent} does not have")
             }
             Self::Copilot => Some("auth copilot needs GitHub Copilot token refresh"),
             Self::AwsSdk => Some("auth aws_sdk needs the AWS credential chain"),
@@ -202,15 +203,17 @@ pub fn endpoint_from_base_url(base_url: &str, mode: ApiMode) -> Result<String, S
                 Some(rel) => {
                     let path = &base[path_start + rel..];
                     Err(format!(
-                        "base_url path `{path}` is not /v1-shaped; newt's openai transport \
-                         appends /v1/… to the endpoint"
+                        "base_url path `{path}` is not /v1-shaped; {}'s openai transport \
+                         appends /v1/… to the endpoint",
+                        agent_name()
                     ))
                 }
             }
         }
-        ApiMode::BedrockConverse => {
-            Err("api_mode bedrock_converse has no newt transport".to_string())
-        }
+        ApiMode::BedrockConverse => Err(format!(
+            "api_mode bedrock_converse has no {} transport",
+            agent_name()
+        )),
     }
 }
 
@@ -267,12 +270,15 @@ pub enum PresetSupport {
 pub fn preset_support(p: &ProviderPreset) -> PresetSupport {
     if let Some(reason) = p.auth_type.unsupported_reason() {
         return PresetSupport::Unsupported {
-            reason: reason.to_string(),
+            reason: name_the_agent(reason),
         };
     }
     let Some((kind, api)) = wire_for(p.api_mode) else {
         return PresetSupport::Unsupported {
-            reason: "api_mode bedrock_converse has no newt transport".to_string(),
+            reason: format!(
+                "api_mode bedrock_converse has no {} transport",
+                agent_name()
+            ),
         };
     };
     match endpoint_from_base_url(&p.base_url, p.api_mode) {
@@ -798,9 +804,10 @@ pub fn parse_preset_file(stem: &str, ext: &str, body: &str) -> Result<Vec<Provid
                     for name in keyed {
                         tracing::warn!(
                             provider = %name,
-                            "ignoring inline api_key from copied Hermes config — newt never \
+                            "ignoring inline api_key from copied Hermes config — {} never \
                              stores plaintext keys; export {} or paste the key when `newt \
                              setup` asks (stored encrypted)",
+                            agent_name(),
                             synthesized_env_var(&name)
                         );
                     }

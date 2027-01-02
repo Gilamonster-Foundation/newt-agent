@@ -26,7 +26,7 @@
 /// unsure of a tool's exact name to *look it up* rather than guess a name from
 /// another harness.
 const TOOL_SEARCH_DESCRIPTION: &str =
-    "Search newt's tools available to the current turn by intent/keyword — returns matching real \
+    "Search {agent}'s tools available to the current turn by intent/keyword — returns matching real \
      tool names + what they do. Use this when unsure of a tool's exact name \
      instead of guessing. To load a tool missing from your callable list, query its exact name; \
      its schema will be included in the next request if a slot is available. Then call the tool \
@@ -54,7 +54,7 @@ pub fn tool_search_tool_definition() -> serde_json::Value {
         "type": "function",
         "function": {
             "name": "tool_search",
-            "description": TOOL_SEARCH_DESCRIPTION,
+            "description": crate::build_info::name_the_agent(TOOL_SEARCH_DESCRIPTION),
             "parameters": {
                 "type": "object",
                 "properties": {

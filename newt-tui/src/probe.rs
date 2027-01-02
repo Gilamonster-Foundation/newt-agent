@@ -1737,12 +1737,18 @@ pub fn print_capabilities_table(
     println!();
     println!("Legend:");
     println!("  ✓ native  tool_calls field — works with this harness");
-    println!("  ~ text    JSON embedded in content — NOT dispatched by newt");
+    println!(
+        "  ~ text    JSON embedded in content — NOT dispatched by {}",
+        newt_core::build_info::agent_name()
+    );
     println!("  ✗ none    ignores tools, answers directly");
     println!("  —         untested  →  /probe <model> to classify");
     println!();
     println!("  Think ✓   reasoning model — emits chain-of-thought tokens (auto-detected;");
-    println!("            newt streams it dimmed and keeps it out of the saved answer)");
+    println!(
+        "            {} streams it dimmed and keeps it out of the saved answer)",
+        newt_core::build_info::agent_name()
+    );
     println!("  Ctx Win   declared context window from Ollama /api/show");
     println!("  Safe Ctx  num_ctx sent to Ollama (auto-tuned; human-overridable in config)");
     println!("  Conf      tuning confidence: None | Low | Med | High");
