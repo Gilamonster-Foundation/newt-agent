@@ -152,6 +152,14 @@ mod tests {
         let request = "Fix the pipelines on https://github.com/fixture/widget/pull/17";
         let resolve =
             |dir, rev, prompt: &str| plan_checkout(&outer, &outer, dir, rev, prompt, &grants);
+        // The outer commit does not exist in the nested repository. A plan
+        // that moves there without a revision starts at its own HEAD.
+        let outer_head = git(&outer, &["rev-parse", "HEAD"]).unwrap();
+        let why = resolve(Some("widget"), Some(&outer_head), "Run the tests").unwrap_err();
+        assert!(why.contains("unavailable in this checkout"), "{why}");
+        let (moved, head) = resolve(Some("widget"), None, "Run the tests").unwrap();
+        assert_eq!(moved, child);
+        assert_eq!(head, git(&child, &["rev-parse", "HEAD"]).unwrap());
         let (repo, base) = resolve(None, None, request).unwrap();
         assert_eq!(repo, child);
         assert_eq!(base, pr_head);

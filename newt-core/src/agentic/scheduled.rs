@@ -878,12 +878,15 @@ pub(crate) fn execute_update_plan(
                             .ok_or_else(|| format!("error: invalid plan {key}")),
                     }
                 };
-                let (cwd, base_ref) = match (
-                    selection("cwd", prior.cwd),
-                    selection("base_ref", prior.base_ref),
-                ) {
-                    (Ok(cwd), Ok(base_ref)) => (cwd, base_ref),
-                    (Err(why), _) | (_, Err(why)) => return why,
+                let cwd = match selection("cwd", prior.cwd.clone()) {
+                    Ok(cwd) => cwd,
+                    Err(why) => return why,
+                };
+                // A revision belongs to the repository it was chosen in.
+                let revision = prior.base_ref.filter(|_| cwd == prior.cwd);
+                let base_ref = match selection("base_ref", revision) {
+                    Ok(base_ref) => base_ref,
+                    Err(why) => return why,
                 };
                 let target_paths = match args.get("target_paths") {
                     Some(value) => match serde_json::from_value(value.clone()) {
@@ -1432,6 +1435,11 @@ mod tests {
         tick["base_ref"] = "other".into();
         execute_update_plan(&tick, &ledger, false, 10);
         assert!(fresh_multi_step_plan(&initial, &ledger.snapshot()));
+        // Another repository does not inherit the old one's revision.
+        let moved = serde_json::json!({"plan":["Inspect CI","Fix failure"],"cwd":"elsewhere"});
+        execute_update_plan(&moved, &ledger, false, 10);
+        assert_eq!(ledger.snapshot().cwd.as_deref(), Some("elsewhere"));
+        assert_eq!(ledger.snapshot().base_ref, None);
         let invalid = serde_json::json!({"plan":["Inspect CI","Fix failure"],"cwd":123});
         assert!(execute_update_plan(&invalid, &ledger, false, 10).starts_with("error:"));
         let replacement = serde_json::json!({"plan":["Build docs","Review docs"]});

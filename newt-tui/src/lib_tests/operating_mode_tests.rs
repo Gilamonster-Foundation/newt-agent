@@ -498,6 +498,7 @@ fn a_stopped_shepherd_run_ends_with_its_conversation_or_an_explicit_mode() {
         Some(shepherd_run::Stopped {
             checkout: None,
             tip: Some("5ca1ab1e".to_string()),
+            corrected: false,
         })
     };
     let mode_states = ConversationModeStates::default();

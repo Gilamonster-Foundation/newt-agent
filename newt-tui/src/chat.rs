@@ -920,10 +920,12 @@ fn unresolved_member_plan(
             ..Default::default()
         };
     }
-    let first = states.stopped_run().is_none();
-    if first {
-        states.set_stopped_run(Some(crate::shepherd_run::Stopped::default()));
-    }
+    let stopped = states.stopped_run().unwrap_or_default();
+    let first = !stopped.corrected;
+    states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+        corrected: true,
+        ..stopped
+    }));
     let mut effects = PlanApprovalEffects {
         notice: format!("No members started. {why}"),
         ..Default::default()
