@@ -45,6 +45,9 @@ Next release: 0.9.2. Nothing in this section is in 0.9.1.
 
 ### Fixed
 
+- A message sent while a context summary is running no longer waits for it.
+  The summary stops, compaction uses its marker, and the message is read next
+  (#4010).
 - The session header shows the name set by `NEWT_BRAND_NAME` instead of "Newt",
   unless your layout has its own label. The model is told that name too.
 - Prompts, tool errors, help, settings and review notes call the agent by the
