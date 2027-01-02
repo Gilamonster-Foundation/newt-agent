@@ -28,6 +28,22 @@ async fn embedded_summarizer_honors_configured_zero_timeout_before_loading() {
 }
 
 #[test]
+fn only_an_override_on_the_sessions_server_warns() {
+    use newt_core::BackendKind::{Embedded, Openai};
+    let model_only = newt_core::SummarizerConfig {
+        model: Some("small".into()),
+        ..Default::default()
+    };
+    assert!(super::override_shares_the_session(&model_only, Openai));
+    assert!(!super::override_shares_the_session(&model_only, Embedded));
+    let own_server = newt_core::SummarizerConfig {
+        endpoint: Some("http://summaries.example".into()),
+        ..model_only
+    };
+    assert!(!super::override_shares_the_session(&own_server, Openai));
+}
+
+#[test]
 fn summarizer_defaults_to_embedded_never_the_session_model() {
     // REGRESSION GUARD (#661 / feedback_summarizer_defaults_to_embedded_cpu):
     // with NO [summarizer] override and the embedded engine available, the

@@ -9475,6 +9475,15 @@ fn embedded_summarizer_default() -> Option<String> {
     }
 }
 
+/// An override with no `endpoint` runs on the session's own server, where it
+/// contends with the turn. One that names a server is the operator's choice.
+fn override_shares_the_session(
+    sum_cfg: &newt_core::SummarizerConfig,
+    kind: newt_core::BackendKind,
+) -> bool {
+    sum_cfg.endpoint.is_none() && !matches!(kind, newt_core::BackendKind::Embedded)
+}
+
 fn warn_summarizer_once(flag: &std::sync::atomic::AtomicBool, msg: &str) {
     if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!("{msg}");
@@ -9485,7 +9494,7 @@ fn warn_summarizer_once(flag: &std::sync::atomic::AtomicBool, msg: &str) {
 /// embedded CPU engine (#661 group C): context compaction must NOT run on the
 /// session GPU model — compaction fires under peak load, so reusing the loaded
 /// model overloads the GPU and stalls the turn (#979). A `[summarizer]` backend
-/// override (session / off-box) is honored but WARNS; if the embedded engine is
+/// override is honored, and WARNS unless it names its own endpoint; if the embedded engine is
 /// unavailable (feature not compiled, or no model pulled — `newt models pull`)
 /// it degrades to the session model with a loud warning. This default keeps
 /// regressing; `default_summarizer_choice` + its test are the guard.
@@ -9556,11 +9565,10 @@ fn resolve_summarizer_backend(
     } else {
         sum_cfg.resolve_api_key().or_else(|| inf_key.clone())
     };
-    // Warn once when an explicit override picks a NON-embedded backend (embedded
-    // is the default; a session/off-box override can contend with the primary).
-    if has_override && !matches!(kind, newt_core::BackendKind::Embedded) {
+    // Warn once when an override leaves the summary on the session's own server.
+    if has_override && override_shares_the_session(sum_cfg, kind) {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        warn_summarizer_once(&WARNED, "warning: using a summarizer OVERRIDE (session / off-box) instead of the on-host embedded CPU default — this can contend with the primary model under load (#661). Drop the `[summarizer]` backend override to use the embedded engine.");
+        warn_summarizer_once(&WARNED, "warning: using a summarizer OVERRIDE on the session's backend instead of the on-host embedded CPU default — this can contend with the primary model under load (#661). Name another `endpoint` in summarizer.toml, or drop the override to use the embedded engine.");
     }
     (url, model, kind, key, model_path)
 }
